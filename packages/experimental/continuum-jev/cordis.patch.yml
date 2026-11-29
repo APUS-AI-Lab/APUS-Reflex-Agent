@@ -6,7 +6,7 @@
     - id: continuum-jev
       name: ./lib/index.js
       config:
-        mode: off
+        mode: active
         selection: threshold
         minRelevance: 0.7
         routeAbove: 16
@@ -15,13 +15,17 @@
         maxQueryChars: 500
         maxRequestBytes: 65536
         privacyPolicy:
-          mode: local-only
+          mode: controlled
+          approvedRemoteIds: [system-one]
+          approvedRemoteDataClasses: [workspace]
+        sessionDataClasses: [workspace]
     - id: continuum-memory
       name: ./lib/product-memory.js
       config:
-        enabled: false
+        enabled: true
         mode: active
-        admission: compaction
+        admission: user-message
+        executionAdmission: verified
         candidatePool: all
         scopes: [workspace]
         maxCandidates: 8

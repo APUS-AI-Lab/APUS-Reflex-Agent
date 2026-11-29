@@ -1,12 +1,15 @@
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { loadOptionalPatches } from '@deepseek-ai/dsh-app-boot'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import Skills from '@deepseek-ai/dsh-skill'
 import { afterEach, expect, it, vi } from 'vitest'
 import Jev from '../../apus-dsh-jev-plugin/src/index.ts'
+import { SystemOneProvider } from '../../apus-dsh-jev-plugin/src/client.ts'
 import System3 from '../src/index.ts'
 import { installSystem3SkillSelection, prefilterSkills, type System3SkillSelectionConfig } from '../src/skill-selection.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
@@ -48,6 +51,15 @@ async function setup(options: {
   const agent = await ctx.agentLoop.create(SessionId('skill-selection'), { provider: 'mock', model: 'mock' })
   const message = createUserMessage({ content: [{ type: 'text', text: 'Reconcile the CSV rows.' }], source: { kind: 'user' } })
   return { ctx, agent, message, decide, adapter, system3, dispatch: agentEvents(ctx, agent) }
+}
+
+function webSkillCandidateLimit(): number {
+  const path = fileURLToPath(new URL('../../../../deploy/system3/runtime.patch.yml', import.meta.url))
+  const entry = (loadOptionalPatches('test', path) ?? []).flatMap(patch => patch.insert ?? [])
+    .find(candidate => candidate.id === 'system3')
+  const limit: unknown = entry?.config?.skillSelection?.maxCandidates
+  if (typeof limit !== 'number') throw new Error('Web System3 skillSelection.maxCandidates must be numeric')
+  return limit
 }
 
 it('selects and commits real registry instructions before the actual generation output', async () => {
@@ -113,6 +125,41 @@ it('asks one Skill question per group of an oversized catalog in the same reques
   expect(questions.skill2?.criteria).toEqual({ 'skill-1': 'csv-reconciliation: Reconcile public CSV rows and report discrepancies.',
     abstain: 'No clearly applicable skill.' })
   expect(h.ctx.sessionProjections.stateOf(h.agent.session, 'system3Runtime')?.skill).toMatchObject({ outcome: 'selected', selected: 'csv-reconciliation', injected: true })
+})
+
+it.each([
+  { count: 25, optionCounts: [26] },
+  { count: 26, optionCounts: [26, 2] },
+  { count: 32, optionCounts: [26, 8] },
+])('keeps the Web default within chat-completions option letters with $count Skills', async ({ count, optionCounts }) => {
+  const h = await setup({ maxCandidates: webSkillCandidateLimit(), maxInputBytes: 100_000 })
+  for (let index = 1; index < count; index++) {
+    h.ctx.effect(() => h.ctx.skills.register({ name: `catalog-skill-${String(index)}`, description: `Catalog task ${String(index)}.`,
+      source: 'runtime', content: `Instructions for catalog task ${String(index)}.` }))
+  }
+  // The real chat client owns the 26-letter protocol limit; only its HTTP response is replaced.
+  const chat = new SystemOneProvider({
+    id: 'chat-test', endpoint: 'http://localhost', model: 'jev-test', effort: 'high', protocol: 'chat-completions', timeoutMs: 1000,
+    resolveApiKey: async () => 'chat-key', fetcher: async () => new Response(JSON.stringify({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'A' }, logprobs: {
+        content: [{ token: 'A', logprob: 0, top_logprobs: [{ token: 'A', logprob: 0 }] }],
+      } }],
+      usage: { prompt_tokens: 10, completion_tokens: 1 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  })
+  h.decide.mockImplementation(async (query) => {
+    const spec = h.ctx.jev.resolve(query)
+    return { kind: 'ok', spec, response: await chat.decide(spec) }
+  })
+  const result = await h.dispatch.waterfall('agent/pre-step', {
+    messages: [h.message], turn: 1, step: 0, signal: new AbortController().signal,
+  }, () => Promise.resolve({ kind: 'enter' as const, messages: [h.message] }))
+  expect(result.kind === 'enter' ? result.messages : []).toHaveLength(2)
+  const questions = h.decide.mock.calls[0]?.[0].questions ?? {}
+  const actual = Object.entries(questions).filter(([name]) => /^skill\d*$/.test(name))
+    .map(([, question]) => question.type === 'choice' ? Object.keys(question.criteria).length : -1)
+  expect(actual).toEqual(optionCounts)
+  expect(actual.every(options => options <= 26)).toBe(true)
 })
 
 it('keeps the more confident of two accepted group choices and sends the configured effort', async () => {

@@ -9,7 +9,7 @@ kind: package-bundle
 
 ## 概述
 
-APUS Reflex Agent Full 和 Lite 包含此配置方案层，用户可从 Reflex 配置开启无损的 Session 记忆。Reflex 开启期间，压缩移出模型窗口的每条用户原话都由 Reflex 判断；之后仍需要的原话成为逐字保存的记忆记录，每轮只召回 Reflex 判断与新输入相关的记录，`history_read` 可以读回任何被压缩的原文。记忆默认关闭，Reflex 判断默认关闭且需要单独批准出站。未开启 Reflex 时，配置方案的行为与基础配置方案一致。
+APUS Reflex Agent Full 和 Lite 默认启用此配置方案层的 Session 记忆。`workspace` 范围内每条已提交的用户消息都可成为逐字保存的记录；已执行任务的事实会交给现有 Reflex admitter 判断。每轮召回有界记录，`history_read` 可以读回被压缩的原文。远程判断仅在受控策略下允许现有 `system-one` Provider 处理 `workspace` 数据；凭据、Provider 就绪、持久化准备、网络和响应检查仍然生效。显式关闭记忆、关闭 Reflex 或选择 `local-only` 仍有效。Reflex Provider 未就绪时，记忆写入和召回沿用现有安全回退。
 
 ## 目录
 
@@ -26,19 +26,19 @@ APUS Reflex Agent Full 和 Lite 包含此配置方案层，用户可从 Reflex �
 
 APUS Desktop 和 Web 启动器为新建和已有普通配置方案选择已安装的此 bundle。其他配置方案通过[配置方案组合参考](../../boot/app-boot/README.zh.md)在 `dsh.profile.bundles` 中选择本包名称。[bundle 补丁](cordis.patch.yml) 在用户配置方案补丁下方挂载 `continuum-memory` 和 `continuum-jev` Reflex 服务。记忆运行需要单独挂载的 Reflex 提供方，并且 `continuum-jev` 处于 `shadow` 或 `active` 模式；Safe Mode 保留独立恢复配置方案。
 
-打开**设置 → Reflex 配置 → Continuum 无限记忆**启用记忆，或保存以下配置方案补丁：
+Full 和 Lite 产品 bundle 默认开启记忆。要关闭记忆，请保存以下配置方案补丁：
 
 ```yaml
 - id: continuum-memory
   config:
-    enabled: true
+    enabled: false
 ```
 
-产品提供方默认记忆模式为 `active`、准入为 `compaction`、候选池为 `all`、作用域为 `workspace`，开关默认 false。已保存的部分字段配置保留这些默认值，明确设置的 `mode: off`、`admission: explicit` 或 `user-message`，以及空作用域仍然生效。无效开关修改不会改变已接受的设置。使用压缩准入时，只开启记忆不会改变任何行为，必须同时开启 Reflex：此后每次压缩都把它替换掉的用户原话交给 Reflex admitter，被采纳的原话成为保留 Session 原文引用的记录。关闭记忆或 Reflex 后停止新准入和召回，持久记录及会话历史中已记录的召回保留。重新打开同一 Session 会恢复其记录。此层不会自动合并无关 Session，也不授予任务记忆访问权。
+产品提供方默认记忆模式为 `active`、准入为 `user-message`、执行准入为 `verified`、候选池为 `all`、作用域为 `workspace`，记忆开关默认 true。bundle 保持 `maxCandidates: 8`、`maxPool: 200`、`maxExcerptBytes: 2048` 和 `maxTotalBytes: 8192`。部分已保存配置保留这些默认值，明确设置的 `enabled: false`、`mode: off`、`admission: explicit` 或 `compaction`，以及空作用域仍生效。无效开关修改不会改变已接受的设置。关闭记忆或 Reflex 后停止新准入和召回，持久记录及会话历史中已记录的召回保留。重新打开同一 Session 会恢复其记录。此层不会自动合并无关 Session，也不授予任务记忆访问权。
 
 ### 配置 Reflex 判断
 
-服务默认 `off`，隐私策略默认 `privacyPolicy: { mode: local-only }`。配置 `mode`、`selection`（默认 `rank`，bundle 设为 `threshold`）、`minRelevance`（默认 0.7）、`routeAbove`（默认 16）、`minRouteProbability`（默认 0.5）、`tags`（默认 8 个 personal agent 标签）、`minTagProbability`（默认 0.5）、`maxQuotedChars`（默认 600，打标问题引用长原话的开头和结尾）、`maxQueryChars`（默认 500）、`timeoutMs`（默认 2000）、`maxRequestBytes`（默认 32768，bundle 设为 65536）、`privacyPolicy` 及 `sessionDataClasses`（默认 null，拒绝出站）。`rank` 对所有召回候选重新排序；`threshold` 只保留相关性达到 `minRelevance` 的候选，没有 Reflex 答案时只保留与问题有共同词的候选。写入时对每条被压缩原话逐个标签提问，概率达到 `minTagProbability` 的标签都会被打上，只有至少有一个标签的原话才进入索引；默认标签为 `people`、`health`、`plans`、`dates`、`money`、`places`、`work` 和 `preferences`。`shadow` 记录两种判断，但索引全部被压缩原话，并按共同词召回。准入使用所解析 Jev provider 声明的执行域：声明为 `local` 的 provider（例如本机 Reflex 引擎）在所有策略下都会被准入，因为状态不离开本机；未声明执行域的 provider 保守归为 network。授权 network provider 时使用 controlled 或 cloud-approved 策略，将实际 provider ID 加入 `approvedRemoteIds`，并在 `approvedRemoteDataClasses` 中批准每个显式声明的 Session 数据分类；cloud-approved 还需要 `cloudApproval: true`。部署时对完整问题和候选分类，例如 `sessionDataClasses: [workspace]`；分类不能由模型提供。配置 endpoint 或打开记忆开关不代表批准出站。移除旧 `minConfidence` 和 `maxSelections`：启动时明确拒绝单选配置，不会静默缩小召回。已有完整组合的部署仍可直接挂载默认 `ContinuumJevPlugin` 服务。
+bundle 将 Reflex 服务设为 `mode: active`，并使用受控出站策略，仅允许 Provider ID `system-one` 和数据分类 `workspace`。服务单独使用时仍默认 `off` 且采用 `privacyPolicy: { mode: local-only }`；其他组合必须自行选择策略。配置 `mode`、`selection`（默认 `rank`，bundle 设为 `threshold`）、`minRelevance`（默认 0.7）、`routeAbove`（默认 16）、`minRouteProbability`（默认 0.5）、`tags`（默认 8 个 personal agent 标签）、`minTagProbability`（默认 0.5）、`maxQuotedChars`（默认 600，打标问题引用长原话的开头和结尾）、`maxQueryChars`（默认 500）、`timeoutMs`（默认 2000）、`maxRequestBytes`（默认 32768，bundle 设为 65536）、`privacyPolicy` 及 `sessionDataClasses`（默认 null，拒绝出站）。`rank` 对所有召回候选重新排序；`threshold` 只保留相关性达到 `minRelevance` 的候选，没有 Reflex 答案时只保留与问题有共同词的候选。写入时对每条被压缩原话逐个标签提问，概率达到 `minTagProbability` 的标签都会被打上，只有至少有一个标签的原话才进入索引；默认标签为 `people`、`health`、`plans`、`dates`、`money`、`places`、`work` 和 `preferences`。`shadow` 记录两种判断，但索引全部被压缩原话，并按共同词召回。准入使用所解析 Jev provider 声明的执行域：声明为 `local` 的 provider（例如本机 Reflex 引擎）在所有策略下都会被准入，因为状态不离开本机；未声明执行域的 provider 保守归为 network。bundle 只批准现有 `system-one` Provider 和 `workspace` 数据；每次请求仍受凭据、Provider 就绪、持久化准备、网络和响应检查约束。配置 endpoint 或打开记忆开关不会扩大批准范围。移除旧 `minConfidence` 和 `maxSelections`：启动时明确拒绝单选配置，不会静默缩小召回。已有完整组合的部署仍可直接挂载默认 `ContinuumJevPlugin` 服务。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -61,7 +61,7 @@ APUS Desktop 和 Web 启动器为新建和已有普通配置方案选择已安�
 
 #### 模型看到的内容
 
-主模型在显式开启后接收 Core 提供的、保留原文引用的有界召回；使用 `threshold` 选择时，召回只包含 Reflex 判断与当前输入相关的记录，每条都给出供 `history_read` 使用的来源事件。获得出站批准后，Jev 看到独立的 `noul` 问题：相关性问题引用输入的前几个字符和一段有界摘录，写入问题引用一条完整的被压缩原话。服务不读取工作区文件。
+主模型接收 Core 提供的、保留来源引用的有界召回；使用 `threshold` 选择时，只包含 Reflex 判断与当前输入相关的记录，每条记录都给出供 `history_read` 使用的来源事件。受控策略允许配置的 `system-one` Provider 处理 `workspace` 分类时，Jev 会收到独立的 `noul` 问题：相关性问题引用输入的前几个字符和一段有界摘录，准入问题引用一条完整的被压缩用户原话。服务不读取工作区文件。
 
 #### Token effect
 
@@ -85,4 +85,4 @@ APUS Desktop 和 Web 启动器为新建和已有普通配置方案选择已安�
 <a id="dev-note"></a>
 ### 开发备注
 
-本包保持实验性。产品记忆需要显式开启，Reflex 判断默认关闭。服务器部署保留自身的显式组合和隐私策略。
+本包保持实验性。Full 和 Lite 产品 bundle 默认开启有界的 Continuum 准入与召回；配置方案可关闭记忆或改用更严格的策略。服务器部署保留自身的显式组合和隐私策略。

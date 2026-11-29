@@ -118,20 +118,16 @@
         # `user-message` is the mode memory benchmarks assume: every committed
         # user message becomes a record the retrieval side can return.
         admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "user-message"'
+        candidatePool: all
+        maxPool: 200
         # The schema default is an empty list, and admission returns early
         # without a scope — nothing is stored even with `user-message` set.
         scopes: !!js 'JSON.parse(process.env.CONTINUUM_MEMORY_SCOPES || "[\"workspace\"]")'
-        # Execution facts stay off unless the run explicitly opts in. `verified`
-        # offers each closed step's assistant/tool text to the admitter, which
-        # decides what becomes a record; the default writes no judgement.
-        # Acceptance runs this profile with `verified`: the trace has to show
-        # what execution admission judged, not only user-message admission.
+        # Core defaults execution admission to `off`; this profile uses `verified` to offer each closed step's assistant
+        # and tool text to the existing admitter, which decides what becomes a record.
         executionAdmission: !!js 'process.env.CONTINUUM_EXECUTION_ADMISSION || "verified"'
-        # Retrieval audit facts. The schema default is false, which drops every
-        # continuum/memory-retrieval record and with it the query, lexical
-        # candidate and filter facts the trace needs; the acceptance profile
-        # records them. This is a recording switch, not a budget or a model
-        # choice, and the shipped profile default stays false.
+        # Retrieval tracing defaults to false in Core. Evaluation records these facts so its results retain the query,
+        # lexical candidate and filter decisions; this recording switch does not change retrieval or model budgets.
         trace: true
 
     - id: continuum-jev
@@ -169,9 +165,7 @@
         approvedRemoteDataClasses: [workspace]
         jevRouteId: jev
         jevExecutionDomain: network
-        # Every decision branch below defaults to `false`, which installs the
-        # service and then never judges. They are switched on so an evaluation
-        # trace records the decisions the harness actually took.
+        # The evaluation profile enables each existing decision consumer so its actual input and applied outcome can be observed.
         skillSelection:
           sessionDataClasses: [workspace]
           minConfidence: 0.5
@@ -181,3 +175,95 @@
           maxContentBytes: 200000
           maxCandidates: 15
           deadlineMs: 3000
+        taskFrame:
+          mode: active
+          yes: 0.5
+          no: 0.3
+          deadlineMs: 8000
+          sessionDataClasses: [workspace]
+          maxItems: 8
+          maxMessageChars: 600
+          interjection: active
+        reflexContext:
+          mode: active
+          yes: 0.9
+          no: 0.1
+          deadlineMs: 5000
+          sessionDataClasses: [workspace]
+          maxRequestChars: 4000
+          maxCandidates: 16
+          maxFragmentChars: 1024
+          protectRecentMessages: 4
+          maxRestoredChars: 8192
+          maxSearchResults: 8
+          compactionSweep:
+            mode: active
+            yes: 0.9
+            no: 0.05
+            deadlineMs: 8000
+            fragmentChars: 1000
+            maxFragments: 240
+            fragmentsPerRequest: 5
+            concurrency: 8
+        reflexSupervision:
+          mode: active
+          yes: 0.8
+          no: 0.2
+          deadlineMs: 15000
+          sessionDataClasses: [workspace]
+          intervalMs: 15000
+          stallMs: 180000
+          repeatedFailures: 3
+          evidenceLimit: 16
+          cooldownMs: 60000
+          maxInterventions: 3
+          feedbackMs: 60000
+          semantic:
+            minObservations: 2
+          recovery:
+            nativeSilenceMs: 180000
+            reassessmentMs: 30000
+            retryLimit: 3
+            interruptGraceMs: 15000
+            cooldownMs: 120000
+            maxRecoveries: 2
+        processSupervision:
+          mode: advise
+          repeatedError: 2
+          failedAttempts: 3
+          stalledSteps: 6
+          delegateFailures: 3
+          editTools: [write, edit]
+          delegationTools: [subagent_codex]
+          shellTools: [bash]
+          progressTools: [web_search, web_fetch, read, grep, glob]
+          verifyPattern: '\b(pytest|unittest|vitest|jest|go test|cargo (test|build)|(npm|pnpm|yarn)( run)? (test|build|typecheck)|tsc|make (test|check|build))\b'
+          failurePattern: '\bFAILED\b|\b[1-9][0-9]* (failed|errors?)\b|No module named|No such file or directory|Permission denied|command not found|Traceback \(most recent call last\)|npm ERR!|\bfatal: |exit code:? [1-9]'
+        outputFolding:
+          mode: active
+          shellTools: [bash]
+          commandPattern: '\b(pytest|unittest|vitest|jest|mocha|go test|cargo (test|build)|(npm|pnpm|yarn|bun)( run)? (test|build|typecheck)|tsc|make (test|check|build))\b'
+          minLines: 6
+          minChars: 200
+          minNetChars: 300
+          minNetShare: 0.1
+        completionReview:
+          mode: active
+          yes: 0.5
+          no: 0.3
+          deadlineMs: 15000
+          sessionDataClasses: [workspace]
+          maxRefusals: 2
+          evidenceCalls: 20
+          resultChars: 300
+        prefetch:
+          mode: active
+          yes: 0.5
+          no: 0.3
+          deadlineMs: 8000
+          sessionDataClasses: [workspace]
+          maxItemBytes: 2048
+          maxTotalBytes: 8192
+          maxSourceFiles: 30
+          maxSearchTerms: 3
+          commandTimeoutMs: 1000
