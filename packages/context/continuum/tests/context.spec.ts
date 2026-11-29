@@ -3,7 +3,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { ContinuumMemoryController, MemoryId, MemoryRecordStore, installContinuumMemoryContext, installContinuumMemoryControllerContext } from '../src/index.ts'
-import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { goalProjectionDefinition } from '@deepseek-ai/dsh-goal'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -634,6 +634,84 @@ describe('Continuum same-step context consumer', () => {
     }, () => Promise.resolve({ kind: 'enter' as const, messages: [user] }))
     expect(result.kind === 'enter' ? result.messages : []).toHaveLength(1)
     expect(recallDecisions(session).at(-1)).toMatchObject({ reason: 'no-query-match', alreadyPresentRecords: 1 })
+  })
+
+  it.each(['baseline', 'controller'] as const)('does not reinject derived Session history after restoring the same log for %s', async (kind) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const originalSession = Session.create(SessionId(`recall-derived-history-${kind}`))
+    const store = records()
+    const original = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Migration is scheduled Friday.' }] })
+    originalSession.append('user/message', original, { surfaceOp: 'append' })
+    // Reopen the persisted event sequence through the restore seam, rather than reusing the live derived-message cache.
+    const session = Session.fromRestore(originalSession.id, originalSession.snapshotEvents(), originalSession.header, SessionLogOffset(0), 'shared-frozen')
+    expect(session.deriveMessages()).toEqual(originalSession.deriveMessages())
+    const controller = new ContinuumMemoryController(store, { enabled: true, mode: 'active', reflexMounted: true })
+    const config = { maxCandidates: 4, maxExcerptBytes: 100, maxTotalBytes: 1024, trace: true }
+    if (kind === 'baseline') installContinuumMemoryContext(ctx, () => store, config)
+    else installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }), config)
+    const followup = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Migration details please.' }] })
+    const result = await agentEvents(ctx, { session } as Agent).waterfall('agent/pre-step', {
+      messages: [followup], turn: 2, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [followup] }))
+    expect(result.kind === 'enter' ? result.messages : []).toEqual([followup])
+    const retrieval = session.snapshotEvents().find(event => event.type === 'continuum/memory-retrieval')
+    expect(retrieval?.data).toMatchObject({
+      filterFacts: {
+        comparisonMessages: [
+          { messageId: original.id, content: original.content },
+          { messageId: followup.id, content: followup.content },
+        ],
+        excluded: [{ matchedMessageId: original.id, reason: 'already_in_pre_step_messages' }],
+      },
+    })
+  })
+
+  it('does not duplicate a record carried by an earlier persisted recall', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = Session.create(SessionId('recall-persisted-recall'))
+    const controller = new ContinuumMemoryController(records(), { enabled: true, mode: 'active', reflexMounted: true })
+    installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }),
+      { maxCandidates: 4, maxExcerptBytes: 100, maxTotalBytes: 1024, trace: true })
+    const earlier = createUserMessage({
+      source: { kind: 'continuum-memory', form: 'recall', version: 1, recordIds: ['migration'] },
+      content: [{ type: 'text', text: '## Continuum memory\n[memory:"migration" revision:1]\nMigration is scheduled Friday.' }],
+    })
+    session.append('user/message', earlier, { surfaceOp: 'append' })
+    const followup = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Migration details please.' }] })
+    const result = await agentEvents(ctx, { session } as Agent).waterfall('agent/pre-step', {
+      messages: [followup], turn: 2, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [followup] }))
+    expect(result.kind === 'enter' ? result.messages : []).toEqual([followup])
+    const retrieval = session.snapshotEvents().find(event => event.type === 'continuum/memory-retrieval')
+    expect(retrieval?.data).toMatchObject({ filterFacts: { excluded: [{ matchedMessageId: earlier.id }] } })
+  })
+
+  it('reinjects a record after its original message leaves the derived surface', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = Session.create(SessionId('recall-derived-compaction'))
+    const store = records()
+    installContinuumMemoryContext(ctx, () => store, { maxCandidates: 4, maxExcerptBytes: 200, maxTotalBytes: 1024 })
+    const original = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Migration is scheduled Friday.' }] })
+    const originalEvent = session.append('user/message', original, { surfaceOp: 'append' })
+    const ask = async (turn: number) => {
+      const followup = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Migration details please.' }] })
+      const result = await agentEvents(ctx, { session } as Agent).waterfall('agent/pre-step', {
+        messages: [followup], turn, step: 1, signal: new AbortController().signal,
+      }, () => Promise.resolve({ kind: 'enter' as const, messages: [followup] }))
+      return result.kind === 'enter' ? result.messages : []
+    }
+    expect(await ask(2)).toHaveLength(1)
+    const summary = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Earlier scheduling discussion.' }] })
+    session.append('user/message', summary, {
+      surfaceOp: { op: 'replace', startSeq: originalEvent.seq, endSeq: originalEvent.seq },
+      sourceEventSeqs: [originalEvent.seq],
+    })
+    const afterCompaction = await ask(3)
+    expect(afterCompaction).toHaveLength(2)
+    expect(afterCompaction[1]?.source).toMatchObject({ kind: 'continuum-memory', recordIds: ['migration'] })
   })
 
   it('keeps a partially overlapping record and reinjects after compaction', async () => {

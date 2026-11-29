@@ -658,13 +658,14 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       )
       return
     }
-    const keptIds = new Set(kept.map(memory => memory.id))
+    const keptById = new Map(kept.map(memory => [memory.id, memory]))
     const candidateResults: MemoryCandidateResultFact[] = []
     const attemptResults: MemoryAttemptResultFact[] = []
     const recordEventRefs: { sessionId: SessionId; seq: SessionSeq }[] = []
     const indexEventRefs: { sessionId: SessionId; seq: SessionSeq; kind: 'l1' | 'lexical' }[] = []
     for (const candidate of candidates) {
-      if (!keptIds.has(candidate.id)) {
+      const memory = keptById.get(candidate.id)
+      if (memory === undefined) {
         candidateResults.push({ candidateId: candidate.id, status: 'rejected', reason: 'judge-rejected' })
         continue
       }
@@ -692,22 +693,49 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         })
         continue
       }
-      attemptResults.push({ ...attempt.attempt, candidateId: candidate.id })
       recordEventRefs.push(...(attempt.attempt.recordEventRef === undefined ? [] : [attempt.attempt.recordEventRef]))
       indexEventRefs.push(...attempt.indexEvents.map(event => indexRef(session.id, event)))
-      candidateResults.push(attempt.attempt.appendStatus === 'accepted'
-        ? { candidateId: candidate.id, status: 'record_accepted', record: recordRefOf(attempt.created), attemptId }
-        : { candidateId: candidate.id, status: 'failed', reason: 'record-append-rejected', record: recordRefOf(attempt.created), attemptId })
+      // The L1 entry is appended after the record attempt, so its own outcome settles the candidate and the L1 status.
+      let candidateResult: MemoryCandidateResultFact
+      let l1Status: MemoryAttemptResultFact['l1Status'] = attempt.attempt.l1Status
+      if (attempt.attempt.appendStatus !== 'accepted') {
+        candidateResult = { candidateId: candidate.id, status: 'failed', reason: 'record-append-rejected', record: recordRefOf(attempt.created), attemptId }
+      } else {
+        try {
+          // `origin: 'execution'` names this path. The admission source union covers compaction and human messages
+          // only, and execution has no untagged fallback because the admitter must return `judgeExecution`, so no
+          // separate tag source is recorded here.
+          const indexEvent = appendMemoryIndexEvent(session, {
+            id, scope, tags: [...memory.tags],
+            source: { sessionId: session.id, eventSeq: SessionSeq(candidate.seq) },
+          }, undefined, { writeId, origin: 'execution', attemptId })
+          indexEventRefs.push({ sessionId: session.id, seq: indexEvent.seq, kind: 'l1' })
+          projection.tags.set(id, [...memory.tags])
+          l1Status = 'added'
+          candidateResult = { candidateId: candidate.id, status: 'record_accepted', record: recordRefOf(attempt.created), attemptId }
+        } catch (error: unknown) {
+          this.ctx.logger.warn(`continuum L1 index entry was not written: ${String(error)}`)
+          l1Status = 'failed'
+          candidateResult = { candidateId: candidate.id, status: 'record_accepted', reason: 'l1-index-rejected', record: recordRefOf(attempt.created), attemptId }
+        }
+      }
+      attemptResults.push({ ...attempt.attempt, candidateId: candidate.id, l1Status })
+      candidateResults.push(candidateResult)
     }
     const written = candidateResults.filter(entry => entry.status === 'record_accepted').length
+    const partialFailures = writeStagesNotCompleted(attemptResults)
+    // A zero-write batch that also failed a stage is not the same as one where the admitter kept nothing.
+    const failed = written === 0 && partialFailures.length > 0
     finish(written === 0
-      ? { turn: opened.turn, step: opened.step, outcome: 'skipped', reason: 'no-new-facts', candidateRecords: candidates.length }
+      ? failed
+        ? { turn: opened.turn, step: opened.step, outcome: 'failed', reason: 'error', candidateRecords: candidates.length }
+        : { turn: opened.turn, step: opened.step, outcome: 'skipped', reason: 'no-new-facts', candidateRecords: candidates.length }
       : {
         turn: opened.turn, step: opened.step, outcome: 'admitted', reason: 'admitted',
         candidateRecords: candidates.length, writtenRecords: written,
       }, {
       candidateResults, attemptResults, recordEventRefs, indexEventRefs,
-      partialFailures: attemptResults.flatMap(attempt => attempt.failure === undefined ? [] : [`${attempt.proposedRecordId}: ${attempt.failure.stage}`]),
+      partialFailures,
       missingEvidence: [],
     })
   }

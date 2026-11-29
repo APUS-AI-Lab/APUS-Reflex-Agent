@@ -63,7 +63,7 @@ describe('Continuum recall source facts', () => {
     expect(participants.map(entry => [entry.record.recordId, entry.record.revision, entry.score])).toEqual([
       ['migration', 1, 3],
     ])
-    expect((facts['routes'] as readonly { routeId: string }[]).map(route => route.routeId)).toEqual(['lexical'])
+    expect(facts['routes']).toMatchObject([{ routeId: 'lexical', index: 'disposable_lexical_index' }])
     expect(facts['excluded']).toEqual([{ recordId: 'office', reason: 'index-prefilter' }])
     expect((facts['handoff'] as readonly { recordId: string }[]).map(record => record.recordId)).toEqual(['migration'])
 
@@ -87,6 +87,29 @@ describe('Continuum recall source facts', () => {
 
     const injected = eventsOf(session, 'continuum/memory-injected').at(-1)?.data
     expect(injected?.['recallId']).toBe(recallId)
+  })
+
+  it.each([
+    { kind: 'baseline-without-index', candidatePool: 'lexical' },
+    { kind: 'controller-all', candidatePool: 'all' },
+  ] as const)('reports no index use for $kind', async ({ kind, candidatePool }) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = Session.create(SessionId(`recall-index-${kind}`))
+    const records = store()
+    const config = { maxCandidates: 4, maxExcerptBytes: 200, maxTotalBytes: 1024, candidatePool, trace: true }
+    if (kind === 'baseline-without-index') installContinuumMemoryContext(ctx, () => records, config)
+    else {
+      const controller = new ContinuumMemoryController(records, { enabled: true, mode: 'active', reflexMounted: true })
+      installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }), config)
+    }
+    const request = user('When is the migration scheduled?')
+    await agentEvents(ctx, { session } as Agent).waterfall('agent/pre-step', {
+      messages: [request], turn: 1, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [request] }))
+    const facts = eventsOf(session, 'continuum/memory-retrieval').at(-1)?.data['retrievalFacts'] as Record<string, unknown>
+    expect(facts['retrievalPolicy']).toMatchObject({ candidatePool })
+    expect(facts['routes']).toMatchObject([{ routeId: 'lexical', index: 'none' }])
   })
 
   it('keeps the query facts when the retrieval event could not be written', async () => {

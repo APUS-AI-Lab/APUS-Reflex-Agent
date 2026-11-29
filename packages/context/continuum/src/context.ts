@@ -211,8 +211,9 @@ export function installContinuumMemoryContext(
       signal.throwIfAborted()
       const startedAt = Date.now()
       const { workingSet, report, facts } = retrieveMemoryWorkingSetWithReport(store, budget, query.text)
-      const retrievalFacts = retrievalSourceFacts(facts, budget, undefined, startedAt)
-      const freshness = freshnessFacts(workingSet.candidates, messages, startedAt)
+      const retrievalFacts = retrievalSourceFacts(facts, budget, undefined, startedAt,
+        budget.index !== undefined && facts.candidatePool !== 'all')
+      const freshness = freshnessFacts(workingSet.candidates, recallComparisonMessages(agent.session, decision, messages), startedAt)
       const kept = freshness.kept
       const alreadyPresentRecords = freshness.facts.alreadyPresentCount
       // Re-render from the kept candidates: the model must see exactly the records `recordIds` names.
@@ -305,9 +306,10 @@ export function installContinuumMemoryControllerContext(
       const outcome = controller.readWithReport(ticket, requestedLimits, query.text)
       if (outcome === undefined || !controller.isCurrent(ticket)) { note.decide('stale'); return decision }
       const { workingSet, report, facts } = outcome
-      const retrievalFacts = retrievalSourceFacts(facts, requestedLimits, ticket.principal.scopes, readStartedAt)
+      const retrievalFacts = retrievalSourceFacts(facts, requestedLimits, ticket.principal.scopes, readStartedAt,
+        facts.candidatePool !== 'all')
       // A record whose text the request already carries is not injected again; the rest keep their order.
-      const freshness = freshnessFacts(workingSet.candidates, messages, Date.now())
+      const freshness = freshnessFacts(workingSet.candidates, recallComparisonMessages(agent.session, decision, messages), Date.now())
       const fresh = freshness.kept
       const alreadyPresentRecords = freshness.facts.alreadyPresentCount
       // “检索事件是否真的写进了日志”决定回执能否省略查询依据。只看 trace 开关，
@@ -769,6 +771,7 @@ function retrievalSourceFacts(
   config: MemoryRetrievalConfig,
   scopes: readonly string[] | undefined,
   startedAt: number,
+  indexUsed: boolean,
 ): MemoryRetrievalFacts {
   return {
     status: 'completed',
@@ -785,7 +788,7 @@ function retrievalSourceFacts(
       method: 'deterministic substring match over kind, scope and content',
       query: facts.candidatePool === 'all' ? 'all active records' : 'query terms from the recall query',
       ...(scopes === undefined ? {} : { scopes: [...scopes] }),
-      index: config.index === undefined ? 'none' : 'disposable_lexical_index',
+      index: indexUsed ? 'disposable_lexical_index' : 'none',
     }],
     retrievalPolicy: {
       matchRule: 'a query term substring of the lowercased kind, scope or content counts as one hit',
@@ -812,10 +815,33 @@ interface FreshnessOutcome {
 }
 
 /**
- * Compare each candidate's complete record content against the pre-step messages, recording the message that proved
- * each already-present record. The scan short-circuits at the first containing message, as the filter itself does.
+ * Collect the user-role messages visible to this pre-step: the current derived Session surface, then the downstream
+ * decision and claimed batch. Message ids remove duplicates without changing the model order. The persisted
+ * `comparisonScope='pre_step_messages'` names this existing event field, not a claim that only the claimed batch ran.
+ */
+function recallComparisonMessages(
+  session: Session | undefined,
+  decision: PreStepDecision,
+  messages: readonly UserMessage[],
+): readonly UserMessage[] {
+  const visible = new Map<string, UserMessage>()
+  const add = (message: UserMessage): void => {
+    const id = String(message.id)
+    if (!visible.has(id)) visible.set(id, message)
+  }
+  for (const message of session?.deriveMessages() ?? []) {
+    if (message.role === 'user') add(message)
+  }
+  for (const message of decision.kind === 'enter' ? decision.messages : []) add(message)
+  for (const message of messages) add(message)
+  return [...visible.values()]
+}
+
+/**
+ * Compare each candidate's complete record content against the user messages visible to this pre-step, recording the
+ * message that proved each already-present record. The scan short-circuits at the first containing message.
  * @param candidates - candidates the read handed to this filter, in model order.
- * @param messages - messages the pre-step decision actually carries.
+ * @param messages - current derived user surface, downstream decision messages, and the claimed batch, in model order.
  * @param startedAt - epoch milliseconds when the comparison began.
  * @returns the kept candidates and the filter's complete facts.
  */

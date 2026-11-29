@@ -44,7 +44,7 @@ async function harness(admission: 'explicit' | 'user-message' = 'user-message', 
 const user = (text: string) => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 
 describe('Continuum automatic admission', () => {
-  it('records committed human input and recalls it on the next request', async () => {
+  it('records committed human input and keeps it visible without a duplicate recall', async () => {
     const h = await harness()
     h.agent.followup(user('The migration cutover moved to Monday.'))
     await h.agent.whenIdle()
@@ -76,8 +76,8 @@ describe('Continuum automatic admission', () => {
     h.agent.followup(user('What day is the migration cutover?'))
     await h.agent.whenIdle()
     const messages = h.adapter.requests[1]?.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])) ?? []
-    expect(messages.some(text => text.includes('Continuum memory'))).toBe(true)
-    expect(messages.some(text => text.includes('Monday'))).toBe(true)
+    expect(messages.some(text => text.includes('Continuum memory'))).toBe(false)
+    expect(messages.filter(text => text.includes('The migration cutover moved to Monday.'))).toHaveLength(1)
 
     const seed = h.agent.session.snapshotEvents()
     await h.ctx.fiber.dispose()
@@ -90,7 +90,8 @@ describe('Continuum automatic admission', () => {
     resumed.followup(user('After restart, what day is the migration cutover?'))
     await resumed.whenIdle()
     const replayed = restarted.adapter.requests[0]?.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])) ?? []
-    expect(replayed.some(text => text.includes('Monday'))).toBe(true)
+    expect(replayed.some(text => text.includes('Continuum memory'))).toBe(false)
+    expect(replayed.filter(text => text.includes('The migration cutover moved to Monday.'))).toHaveLength(1)
   })
 
   it.each(['blank', 'no-scope', 'generated'] as const)('does not admit %s input as a human fact', async (kind) => {

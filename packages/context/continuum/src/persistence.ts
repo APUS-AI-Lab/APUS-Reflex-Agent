@@ -43,13 +43,13 @@ export interface MemorySourceEvent {
   readonly event: SessionEvent
 }
 
-/** One L1 index entry: Reflex tags and a pointer to the original human message in L2, never the message text. */
+/** One L1 index entry: Reflex tags and a pointer to the original Session event, never the event text. */
 export interface MemoryIndexEntry {
   readonly id: MemoryId
   readonly scope: string
-  /** Tags Reflex assigned; empty when the message was kept without a Reflex judgement. */
+  /** Tags Reflex assigned; empty when the event was kept without a Reflex judgement. */
   readonly tags: readonly string[]
-  /** The human `user/message` event whose text the entry indexes. */
+  /** The Session event whose text the entry indexes. */
   readonly source: MemorySourceRef
 }
 
@@ -891,7 +891,7 @@ export function appendMemoryWriteDecision(
 /**
  * Append one L1 index entry to the Session log.
  * @param session - live Session that owns the durable event log.
- * @param entry - entry whose source is a human message of the same Session.
+ * @param entry - entry whose source is an event of the same Session.
  * @param admission - admission path and tag source; omit only when the caller owns that fact.
  * @param attribution - the write trigger and attempt this entry belongs to.
  * @returns the appended event with its assigned sequence number.
