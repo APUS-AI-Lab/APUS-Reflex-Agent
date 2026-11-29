@@ -142,6 +142,12 @@ describe('LlmRuntime', () => {
     expect(isQuotaExceededError('quota resets in one minute')).toBe(false)
   })
 
+  it('recognizes the daily token budget code without treating API or concurrency codes as quota', () => {
+    expect(isQuotaExceededError('new_api_error token_daily_budget_exceeded API Key daily budget exhausted')).toBe(true)
+    expect(isQuotaExceededError('new_api_error')).toBe(false)
+    expect(isQuotaExceededError('key_concurrency_limit_exceeded')).toBe(false)
+  })
+
   it('errorChain renders the full cause chain of a wrapped transport failure', () => {
     const chain = new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED 127.0.0.1:443') })
     expect(errorChain(chain)).toBe('fetch failed: connect ECONNREFUSED 127.0.0.1:443')

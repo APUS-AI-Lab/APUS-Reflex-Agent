@@ -58,6 +58,43 @@ it('reports an in-band account balance stream error as ACCOUNT_QUOTA', async () 
   })
 })
 
+it('reports a 403 daily budget rejection as QUOTA on the official route and ACCOUNT_QUOTA on the account route', async () => {
+  const body = JSON.stringify({
+    error: { type: 'new_api_error', code: 'token_daily_budget_exceeded', message: 'API Key daily budget exhausted' },
+  })
+  for (const [provider, apiKey, code] of [
+    ['deepseek-official', 'fixture-api-key', 'QUOTA'],
+    ['deepseek-account', 'fixture-api-key', 'ACCOUNT_QUOTA'],
+  ] as const) {
+    vi.stubEnv('DEEPSEEK_API_KEY', apiKey)
+    const ctx = await routeFor('account-token', provider)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status: 403 }))
+    await expect(finishOf(ctx, provider)).resolves.toMatchObject({
+      kind: 'error', failure: { code, status: 403 },
+    })
+    vi.restoreAllMocks()
+  }
+})
+
+it('keeps the account credential on a 403 daily budget rejection', async () => {
+  const ctx = new Context()
+  contexts.push(ctx)
+  await ctx.plugin(LlmRuntime)
+  const rejectToken = vi.fn(async (_token: string): Promise<void> => {})
+  ctx.provide('deepseekAccount', {
+    resolveToken: async (_baseURL: string): Promise<string | undefined> => 'account-token',
+    rejectToken: (token: string): Promise<void> => rejectToken(token),
+  } as DeepSeekAccount)
+  await ctx.plugin(Account)
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    error: { type: 'new_api_error', code: 'token_daily_budget_exceeded', message: 'API Key daily budget exhausted' },
+  }), { status: 403 }))
+  await expect(finishOf(ctx, 'deepseek-account')).resolves.toMatchObject({
+    kind: 'error', failure: { code: 'ACCOUNT_QUOTA', status: 403 },
+  })
+  expect(rejectToken).not.toHaveBeenCalled()
+})
+
 it('still expires the stored credential on an account-route 401', async () => {
   const ctx = new Context()
   contexts.push(ctx)
