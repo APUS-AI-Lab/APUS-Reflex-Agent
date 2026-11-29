@@ -72,9 +72,10 @@ describe('Continuum automatic admission durable profile path', () => {
     await restored.agent.whenIdle()
     const request = reader.adapter.requests[0]
     const text = request?.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])) ?? []
+    // The restored log already carries the original sentence as a user message, so the record adds nothing and is not
+    // injected again. Restart durability is proven by the readable original and the foldable record, not by a recall.
     expect(text.some(value => value.includes('Wednesday'))).toBe(true)
-    const recall = request?.messages.find(message => message.source?.kind === 'continuum-memory')
-    expect(recall?.source).toMatchObject({ kind: 'continuum-memory', form: 'recall', recordIds: [expect.any(String)] })
+    expect(request?.messages.some(message => message.source?.kind === 'continuum-memory')).toBe(false)
     const rebuilt = foldMemoryRecordEvents(restored.agent.session.snapshotEvents(), new MemoryRecordStore())
     expect(rebuilt.snapshot().length).toBeGreaterThanOrEqual(1)
     const refs = rebuilt.snapshot()[0]?.sourceRefs ?? []

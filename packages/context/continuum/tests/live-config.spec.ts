@@ -69,6 +69,15 @@ async function start(isolatedJev = false, trace = false) {
   agent.followup(user('The release code is MERIDIAN-731.'))
   await agent.whenIdle()
   expect(agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-record')).toBe(true)
+  // This suite exercises a record that stays recallable while pending configuration changes settle. A record whose text
+  // is still on the derived surface is not injected again, so the admitted sentence is replaced by an unrelated one;
+  // the record and its source reference remain in the log.
+  const admitted = agent.session.snapshotEvents().find(event => event.type === 'user/message'
+    && event.data.content.some(block => block.type === 'text' && block.text.includes('MERIDIAN-731')))
+  if (admitted === undefined) throw new Error('admitted source message was not logged')
+  agent.session.append('user/message', user('Earlier release discussion.'), {
+    surfaceOp: { op: 'replace', startSeq: admitted.seq, endSeq: admitted.seq }, sourceEventSeqs: [admitted.seq],
+  })
   const editField = async (field: string, value: unknown) => {
     const revision = ctx.settings.describe().find(row => row.ns === 'continuum-memory')!.revision
     await ctx.settings.mutate('continuum-memory', [{ op: 'set', path: [field], value }], revision)
@@ -234,7 +243,18 @@ it.each(['unload', 'scope-remount'] as const)('drops old-scope recall after %s w
     if (change === 'scope-remount') {
       await ctx.agents.withInitiator(agent, async () => {
         agent.session.append('user/message', user('The replacement release code is HORIZON-932.'), { surfaceOp: 'append' })
-        await Promise.resolve(undefined)
+        await ctx.continuumMemory.whenSettled(agent)
+      })
+      const admittedReplacement = agent.session.snapshotEvents().findLast(event => event.type === 'user/message'
+        && event.data.content.some(block => block.type === 'text' && block.text.includes('HORIZON-932')))
+      if (admittedReplacement === undefined) throw new Error('replacement source message was not logged')
+      expect(agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-record'
+        && event.data.record.content.includes('HORIZON-932'))).toBe(true)
+      // A record whose text is still on the derived surface is not injected again, so the admitted sentence leaves the
+      // surface first; the new scope's record stays recallable while the previous scope's record does not.
+      agent.session.append('user/message', user('Understood, thanks.'), {
+        surfaceOp: { op: 'replace', startSeq: admittedReplacement.seq, endSeq: admittedReplacement.seq },
+        sourceEventSeqs: [admittedReplacement.seq],
       })
       const selector = ctx.get('continuumMemorySelector')!
       selector.select = async (_agent, input) => ({

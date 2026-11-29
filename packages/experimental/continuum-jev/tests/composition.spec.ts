@@ -97,11 +97,13 @@ it.each([['openjev', 'rank'], ['typesafe', 'rank'], ['openjev', 'invalidate'], [
     const adapter = new MockAdapter([textResponse('saved'), textResponse('PIN 7319; Friday')])
     ctx.llm.registerAdapter(['recording'], adapter)
     const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
-    const sourceText = 'Release PIN is 7319. Release date is Friday.'
+    const sourceText = 'Here is what I know about the release.'
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: sourceText }] }))
     await agent.whenIdle()
     const source = agent.session.snapshotEvents().find(event => event.type === 'user/message')
     if (source === undefined) throw new Error('seed input was not logged')
+    // The records are explicit memories, not copies of the seed sentence: a record whose text the request already
+    // carries is not injected again, and this suite exercises selection and recall rather than that deduplication.
     for (const [id, content] of [['a', 'Release PIN is 7319.'], ['b', 'Release date is Friday.']] as const) {
       ctx.continuumMemory.create(agent, { id: MemoryId(id), kind: 'fact', scope: 'workspace', content,
         sourceRefs: [{ sessionId, eventSeq: source.seq }] })

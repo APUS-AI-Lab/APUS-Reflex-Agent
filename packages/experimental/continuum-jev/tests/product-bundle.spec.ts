@@ -105,7 +105,10 @@ async function fixture(edition: 'full' | 'lite', existing: boolean | string = fa
   const editionPath = join(home, 'product-edition.patch.yml')
   writeFileSync(editionPath, editionPatch(edition))
   if (existing !== false) {
-    const admission = typeof existing === 'string' ? `\n    admission: ${existing}` : ''
+    // An existing profile's patch replaces `config` wholesale, so it must restate the admission this suite exercises.
+    // Leaving it out falls back to the provider default `compaction`, which requires a Reflex admitter and installs no
+    // controller without one; the cases that want that path pass the string form explicitly.
+    const admission = typeof existing === 'string' ? `\n    admission: ${existing}` : '\n    admission: user-message'
     writeFileSync(join(dir, 'cordis.patch.yml'), `- id: continuum-memory\n  config:\n    maxCandidates: 3${admission}\n`)
   }
   const deploymentEntries = evaluation
