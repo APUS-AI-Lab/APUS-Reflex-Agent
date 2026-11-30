@@ -752,13 +752,88 @@ export class HarnessSdkJsonRpcServer {
     if (existing !== undefined) return this.assertSessionOptions(existing, params)
     const pending = this.sessionCreations.get(sessionId)
     if (pending !== undefined) return this.assertSessionOptions(await pending, params)
-    const creation = this.createSession(sessionId, cwd ?? this.cwd, agentPreset)
+    const creation = this.openSession(sessionId, cwd ?? this.cwd, agentPreset)
     this.sessionCreations.set(sessionId, creation)
     void creation.then(
       () => { this.sessionCreations.delete(sessionId) },
       () => { this.sessionCreations.delete(sessionId) },
     )
     return creation
+  }
+
+  /**
+   * Open one Session by identity: resume the persisted log when it exists on disk, otherwise create it.
+   * The in-memory registry above only covers Sessions this process already opened, so a restarted
+   * process would otherwise call `create` against a log that is already there and fail.
+   * @param sessionId - requested Session identity.
+   * @param cwd - directory the Session must own.
+   * @param agentPreset - preset to compose the Agent with, when the request names one.
+   * @returns the live handle for this identity.
+   */
+  private openSession(
+    sessionId: string, cwd: string, agentPreset: string | undefined,
+  ): Promise<SessionRecord> {
+    // Without a query service there is no persisted log to inspect, and creation stays synchronous
+    // so concurrent callers coalesce on the same `sessionCreations` entry before any await.
+    if (this.ctx.get('sessionQuery') === undefined) return this.createSession(sessionId, cwd, agentPreset)
+    return this.reopenOrCreate(sessionId, cwd, agentPreset)
+  }
+
+  private async reopenOrCreate(
+    sessionId: string, cwd: string, agentPreset: string | undefined,
+  ): Promise<SessionRecord> {
+    const persisted = await this.persistedSession(sessionId)
+    if (persisted === undefined) return this.createSession(sessionId, cwd, agentPreset)
+    return this.resumeSession(sessionId, persisted.cwd ?? cwd, agentPreset)
+  }
+
+  /**
+   * Read a Session's persisted header without opening it.
+   * @param sessionId - Session identity to look for.
+   * @returns the observed header when a log exists, otherwise undefined.
+   */
+  private async persistedSession(sessionId: string): Promise<{ cwd?: string } | undefined> {
+    const query = this.ctx.get('sessionQuery')
+    if (query === undefined) return undefined
+    try {
+      const observation = await query.observeSession(brandString<SessionId>(sessionId))
+      await observation.close?.()
+      return observation.header
+    } catch {
+      // No persisted log for this identity; the caller creates it.
+      return undefined
+    }
+  }
+
+  /**
+   * Resume a Session whose log already exists, composing the preset the same way creation does.
+   * @param sessionId - persisted Session identity.
+   * @param cwd - directory the Session owns.
+   * @param agentPreset - preset to compose, when the request names one.
+   * @returns the resumed handle.
+   */
+  private async resumeSession(
+    sessionId: string, cwd: string, agentPreset: string | undefined,
+  ): Promise<SessionRecord> {
+    let setup: AgentSetup | undefined
+    if (agentPreset !== undefined) {
+      const presets = this.ctx.get('agentPresets')
+      if (presets === undefined) throw new Error('session agentPreset requires an Agent preset registry')
+      setup = async (agentCtx: Context) => { await presets.mount(agentCtx, agentPreset) }
+    }
+    const handle = await this.ctx.agents.resume({
+      resumeSessionId: brandString<SessionId>(sessionId),
+      ...setup === undefined ? {} : { setup },
+      agentOptions: {
+        provider: this.provider,
+        model: this.model,
+        ...this.reasoningEffort === undefined ? {} : { reasoningEffort: this.reasoningEffort },
+        ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
+      },
+    })
+    const rec: SessionRecord = { handle, cwd, agentPreset }
+    this.sessions.set(sessionId, rec)
+    return rec
   }
 
   private assertSessionOptions(record: SessionRecord, params: SessionPromptParams): SessionRecord {

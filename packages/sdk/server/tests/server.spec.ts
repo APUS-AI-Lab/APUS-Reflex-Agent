@@ -173,6 +173,98 @@ describe('HarnessSdkJsonRpcServer', () => {
     }
   })
 
+  it('resumes a persisted session after the in-memory registry is empty', async () => {
+    const resumed = new Map<string, Agent>()
+    const followups = new Map<string, number>()
+    const create = vi.fn(async () => { throw new Error('create must not run for a persisted session') })
+    const resume = vi.fn(async (options: { resumeSessionId: SessionId }) => {
+      const agent = Object.assign({} as Agent, {
+        id: options.resumeSessionId,
+        followup: () => { followups.set(String(options.resumeSessionId), (followups.get(String(options.resumeSessionId)) ?? 0) + 1) },
+      })
+      resumed.set(String(options.resumeSessionId), agent)
+      return { agent, dispose: async () => {} }
+    })
+    const ctx = new Context()
+    // A freshly restarted process: nothing is registered, but the log exists on disk.
+    ctx.provide('agents', {
+      create,
+      resume,
+      get: (id: SessionId) => resumed.get(String(id)),
+    })
+    ctx.provide('sessionQuery', {
+      observeSession: async (id: SessionId) => ({ header: { id, cwd: '/app/task' } }),
+    })
+    const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+    Object.assign(server, { initialized: true })
+    const contentBlocks = [{ type: 'text' as const, text: 'continue the task' }]
+    try {
+      await server.prompt({ sessionId: 'task', contentBlocks })
+      expect(create).not.toHaveBeenCalled()
+      expect(resume).toHaveBeenCalledOnce()
+      expect(resume.mock.calls[0]?.[0].resumeSessionId).toBe('task')
+      expect(followups.get('task')).toBe(1)
+    } finally {
+      await server.shutdown()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('mounts the requested preset when resuming a persisted session', async () => {
+    const mount = vi.fn(async () => ({ id: 'benchmark-task' }))
+    const agentCtx = new Context()
+    const resumed = new Map<string, Agent>()
+    const resume = vi.fn(async (options: import('@deepseek-ai/dsh-agent').ResumeAgentOptions) => {
+      const agent = Object.assign({} as Agent, { id: options.resumeSessionId, followup: () => {} })
+      await options.setup?.(agentCtx, agent)
+      resumed.set(String(options.resumeSessionId), agent)
+      return { agent, dispose: async () => {} }
+    })
+    const ctx = new Context()
+    ctx.provide('agents', { create: vi.fn(), resume, get: (id: SessionId) => resumed.get(String(id)) })
+    ctx.provide('agentPresets', { mount })
+    ctx.provide('sessionQuery', {
+      observeSession: async (id: SessionId) => ({ header: { id, cwd: '/app/task' }, close: async () => {} }),
+    })
+    const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+    Object.assign(server, { initialized: true })
+    try {
+      await server.prompt({
+        sessionId: 'task', agentPreset: 'benchmark-task',
+        contentBlocks: [{ type: 'text' as const, text: 'continue' }],
+      })
+      expect(resume).toHaveBeenCalledOnce()
+      expect(mount).toHaveBeenCalledWith(agentCtx, 'benchmark-task')
+    } finally {
+      await server.shutdown()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('surfaces write-ownership contention instead of treating it as missing', async () => {
+    const contention = new Error('session "task" is already owned by an active write handle')
+    contention.name = 'SessionAlreadyOwnedError'
+    const create = vi.fn()
+    const resume = vi.fn(async () => { throw contention })
+    const ctx = new Context()
+    ctx.provide('agents', { create, resume, get: () => undefined })
+    ctx.provide('sessionQuery', {
+      observeSession: async (id: SessionId) => ({ header: { id, cwd: '/app/task' }, close: async () => {} }),
+    })
+    const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+    Object.assign(server, { initialized: true })
+    try {
+      await expect(server.prompt({
+        sessionId: 'task', contentBlocks: [{ type: 'text' as const, text: 'go' }],
+      })).rejects.toThrow(/already owned/)
+      // A taken write lease must not be mistaken for an absent log and retried through create.
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      await server.shutdown()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('creates a harness agent and calls the configured OpenAI-compatible endpoint', { timeout: 15_000 }, async () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-'))
     const llmServer = await mockCompletionServer()
