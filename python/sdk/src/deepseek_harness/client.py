@@ -232,6 +232,7 @@ class HarnessClient:
         on_notification: Callable[[Notification], None] | None = None,
         notification_subscription: "NotificationSubscription | None" = None,
         before_deliver: Callable[[], None] | None = None,
+        exec_endpoint: str | None = None,
     ) -> str:
         """Return the queued message id without confirming a persistence flush.
 
@@ -245,6 +246,8 @@ class HarnessClient:
             payload["cwd"] = cwd
         if agent_preset is not None:
             payload["agentPreset"] = agent_preset
+        if exec_endpoint is not None:
+            payload["execEndpoint"] = exec_endpoint
         with self._session_prompts_settled:
             self._session_prompts_in_flight[session_id] = (
                 self._session_prompts_in_flight.get(session_id, 0) + 1

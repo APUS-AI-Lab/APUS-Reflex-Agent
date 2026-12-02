@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import { SessionStore, SessionId } from '@deepseek-ai/dsh-session'
 import { RemoteFileSystem } from '../src/index.ts'
 import { probeCommand } from '../src/probe.ts'
 
@@ -345,5 +346,25 @@ describe.skipIf(process.platform === 'win32')('remote filesystem', () => {
     expect(await fs.readText(a)).toBe('one\n')
     expect(await fs.readText(b)).toBe('two\n')
     expect(fs.contains(a, b)).toBe(false)
+  })
+
+  it('addresses the endpoint the owning session declared', async () => {
+    const root = workspace()
+    writeFileSync(join(root, 'declared.txt'), 'declared\n')
+    const configured = await service()
+    const declared = await service()
+    const ctx = new Context()
+    contexts.push(ctx)
+    if (!ctx.get('sessions')) await ctx.plugin(SessionStore)
+    await ctx.plugin(RemoteFileSystem, { endpoint: configured.endpoint, timeoutSec: 30 })
+    const fs = ctx.fs as RemoteFileSystem
+    const session = ctx.sessions.create(SessionId('case-declared'))
+    session.append('exec/endpoint', { endpoint: declared.endpoint, requestId: 'req-1' })
+
+    const target = await fs.resolve('declared.txt', { cwd: root, agentId: 'case-declared' })
+
+    expect(await fs.readText(target)).toBe('declared\n')
+    expect(declared.seen.length).toBeGreaterThan(0)
+    expect(configured.seen).toEqual([])
   })
 })

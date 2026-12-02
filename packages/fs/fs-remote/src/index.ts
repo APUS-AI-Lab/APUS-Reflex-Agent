@@ -65,6 +65,28 @@ function rootSession(ctx: Context, agentId: string): string {
   return current
 }
 
+/**
+ * The task service this request addresses: the one its session declared, or
+ * the configured value when the session declared none.
+ *
+ * A benchmark harness runs several benchmarks behind one agent process, so the
+ * service that owns a task container is a property of the run, not of the
+ * plugin. The last `exec/endpoint` the owning session logged wins; a session
+ * that never logged one (or a test with no session store) keeps the deployment
+ * default.
+ */
+function serviceEndpoint(ctx: Context, owner: string, configured: string): string {
+  const events = ctx.get('sessions')?.get(SessionId(owner))?.ownEvents()
+  if (events === undefined) return configured
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'exec/endpoint') continue
+    const endpoint = event.data.endpoint
+    if (typeof endpoint === 'string' && endpoint.length > 0) return endpoint
+  }
+  return configured
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -320,9 +342,9 @@ export class RemoteFileSystem extends FileSystem {
   ): Promise<ProbeAnswer> {
     if (signal?.aborted) throw new FsError('filesystem operation aborted', 'FS_ABORTED')
     if (!agentId) throw new FsError('the request names no agent', 'FS_IO_ERROR')
-    const service = this.config.endpoint.replace(/\/$/, '')
-    const token = this.config.token?.trim()
     const owner = rootSession(this.ctx, agentId)
+    const service = serviceEndpoint(this.ctx, owner, this.config.endpoint).replace(/\/$/, '')
+    const token = this.config.token?.trim()
     try {
       const response = await fetch(`${service}/jobs/by-session/${encodeURIComponent(owner)}/exec`, {
         method: 'POST',

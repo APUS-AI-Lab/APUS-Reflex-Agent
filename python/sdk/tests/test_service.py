@@ -61,9 +61,11 @@ class _FakeHarness:
         on_notification=None,
         cwd=None,
         agent_preset=None,
+        exec_endpoint=None,
     ) -> RunResult:
         self.requested_cwd = cwd
         self.requested_preset = agent_preset
+        self.requested_exec_endpoint = exec_endpoint
         if before_deliver is not None:
             before_deliver()
         self.prompts.append((instruction, session_id or ""))
@@ -160,6 +162,37 @@ def test_start_run_defaults_to_one_fresh_session_per_run() -> None:
     assert len(sessions) == 2
     assert all(session for session in sessions)
     assert first != second
+
+
+def test_start_run_hands_the_run_own_task_service_to_its_session() -> None:
+    """One agent process serves several benchmarks; the service belongs to the run."""
+    harness = _FakeHarness()
+    service = _service(harness)
+
+    service.start_run({"instruction": "one", "exec_endpoint": "http://locomo-pipeline:8080"})
+    _wait_for(lambda: len(harness.prompts) == 1, "the run to reach the harness")
+
+    assert harness.requested_exec_endpoint == "http://locomo-pipeline:8080"
+
+
+def test_start_run_without_an_exec_endpoint_leaves_the_default_in_charge() -> None:
+    harness = _FakeHarness()
+    service = _service(harness)
+
+    service.start_run({"instruction": "one"})
+    _wait_for(lambda: len(harness.prompts) == 1, "the run to reach the harness")
+
+    assert harness.requested_exec_endpoint is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "   ", "ftp://locomo-pipeline:8080", "http://user:pass@locomo-pipeline:8080", 7],
+)
+def test_start_run_rejects_an_unusable_exec_endpoint(value: object) -> None:
+    service = _service(_FakeHarness())
+    with pytest.raises(ValueError, match="exec_endpoint"):
+        service.start_run({"instruction": "work", "exec_endpoint": value})
 
 
 @pytest.mark.parametrize("value", ["", 7, ["a"]])

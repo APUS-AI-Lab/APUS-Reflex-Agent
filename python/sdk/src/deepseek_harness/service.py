@@ -64,6 +64,11 @@ class _Run:
     dataset_version: str = ""
     dataset_sha256: str = ""
     question_type: str = "unknown"
+    # Task service that serves this run's file and command requests, when the
+    # caller named one. The session records it before the prompt is delivered,
+    # so one agent process addresses each run's own task container. Empty means
+    # the process default stays in charge.
+    exec_endpoint: str = ""
     # Where the run is in its own lifecycle, and when it last moved. A caller
     # that only sees `running` cannot tell a slow model call from a run that
     # stopped progressing, and neither can the service's own health check.
@@ -211,6 +216,28 @@ def _event_url_from_task(task: dict[str, Any]) -> str:
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError(
             "task.event_url must not carry credentials, a query or a fragment"
+        )
+    return url
+
+
+def _exec_endpoint_from_task(task: dict[str, Any]) -> str:
+    """The task service this run's session should address, when it named one.
+
+    The address is validated here rather than at first use: a malformed value
+    would otherwise surface as a failed file operation deep inside the turn.
+    """
+    raw = task.get("exec_endpoint")
+    if raw is None:
+        return ""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("task.exec_endpoint must be a nonempty string")
+    url = raw.strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("task.exec_endpoint must be an http(s) URL")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError(
+            "task.exec_endpoint must not carry credentials, a query or a fragment"
         )
     return url
 
@@ -493,6 +520,7 @@ class HarnessService:
                 "model": run.model,
                 "benchmark": run.benchmark,
                 "question_type": run.question_type,
+                "exec_endpoint": run.exec_endpoint,
                 "dataset_version": run.dataset_version,
                 "dataset_sha256": run.dataset_sha256,
                 "reported": run.reported,
@@ -560,6 +588,7 @@ class HarnessService:
                 dataset_version=data.get("dataset_version", ""),
                 dataset_sha256=data.get("dataset_sha256", ""),
                 question_type=data.get("question_type", "unknown"),
+                exec_endpoint=data.get("exec_endpoint", ""),
                 reported=data["reported"],
                 undelivered=data["undelivered"],
                 reports_closed=data["reports_closed"],
@@ -842,6 +871,7 @@ class HarnessService:
         route = _route_from_task(task)
         callback_url = _callback_url_from_task(task)
         event_url = _event_url_from_task(task)
+        exec_endpoint = _exec_endpoint_from_task(task)
         for callback, url in (
             (self._result_callback, callback_url),
             (self._event_callback, event_url),
@@ -869,6 +899,7 @@ class HarnessService:
             dataset_version=str(task.get("dataset_version") or ""),
             dataset_sha256=str(task.get("dataset_sha256") or ""),
             question_type=str(metadata.get("category") or "unknown"),
+            exec_endpoint=exec_endpoint,
         )
         with self._lock:
             previous = self._requests.get(request_id) if request_id else None
@@ -903,6 +934,8 @@ class HarnessService:
                     deliver["cwd"] = run.cwd
                 if run.agent_preset:
                     deliver["agent_preset"] = run.agent_preset
+                if run.exec_endpoint:
+                    deliver["exec_endpoint"] = run.exec_endpoint
                 if self._event_callback is not None and run.event_url:
                     deliver["on_notification"] = (
                         lambda notification: self._report_event(run, notification)

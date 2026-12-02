@@ -227,9 +227,11 @@ class DeepSeekHarness:
         agent_preset: str | None = None,
         on_notification: Callable[[Notification], None] | None = None,
         before_deliver: Callable[[], None] | None = None,
+        exec_endpoint: str | None = None,
     ) -> RunResult:
         return self.start_session(session_id, cwd=cwd, agent_preset=agent_preset).run(
-            input, on_notification=on_notification, before_deliver=before_deliver
+            input, on_notification=on_notification, before_deliver=before_deliver,
+            exec_endpoint=exec_endpoint,
         )
 
 
@@ -266,6 +268,7 @@ class Session:
         *,
         on_notification: Callable[[Notification], None] | None = None,
         before_deliver: Callable[[], None] | None = None,
+        exec_endpoint: str | None = None,
     ) -> RunResult:
         content_blocks = normalize_input(input)
         notifications: list[Notification] = []
@@ -335,6 +338,7 @@ class Session:
                 agent_preset=self.agent_preset,
                 notification_subscription=subscription,
                 before_deliver=before_deliver,
+                exec_endpoint=exec_endpoint,
             )
 
             received = False

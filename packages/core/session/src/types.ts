@@ -519,6 +519,21 @@ export interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /**
+   * Declares where this session's task environment serves file and command
+   * requests. A benchmark harness that runs the task in a container of its own
+   * publishes the address here, once, before the agent starts.
+   *
+   * Readers that reach the task environment (`fs-remote`, `subprocess-remote`)
+   * take the endpoint from this event for the owning session, falling back to
+   * their configured value when the session declares none. The declaration is
+   * part of the log so a restored session keeps addressing the environment its
+   * own run used, rather than a deployment-wide default.
+   *
+   * `request_id` names the run that declared it; a later declaration for the
+   * same session replaces the earlier one.
+   */
+  'exec/endpoint': { endpoint: string; requestId: string }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */

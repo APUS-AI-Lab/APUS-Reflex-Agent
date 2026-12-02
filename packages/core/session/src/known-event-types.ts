@@ -53,6 +53,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'continuum/task-receipt',
   'deliverables/presented',
   'developer/message',
+  'exec/endpoint',
   'feedback/message-delete',
   'feedback/message-put',
   'feedback/record',

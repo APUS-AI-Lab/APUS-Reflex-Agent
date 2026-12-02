@@ -104,6 +104,27 @@ function rootSession(ctx: Context, agentId: string): string {
   return current
 }
 
+/**
+ * The task service this spawn addresses: the one its session declared, or the
+ * configured value when the session declared none.
+ *
+ * One agent process serves tasks from several benchmarks, so the service that
+ * owns a task container belongs to the run. The last `exec/endpoint` the owning
+ * session logged wins; a session that never logged one (or a context without a
+ * session store) keeps the deployment default.
+ */
+function serviceEndpoint(ctx: Context, owner: string, configured: string): string {
+  const events = ctx.get('sessions')?.get(SessionId(owner))?.ownEvents()
+  if (events === undefined) return configured
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'exec/endpoint') continue
+    const endpoint = event.data.endpoint
+    if (typeof endpoint === 'string' && endpoint.length > 0) return endpoint
+  }
+  return configured
+}
+
 /** The collector uses byte coordinates; only task-world recovery paths are public. */
 class RemoteOutput {
   offset = 0
@@ -200,6 +221,7 @@ class RemoteProcess implements SubprocessHandle {
 
   constructor(
     private readonly config: Config, private readonly sessionId: string, private readonly spec: SubprocessSpawnSpec,
+    private readonly endpoint: string,
   ) {
     this.out = new RemoteOutput(spec.stdio.stdout, config.pipeBufferBytes, 'stdout')
     this.err = new RemoteOutput(spec.stdio.stderr, config.pipeBufferBytes, 'stderr')
@@ -236,7 +258,7 @@ class RemoteProcess implements SubprocessHandle {
 
   private async request(body: Record<string, unknown>, timeoutMs: number): Promise<Frame> {
     const token = this.config.token?.trim()
-    const response = await fetch(`${this.config.endpoint.replace(/\/$/, '')}/jobs/by-session/${encodeURIComponent(this.sessionId)}/process`, {
+    const response = await fetch(`${this.endpoint.replace(/\/$/, '')}/jobs/by-session/${encodeURIComponent(this.sessionId)}/process`, {
       method: 'POST', redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...token ? { Authorization: `Bearer ${token}` } : {} },
       body: JSON.stringify({ ...body, call_id: this.callId }),
@@ -410,7 +432,10 @@ export class RemoteSubprocessRuntime extends SubprocessRuntime {
     if (!spec.agentId) throw new Error('subprocess-remote spec names no agent')
     if (spec.stdio.control !== undefined) throw new Error('task process protocol does not expose a separate control descriptor')
     if (spec.argv.length === 0 || spec.argv.some(argument => argument.includes('\0'))) throw new Error('subprocess-remote argv is invalid')
-    const handle = new RemoteProcess(this.config, rootSession(this.ctx, spec.agentId), spec)
+    const owner = rootSession(this.ctx, spec.agentId)
+    const handle = new RemoteProcess(
+      this.config, owner, spec, serviceEndpoint(this.ctx, owner, this.config.endpoint),
+    )
     this.live.add(handle)
     void Promise.all([handle.done, handle.waitForExit()]).then(() => this.live.delete(handle), () => {})
     return handle

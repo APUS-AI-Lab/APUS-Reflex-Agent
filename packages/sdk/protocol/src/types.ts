@@ -133,6 +133,15 @@ export interface SessionPromptParams {
   cwd?: string
   /** Declared Agent composition to bind before publishing the session; fixed on creation. */
   agentPreset?: string
+  /**
+   * Task service that serves this session's file and command requests.
+   *
+   * A benchmark harness runs one agent process for several benchmarks, so the
+   * service owning a task container belongs to the run rather than to the
+   * process. The server records the declaration in the session log before the
+   * prompt is delivered; a later prompt for the same session replaces it.
+   */
+  execEndpoint?: string
 }
 
 /** Inline raster input admitted into the runtime's durable attachment store. */

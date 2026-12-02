@@ -458,6 +458,14 @@ export class HarnessSdkJsonRpcServer {
       content,
       source: { kind: 'user' },
     })
+    // Record the endpoint before the prompt starts work, so the first file or
+    // command the agent issues already reaches the run's own task service. The
+    // check and append run without an await, like the cancel check above.
+    if (params.execEndpoint !== undefined) {
+      rec.handle.agent.session.append('exec/endpoint', {
+        endpoint: params.execEndpoint, requestId: message.id,
+      })
+    }
     rec.handle.agent.followup(message)
     return { messageId: message.id }
   }
@@ -747,6 +755,25 @@ export class HarnessSdkJsonRpcServer {
     }
     if (cwd !== undefined && (typeof cwd !== 'string' || !isAbsolute(cwd))) {
       throw new TypeError('session cwd must be an absolute path')
+    }
+    const { execEndpoint } = params
+    if (execEndpoint !== undefined) {
+      if (typeof execEndpoint !== 'string' || execEndpoint.trim() === '') {
+        throw new TypeError('session execEndpoint must be a nonempty string')
+      }
+      const parsed = (() => {
+        try {
+          return new URL(execEndpoint)
+        } catch {
+          throw new TypeError('session execEndpoint must be an absolute http(s) URL')
+        }
+      })()
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new TypeError('session execEndpoint must be an absolute http(s) URL')
+      }
+      if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+        throw new TypeError('session execEndpoint must not carry credentials, a query or a fragment')
+      }
     }
     const existing = this.sessions.get(sessionId)
     if (existing !== undefined) return this.assertSessionOptions(existing, params)

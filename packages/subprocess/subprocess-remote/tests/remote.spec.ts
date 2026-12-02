@@ -37,6 +37,24 @@ describe('remote subprocess runtime', () => {
     await expect(runtime.terminalEnvironment()).resolves.toEqual({ platform: 'posix', defaultShell: '/bin/sh' })
   })
 
+  it('addresses the endpoint the owning session declared', async () => {
+    const configured = await fixture()
+    const declared = await fixture()
+    const ctx = configured.ctx
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('declared-case'))
+    session.append('exec/endpoint', { endpoint: declared.service.endpoint, requestId: 'req-1' })
+
+    const handle = configured.runtime.spawn(spec(
+      [process.execPath, '-e', 'process.stdout.write("declared")'], { agentId: 'declared-case' },
+    ))
+    await handle.done
+
+    expect(declared.service.requests.length).toBeGreaterThan(0)
+    expect(configured.service.requests).toEqual([])
+    expect(handle.collected.stdout!.readFrom(0).text).toBe('declared')
+  })
+
   it('routes child-session commands through the native root session', async () => {
     const { runtime, service, ctx } = await fixture()
     await ctx.plugin(SessionStore)

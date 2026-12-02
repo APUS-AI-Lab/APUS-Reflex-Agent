@@ -329,6 +329,24 @@ describe('HarnessSdkJsonRpcServer', () => {
       await orphanHandle.dispose()
       expect(llmServer.requests).toHaveLength(3)
 
+      await server.handleRequest('session/prompt', {
+        sessionId: 'main',
+        contentBlocks: [{ type: 'text', text: 'third' }],
+        execEndpoint: 'http://locomo-pipeline:8080',
+      })
+      await vi.waitFor(() => { expect(llmServer.requests).toHaveLength(4) })
+      const mainSession = ctx.sessions.get(SessionId('main'))
+      const declared = mainSession?.ownEvents().filter(event => event.type === 'exec/endpoint') ?? []
+      expect(declared).toHaveLength(1)
+      expect(declared[0]?.data).toEqual({
+        endpoint: 'http://locomo-pipeline:8080', requestId: expect.any(String),
+      })
+      await expect(server.handleRequest('session/prompt', {
+        sessionId: 'main',
+        contentBlocks: [{ type: 'text', text: 'bad' }],
+        execEndpoint: 'ftp://locomo-pipeline:8080',
+      })).rejects.toThrow(/execEndpoint must be an absolute http\(s\) URL/)
+
       await server.handleRequest('shutdown', undefined)
     } finally {
       await ctx.fiber.dispose()
