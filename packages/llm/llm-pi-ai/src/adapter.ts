@@ -365,10 +365,19 @@ export class PiAiAdapter extends LlmAdapter {
     // catalog's `maxTokens` sizes the model and stops there. An endpoint's
     // declaration stands in for the fallback, never for a configured value.
     const declared = snapshot.declared.get(`${provider}/${model}`)
-    const configuredMaxTokens = profile.configuredMaxTokens.get(model) ?? declared?.maxTokens
     const contextWindow = profile.configuredContextWindow.get(model)
       ?? declared?.contextWindow
       ?? resolvedModel.contextWindow
+    // A declaration sizes the model, not the request: it says how much the
+    // endpoint *can* emit, and a request that asks for all of it leaves no
+    // room for the prompt. A listed maximum equal to the window made every
+    // large request fail as `ContextWindowExceeded` (input + output > window),
+    // so an endpoint-supplied cap is held to half the window while a value the
+    // deployment configured is sent as written.
+    const declaredMaxTokens = declared?.maxTokens === undefined
+      ? undefined
+      : Math.min(declared.maxTokens, Math.floor(contextWindow / 2))
+    const configuredMaxTokens = profile.configuredMaxTokens.get(model) ?? declaredMaxTokens
     return {
       provider,
       id: model,

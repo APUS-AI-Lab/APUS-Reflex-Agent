@@ -1316,6 +1316,51 @@ describe('endpoint-declared capacities', () => {
     expect(resolved.defaultMaxTokens).toBeUndefined()
   })
 
+  it('never sends a declared output cap that leaves the prompt no room', async () => {
+    // A listing whose output cap equals the window made every large request
+    // fail: input + output exceeded the window by a single token.
+    const listing = await mockServer([{
+      status: 200,
+      body: JSON.stringify({
+        data: [{ id: 'greedy-model', max_input_tokens: 1_048_576, max_output_tokens: 1_048_576 }],
+      }),
+    }])
+    const ctx = await harness({
+      providers: {
+        'greedy-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          models: [{ id: 'greedy-model' }],
+        },
+      },
+    })
+    const resolved = await ctx.llm.resolveModelInfo('greedy-gateway', 'greedy-model')
+    expect(resolved.context?.contextWindow).toBe(1_048_576)
+    expect(resolved.defaultMaxTokens).toBe(524_288)
+  })
+
+  it('sends a configured output cap as written even above half the window', async () => {
+    const listing = await mockServer([{
+      status: 200,
+      body: JSON.stringify({
+        data: [{ id: 'pinned-cap', max_input_tokens: 1_048_576, max_output_tokens: 1_048_576 }],
+      }),
+    }])
+    const ctx = await harness({
+      providers: {
+        'pinned-cap-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          models: [{ id: 'pinned-cap', maxTokens: 900_000 }],
+        },
+      },
+    })
+    const resolved = await ctx.llm.resolveModelInfo('pinned-cap-gateway', 'pinned-cap')
+    expect(resolved.defaultMaxTokens).toBe(900_000)
+  })
+
   it('asks one route\u2019s listing once across repeated resolutions', async () => {
     const listing = await mockServer([{
       status: 200,
