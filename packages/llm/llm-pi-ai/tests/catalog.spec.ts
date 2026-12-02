@@ -1251,3 +1251,90 @@ describe('configurable-provider directory', () => {
     })
   })
 })
+
+describe('endpoint-declared capacities', () => {
+  it('adopts the window and output cap a listing endpoint declares', async () => {
+    const listing = await mockServer([{
+      status: 200,
+      body: JSON.stringify({
+        data: [{ id: 'served-model', max_input_tokens: 1_048_576, max_output_tokens: 262_144 }],
+      }),
+    }])
+    const ctx = await harness({
+      providers: {
+        'declaring-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          models: [{ id: 'served-model' }],
+        },
+      },
+    })
+    const resolved = await ctx.llm.resolveModelInfo('declaring-gateway', 'served-model')
+    expect(resolved.context?.contextWindow).toBe(1_048_576)
+    expect(resolved.defaultMaxTokens).toBe(262_144)
+  })
+
+  it('keeps a capacity the profile named instead of the endpoint declaration', async () => {
+    const listing = await mockServer([{
+      status: 200,
+      body: JSON.stringify({
+        data: [{ id: 'pinned-model', max_input_tokens: 1_048_576, max_output_tokens: 262_144 }],
+      }),
+    }])
+    const ctx = await harness({
+      providers: {
+        'pinned-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          models: [{ id: 'pinned-model', contextWindow: 8192, maxTokens: 512 }],
+        },
+      },
+    })
+    const resolved = await ctx.llm.resolveModelInfo('pinned-gateway', 'pinned-model')
+    expect(resolved.context?.contextWindow).toBe(8192)
+    expect(resolved.defaultMaxTokens).toBe(512)
+  })
+
+  it('falls back to the configured values when the listing cannot be read', async () => {
+    const listing = await mockServer([{ status: 404, body: '{}' }])
+    const ctx = await harness({
+      providers: {
+        'silent-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          defaultContextWindow: 4096,
+          defaultMaxTokens: 256,
+          models: [{ id: 'unlisted-model' }],
+        },
+      },
+    })
+    const resolved = await ctx.llm.resolveModelInfo('silent-gateway', 'unlisted-model')
+    expect(resolved.context?.contextWindow).toBe(4096)
+    expect(resolved.defaultMaxTokens).toBeUndefined()
+  })
+
+  it('asks one route\u2019s listing once across repeated resolutions', async () => {
+    const listing = await mockServer([{
+      status: 200,
+      body: JSON.stringify({
+        data: [{ id: 'shared-model', max_input_tokens: 524_288, max_output_tokens: 65_536 }],
+      }),
+    }])
+    const ctx = await harness({
+      providers: {
+        'once-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${listing.url}/v1`,
+          models: [{ id: 'shared-model' }],
+        },
+      },
+    })
+    await ctx.llm.resolveModelInfo('once-gateway', 'shared-model')
+    await ctx.llm.resolveModelInfo('once-gateway', 'shared-model')
+    expect(listing.paths.filter(path => path.endsWith('/models'))).toHaveLength(1)
+  })
+})
