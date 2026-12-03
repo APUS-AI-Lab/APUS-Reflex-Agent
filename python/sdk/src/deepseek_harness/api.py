@@ -230,7 +230,9 @@ class DeepSeekHarness:
         exec_endpoint: str | None = None,
     ) -> RunResult:
         return self.start_session(session_id, cwd=cwd, agent_preset=agent_preset).run(
-            input, on_notification=on_notification, before_deliver=before_deliver,
+            input,
+            on_notification=on_notification,
+            before_deliver=before_deliver,
             exec_endpoint=exec_endpoint,
         )
 

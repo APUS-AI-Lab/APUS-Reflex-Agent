@@ -169,7 +169,9 @@ def test_start_run_hands_the_run_own_task_service_to_its_session() -> None:
     harness = _FakeHarness()
     service = _service(harness)
 
-    service.start_run({"instruction": "one", "exec_endpoint": "http://locomo-pipeline:8080"})
+    service.start_run(
+        {"instruction": "one", "exec_endpoint": "http://locomo-pipeline:8080"}
+    )
     _wait_for(lambda: len(harness.prompts) == 1, "the run to reach the harness")
 
     assert harness.requested_exec_endpoint == "http://locomo-pipeline:8080"
@@ -187,7 +189,13 @@ def test_start_run_without_an_exec_endpoint_leaves_the_default_in_charge() -> No
 
 @pytest.mark.parametrize(
     "value",
-    ["", "   ", "ftp://locomo-pipeline:8080", "http://user:pass@locomo-pipeline:8080", 7],
+    [
+        "",
+        "   ",
+        "ftp://locomo-pipeline:8080",
+        "http://user:pass@locomo-pipeline:8080",
+        7,
+    ],
 )
 def test_start_run_rejects_an_unusable_exec_endpoint(value: object) -> None:
     service = _service(_FakeHarness())
