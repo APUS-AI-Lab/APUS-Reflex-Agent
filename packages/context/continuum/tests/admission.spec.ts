@@ -44,7 +44,7 @@ async function harness(admission: 'explicit' | 'user-message' = 'user-message', 
 const user = (text: string) => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 
 describe('Continuum automatic admission', () => {
-  it('records committed human input and recalls it on the next request', async () => {
+  it('records committed human input and keeps it visible without a duplicate recall', async () => {
     const h = await harness()
     h.agent.followup(user('The migration cutover moved to Monday.'))
     await h.agent.whenIdle()
@@ -55,12 +55,29 @@ describe('Continuum automatic admission', () => {
     expect(created?.type === 'continuum/memory-record' ? created.data.record.sourceRefs[0]?.eventSeq : undefined).toBe(
       h.agent.session.snapshotEvents().find(event => event.type === 'user/message')?.seq,
     )
+    // The write is two facts: the record was stored, and the same message
+    // became findable. Without the index entry a record exists but retrieval
+    // has no pointer to it.
+    const indexed = h.agent.session.snapshotEvents().find(event => event.type === 'continuum/memory-index')
+    expect(indexed).toMatchObject({
+      data: {
+        entry: {
+          scope: 'workspace',
+          tags: [],
+          source: {
+            sessionId: h.agent.session.id,
+            eventSeq: h.agent.session.snapshotEvents().find(event => event.type === 'user/message')?.seq,
+          },
+        },
+        admission: { source: 'user-message', tagSource: 'unjudged' },
+      },
+    })
 
     h.agent.followup(user('What day is the migration cutover?'))
     await h.agent.whenIdle()
     const messages = h.adapter.requests[1]?.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])) ?? []
-    expect(messages.some(text => text.includes('Continuum memory'))).toBe(true)
-    expect(messages.some(text => text.includes('Monday'))).toBe(true)
+    expect(messages.some(text => text.includes('Continuum memory'))).toBe(false)
+    expect(messages.filter(text => text.includes('The migration cutover moved to Monday.'))).toHaveLength(1)
 
     const seed = h.agent.session.snapshotEvents()
     await h.ctx.fiber.dispose()
@@ -73,7 +90,8 @@ describe('Continuum automatic admission', () => {
     resumed.followup(user('After restart, what day is the migration cutover?'))
     await resumed.whenIdle()
     const replayed = restarted.adapter.requests[0]?.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])) ?? []
-    expect(replayed.some(text => text.includes('Monday'))).toBe(true)
+    expect(replayed.some(text => text.includes('Continuum memory'))).toBe(false)
+    expect(replayed.filter(text => text.includes('The migration cutover moved to Monday.'))).toHaveLength(1)
   })
 
   it.each(['blank', 'no-scope', 'generated'] as const)('does not admit %s input as a human fact', async (kind) => {
@@ -86,6 +104,26 @@ describe('Continuum automatic admission', () => {
     expect(h.agent.session.snapshotEvents().find(event => event.seq === source.seq)).toEqual(source)
     expect(h.agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-record')).toBe(false)
   })
+
+  it.each(['continuum-memory', 'runtime-context'] as const)(
+    'records no write candidates for a %s message that is not a human input',
+    async (kind) => {
+      // Recall output and runtime context ride the protocol's user role, but no
+      // person wrote them: calling them a human memory candidate produced one
+      // empty-text write per step, each with its own writeId.
+      const h = await harness()
+      const message = createUserMessage({
+        source: kind === 'continuum-memory'
+          ? { kind: 'continuum-memory', form: 'recall', version: 1, recordIds: ['existing'] }
+          : { kind: 'runtime-context' },
+        content: [{ type: 'text', text: 'Injected, not typed.' }],
+      })
+      h.agent.session.append('user/message', message, { surfaceOp: 'append' })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(h.agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-write-candidates')).toBe(false)
+    },
+  )
 
   it('leaves an agentless Session input unadmitted', async () => {
     const h = await harness()
@@ -136,19 +174,35 @@ describe('Continuum automatic admission', () => {
     await Promise.resolve()
     const admitted = h.agent.session.snapshotEvents().filter(event => event.type === 'continuum/memory-record')
     expect(admitted).toHaveLength(1)
-    expect(admitted[0]?.data).toEqual({ operation: 'create', record })
+    // The record stays byte-identical; the write trigger and attempt ride alongside it.
+    expect(admitted[0]?.data).toMatchObject({ operation: 'create', record, origin: 'explicit' })
+    expect(admitted[0]?.data).toEqual(expect.objectContaining({
+      operation: 'create', record,
+      writeId: expect.any(String) as unknown as string,
+      attemptId: expect.any(String) as unknown as string,
+    }))
   })
 
   it('retains input and reports a Session append failure during automatic admission', async () => {
     const h = await harness()
     const warn = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => undefined)
     const source = h.agent.session.append('user/message', user('This input must survive an admission failure.'), { surfaceOp: 'append' })
-    const append = vi.spyOn(h.agent.session, 'append').mockImplementationOnce(() => { throw new Error('Session append unavailable') })
+    const original = h.agent.session.append.bind(h.agent.session)
+    const append = vi.spyOn(h.agent.session, 'append').mockImplementation(((type: string, ...rest: unknown[]) => {
+      // Only the authoritative record event fails; the contained observation events still reach the log.
+      if (type === 'continuum/memory-record') throw new Error('Session append unavailable')
+      return (original as unknown as (type: string, ...rest: unknown[]) => unknown)(type, ...rest)
+    }) as never)
     await Promise.resolve()
     expect(append).toHaveBeenCalledWith('continuum/memory-record', expect.any(Object))
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('continuum memory admission failed: Error: Session append unavailable'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('continuum memory record event was not recorded: Session append unavailable'))
     expect(h.agent.session.snapshotEvents()).toContainEqual(source)
     expect(h.agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-record')).toBe(false)
+    // The failed attempt is still settled: a candidate that never reached the log is not reported as accepted.
+    const result = h.agent.session.snapshotEvents().find(event => event.type === 'continuum/memory-write-result')
+    expect(result?.type === 'continuum/memory-write-result' ? result.data.candidateResults : []).toEqual([
+      expect.objectContaining({ status: 'failed', reason: 'record-append-rejected' }),
+    ])
   })
 
   it('keeps explicit mode from admitting user input', async () => {

@@ -30,10 +30,16 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../context/continuum"
+    },
+    {
       "path": "../protocol"
     },
     {
       "path": "../../subagent/subagent"
+    },
+    {
+      "path": "../../preset/agent-preset-registry"
     }
   ]
 }

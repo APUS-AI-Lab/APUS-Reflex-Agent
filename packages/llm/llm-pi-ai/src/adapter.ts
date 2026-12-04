@@ -55,10 +55,12 @@ import type {
   ResolvedRetryPolicy,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
+import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { toPiContext } from './context.ts'
+import { discoverModels } from './discovery.ts'
 import { createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 
@@ -68,6 +70,17 @@ interface PiAiSnapshot {
   profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /** Providers for exactly those profiles; never mutated once published. */
   models: Models
+  /**
+   * Capacities each route's listing endpoint declared, by `route/model`.
+   *
+   * A route whose profile already named a window or output cap keeps that
+   * value; this map only ever holds values an endpoint supplied for a capacity
+   * the deployment left to a fallback. A failed or absent listing records
+   * nothing, so resolution falls back to the configured value unchanged.
+   */
+  declared: ReadonlyMap<string, { contextWindow?: number; maxTokens?: number }>
+  /** Routes whose listing has already been asked, so one snapshot asks once. */
+  probed: Set<string>
 }
 
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
@@ -236,7 +249,7 @@ export class PiAiAdapter extends LlmAdapter {
     for (const profile of profiles.values()) {
       if (profile.piProvider !== undefined) models.setProvider(profile.piProvider)
     }
-    this.snapshot = { profiles, models }
+    this.snapshot = { profiles, models, declared: new Map(), probed: new Set() }
     return this.snapshot
   }
 
@@ -286,15 +299,62 @@ export class PiAiAdapter extends LlmAdapter {
     })
   }
 
-  override resolveModel(
+  override async resolveModel(
     provider: string,
     model: string,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve().then(() => {
-      const snapshot = this.current()
-      return this.modelInfo(snapshot, provider, model)
-    })
+    const snapshot = this.current()
+    await this.probeCapacities(snapshot, provider, signal)
+    return this.modelInfo(snapshot, provider, model)
+  }
+
+  /**
+   * Ask this route's listing endpoint for the capacities it declares.
+   *
+   * A deployment that names a window or output cap keeps it; only a capacity
+   * left to the route's fallback can be corrected here, because a fallback is a
+   * guess while the endpoint is the authority on what it serves. The listing is
+   * asked at most once per snapshot, and any failure records nothing: resolution
+   * then returns exactly the configured value it would have returned before.
+   * @param snapshot - the generation being resolved against.
+   * @param provider - route whose endpoint to interrogate.
+   * @param signal - cancellation for the listing request.
+   */
+  private async probeCapacities(snapshot: PiAiSnapshot, provider: string, signal?: AbortSignal): Promise<void> {
+    if (snapshot.probed.has(provider)) return
+    snapshot.probed.add(provider)
+    const profile = this.profileOf(snapshot, provider)
+    if (profile.piProvider === undefined || profile.baseURL === undefined) return
+    let listed: readonly LlmDiscoveredModel[]
+    try {
+      listed = await discoverModels(
+        {
+          baseURL: profile.baseURL,
+          ...profile.api === undefined ? {} : { api: profile.api },
+          ...signal === undefined ? {} : { signal },
+        },
+        () => ({
+          headers: profile.headers,
+          resolveApiKey: () => this.config.resolveApiKey(provider, profile),
+        }),
+      )
+    } catch {
+      // Unreachable, refused, unsupported and malformed listings are the same
+      // outcome here: the configured fallback stays in force.
+      return
+    }
+    const declared = new Map(snapshot.declared)
+    for (const entry of listed) {
+      const contextWindow = (profile.configuredContextWindow.has(entry.id) ? undefined : entry.contextWindow)
+      const maxTokens = (profile.configuredMaxTokens.has(entry.id) ? undefined : entry.maxTokens)
+      if (contextWindow === undefined && maxTokens === undefined) continue
+      declared.set(`${provider}/${entry.id}`, {
+        ...contextWindow === undefined ? {} : { contextWindow },
+        ...maxTokens === undefined ? {} : { maxTokens },
+      })
+    }
+    ;(snapshot as { declared: ReadonlyMap<string, { contextWindow?: number; maxTokens?: number }> }).declared = declared
   }
 
   private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
@@ -302,14 +362,28 @@ export class PiAiAdapter extends LlmAdapter {
     const resolvedModel = this.modelOf(snapshot, provider, model)
     const defaultLevel = describableReasoningLevel(resolvedModel, profile.reasoning)
     // Only a cap the deployment configured is a request default; the
-    // catalog's `maxTokens` sizes the model and stops there.
-    const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+    // catalog's `maxTokens` sizes the model and stops there. An endpoint's
+    // declaration stands in for the fallback, never for a configured value.
+    const declared = snapshot.declared.get(`${provider}/${model}`)
+    const contextWindow = profile.configuredContextWindow.get(model)
+      ?? declared?.contextWindow
+      ?? resolvedModel.contextWindow
+    // A declaration sizes the model, not the request: it says how much the
+    // endpoint *can* emit, and a request that asks for all of it leaves no
+    // room for the prompt. A listed maximum equal to the window made every
+    // large request fail as `ContextWindowExceeded` (input + output > window),
+    // so an endpoint-supplied cap is held to half the window while a value the
+    // deployment configured is sent as written.
+    const declaredMaxTokens = declared?.maxTokens === undefined
+      ? undefined
+      : Math.min(declared.maxTokens, Math.floor(contextWindow / 2))
+    const configuredMaxTokens = profile.configuredMaxTokens.get(model) ?? declaredMaxTokens
     return {
       provider,
       id: model,
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
-      context: { contextWindow: resolvedModel.contextWindow },
+      context: { contextWindow },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
     }
@@ -386,6 +460,19 @@ export class PiAiAdapter extends LlmAdapter {
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers),
+        onResponse: (response, responseModel) => {
+          if (responseModel.api !== 'openai-completions') return
+          const contentType = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
+          if (response.status >= 200 && response.status < 300
+            && (contentType === 'text/html' || contentType === 'application/xhtml+xml')) {
+            // Successful HTML is a protocol/configuration failure, not a transient
+            // stream interruption. Keep the prefix pi-ai preserves for classification.
+            throw new LlmError(
+              `Invalid request: model API returned HTTP ${response.status} ${contentType}; check the API base URL and protocol`,
+              'INVALID_REQUEST',
+            )
+          }
+        },
       })
       const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id)[Symbol.asyncIterator]()
       let exhausted = false

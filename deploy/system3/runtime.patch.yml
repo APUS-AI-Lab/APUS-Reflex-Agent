@@ -50,23 +50,29 @@
     - id: continuum-jev
       name: ../../packages/experimental/continuum-jev/lib/index.js
       config:
-        mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "off"'
+        mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
         privacyPolicy:
-          mode: local-only
+          mode: controlled
+          approvedRemoteIds: [system-one]
+          approvedRemoteDataClasses: [workspace]
+        sessionDataClasses: [workspace]
     - id: continuum-memory
       name: ../../packages/context/continuum/lib/index.js
       config:
-        # The profile keeps the feature off unless the protected deployment environment opts in.
-        enabled: !!js 'process.env.CONTINUUM_MEMORY_ENABLED === "true"'
-        mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "shadow"'
-        admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "explicit"'
+        # An explicit false still disables memory; readiness and privacy checks remain in force.
+        enabled: !!js 'process.env.CONTINUUM_MEMORY_ENABLED !== "false"'
+        mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
+        admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "user-message"'
+        executionAdmission: verified
+        candidatePool: all
         scopes: !!js 'JSON.parse(process.env.CONTINUUM_MEMORY_SCOPES || "[\"workspace\"]")'
         maxCandidates: 8
+        maxPool: 200
         maxExcerptBytes: 2048
         maxTotalBytes: 8192
     - id: system3
       name: ../../packages/experimental/system3/lib/index.js
-      # Unknown classification selects the general-model path; user config-only profiles still override it.
+      # The Web profile defaults an omitted classification to workspace; explicit null still disables this row.
       disabled: !!js >-
         (() => {
           const entry = ctx[Symbol.for("cordis.entry")];
@@ -79,7 +85,7 @@
         privacyMode: controlled
         observeAgentLoop: true
         approvedRemoteIds: [jev, fast, reasoning, codex]
-        approvedRemoteDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+        approvedRemoteDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
         jevRouteId: jev
         jevExecutionDomain: network
         delegationProgress:
@@ -93,7 +99,7 @@
           yes: 0.9
           no: 0.1
           deadlineMs: 5000
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           maxRequestChars: 4000
           maxCandidates: 16
           maxFragmentChars: 1024
@@ -118,7 +124,7 @@
           # keep the context admission budget at 5s but allow Reflex feedback
           # to finish on the same remote model path as the initial decision.
           deadlineMs: 15000
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           intervalMs: 15000
           stallMs: 180000
           repeatedFailures: 3
@@ -160,32 +166,43 @@
           yes: 0.5
           no: 0.3
           deadlineMs: 8000
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           maxItems: 8
           maxMessageChars: 600
           interjection: active
         completionReview:
-          mode: shadow
+          mode: active
           yes: 0.5
           no: 0.3
           deadlineMs: 15000
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           maxRefusals: 2
           evidenceCalls: 20
           resultChars: 300
+        prefetch:
+          mode: active
+          yes: 0.5
+          no: 0.3
+          deadlineMs: 8000
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
+          maxItemBytes: 2048
+          maxTotalBytes: 8192
+          maxSourceFiles: 30
+          maxSearchTerms: 3
+          commandTimeoutMs: 1000
         skillSelection:
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           minConfidence: 0.5
           maxInputBytes: 16000
           maxContentBytes: 24000
           deadlineMs: 8000
-          maxCandidates: 32
+          maxCandidates: 25
         entryRouting:
           deadlineMs: 15000
           baseline:
             executionDomain: network
-            dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
-          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+            dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
+          sessionDataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
           minConfidence: 0.8
           maxInputBytes: 16384
           retainOnAbstain: true
@@ -218,7 +235,7 @@
               model: deepseek-flash
               reasoningEffort: low
               executionDomain: network
-              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
             - id: reasoning
               description: 需要几步推理的分析：解释原理、比较方案、阅读和排查一段代码、中等规模的计算或推导。
               label: 推理分析 · DeepSeek V4 Pro
@@ -226,7 +243,7 @@
               model: deepseek-v4-pro
               reasoningEffort: low
               executionDomain: network
-              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
             - id: codex
               description: 用户真实、肯定地指定 Codex 执行时优先遵守，不以工作量限制；否定、引用和仅讨论名称不构成指定，也不增加权限。用户未指定执行者时，默认用于大型工程任务：长时间探索代码库、跨多个文件改造、反复构建和测试。小型修复、函数实现或单个功能默认由当前模型处理。
               label: 工程任务 · 委派 Codex
@@ -238,7 +255,7 @@
                 - 'subagent_codex'
                 - 'delegate (this |it )?to codex'
               executionDomain: network
-              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "null")'
+              dataClasses: !!js 'JSON.parse(process.env.SYSTEM3_SESSION_DATA_CLASSES || "[\"workspace\"]")'
     # Delegation uses the service-owned Codex home and its explicitly configured provider.
     - id: subagent-codex
       name: ../../packages/subagent/subagent-codex/lib/index.js

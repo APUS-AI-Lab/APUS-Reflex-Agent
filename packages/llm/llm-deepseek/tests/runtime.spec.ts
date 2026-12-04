@@ -1458,6 +1458,32 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(providerError({ error: { message: 'request rate limit exceeded' } }, 429).code).toBe('RATE_LIMIT')
   })
 
+  it('reports a 403 daily budget rejection as QUOTA and retains the provider message and request id', async () => {
+    const server = await mockServer([{
+      kind: 'http-error',
+      status: 403,
+      body: JSON.stringify({
+        error: {
+          type: 'new_api_error',
+          code: 'token_daily_budget_exceeded',
+          message: 'This API key has reached its daily token budget.',
+        },
+      }),
+      headers: { 'request-id': 'req-daily-403' },
+    }])
+    const ctx = await harness(server.url)
+    const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    expect(result.finish).toEqual({
+      kind: 'error',
+      failure: {
+        message: 'This API key has reached its daily token budget.',
+        code: QUOTA_EXCEEDED_CODE,
+        status: 403,
+        requestId: ProviderRequestId('req-daily-403'),
+      },
+    })
+  })
+
   it('includes the status for JSON error bodies without a message', async () => {
     const server = await mockServer([{ kind: 'http-error', status: 500, body: '{"error":{"type":"x"}}' }])
     const ctx = await harness(server.url)

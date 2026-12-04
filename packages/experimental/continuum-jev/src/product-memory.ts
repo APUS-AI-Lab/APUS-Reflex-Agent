@@ -1,4 +1,4 @@
-/** Session-backed product memory with editable defaults and explicit opt-in. */
+/** Session-backed product memory with active product-profile defaults. */
 import ContinuumMemory, { ContinuumConfigFields } from '@deepseek-ai/dsh-continuum'
 import z from '@deepseek-ai/schemastery'
 
