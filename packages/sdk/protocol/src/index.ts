@@ -33,6 +33,7 @@ export type {
   SessionStatusNotification,
   SessionPromptParams,
   SessionPromptResult,
+  SessionHistoryMessage,
   SubagentFinishedNotification,
   SubagentStartedNotification,
 } from './types.ts'

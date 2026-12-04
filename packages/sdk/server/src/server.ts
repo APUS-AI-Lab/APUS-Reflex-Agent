@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { isAbsolute, resolve } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
+import type { NewMemoryRecord } from '@deepseek-ai/dsh-continuum'
 import { admitEncodedImages, type EncodedImageAttachment, type ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage, ReasoningEffortId, type ContentBlock, type LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf, type Scoped } from '@deepseek-ai/dsh-scope'
@@ -26,6 +27,7 @@ import type {
   SessionDispatchesParams,
   SessionDispatchesResult,
   SessionEventNotification,
+  SessionHistoryMessage,
   SessionPromptParams,
   SessionPromptResult,
   SessionRequestViewParams,
@@ -45,6 +47,7 @@ import {
   RequestViewUnsupportedError,
   type RequestDispatchRecorder,
 } from './request-view.ts'
+import { buildHistorySeed, importContinuumHistory } from './history.ts'
 
 /**
  * The one Continuum surface this server needs: the promise that an Agent's
@@ -53,6 +56,12 @@ import {
  */
 interface SettledObservations {
   whenSettled(agent: Agent): Promise<void>
+}
+
+/** The Continuum capability used by history admission; no production import is loaded when absent. */
+interface HistoryContinuumMemory extends SettledObservations {
+  state(): { enabled: boolean; mode: string }
+  create(agent: Agent, record: NewMemoryRecord): unknown
 }
 
 interface SessionRecord {
@@ -430,8 +439,8 @@ export class HarnessSdkJsonRpcServer {
   }
 
   /**
-   * Queue one identified prompt without assigning later activity to it.
-   * @param params - target session and user content.
+   * Queue one identified current user prompt after admitting its optional ordered history.
+   * @param params - target session, current user content, and history for a new session.
    * @returns the queued message identity; no storage flush is awaited.
    */
   async prompt(params: SessionPromptParams): Promise<SessionPromptResult> {
@@ -733,6 +742,9 @@ export class HarnessSdkJsonRpcServer {
       case 'initialize':
         return this.initialize(params as unknown as InitializeParams)
       case 'session/prompt':
+        if (params !== undefined && ('history' in params || 'messages' in params)) {
+          throw new TypeError('session/prompt requires historyMessages instead of history or messages')
+        }
         return this.prompt(params as unknown as SessionPromptParams)
       case 'session/cancel':
         return this.cancel(cancelParams(params))
@@ -779,7 +791,7 @@ export class HarnessSdkJsonRpcServer {
     if (existing !== undefined) return this.assertSessionOptions(existing, params)
     const pending = this.sessionCreations.get(sessionId)
     if (pending !== undefined) return this.assertSessionOptions(await pending, params)
-    const creation = this.openSession(sessionId, cwd ?? this.cwd, agentPreset)
+    const creation = this.openSession(sessionId, cwd ?? this.cwd, agentPreset, params.historyMessages ?? [])
     this.sessionCreations.set(sessionId, creation)
     void creation.then(
       () => { this.sessionCreations.delete(sessionId) },
@@ -799,18 +811,23 @@ export class HarnessSdkJsonRpcServer {
    */
   private openSession(
     sessionId: string, cwd: string, agentPreset: string | undefined,
+    history: readonly SessionHistoryMessage[],
   ): Promise<SessionRecord> {
     // Without a query service there is no persisted log to inspect, and creation stays synchronous
     // so concurrent callers coalesce on the same `sessionCreations` entry before any await.
-    if (this.ctx.get('sessionQuery') === undefined) return this.createSession(sessionId, cwd, agentPreset)
-    return this.reopenOrCreate(sessionId, cwd, agentPreset)
+    if (this.ctx.get('sessionQuery') === undefined) return this.createSession(sessionId, cwd, agentPreset, history)
+    return this.reopenOrCreate(sessionId, cwd, agentPreset, history)
   }
 
   private async reopenOrCreate(
     sessionId: string, cwd: string, agentPreset: string | undefined,
+    history: readonly SessionHistoryMessage[],
   ): Promise<SessionRecord> {
     const persisted = await this.persistedSession(sessionId)
-    if (persisted === undefined) return this.createSession(sessionId, cwd, agentPreset)
+    if (persisted !== undefined && history.length > 0) {
+      throw new Error(`session "${sessionId}" already has history; history import is creation-only`)
+    }
+    if (persisted === undefined) return this.createSession(sessionId, cwd, agentPreset, history)
     return this.resumeSession(sessionId, persisted.cwd ?? cwd, agentPreset)
   }
 
@@ -864,6 +881,9 @@ export class HarnessSdkJsonRpcServer {
   }
 
   private assertSessionOptions(record: SessionRecord, params: SessionPromptParams): SessionRecord {
+    if (params.historyMessages !== undefined && params.historyMessages.length > 0) {
+      throw new Error(`session "${params.sessionId}" already exists; history import is creation-only`)
+    }
     if (params.cwd !== undefined && params.cwd !== record.cwd) {
       throw new Error(`session "${params.sessionId}" already uses cwd "${record.cwd}"`)
     }
@@ -875,6 +895,7 @@ export class HarnessSdkJsonRpcServer {
 
   private async createSession(
     sessionId: string, cwd: string, agentPreset: string | undefined,
+    history: readonly SessionHistoryMessage[] = [],
   ): Promise<SessionRecord> {
     let setup: AgentSetup | undefined
     if (agentPreset !== undefined) {
@@ -882,9 +903,16 @@ export class HarnessSdkJsonRpcServer {
       if (presets === undefined) throw new Error('session agentPreset requires an Agent preset registry')
       setup = async (agentCtx: Context) => { await presets.mount(agentCtx, agentPreset) }
     }
+    const memory = this.ctx.get('continuumMemory') as HistoryContinuumMemory | undefined
+    const useContinuum = history.length > 0 && memory?.state().enabled === true
+    if (useContinuum && memory?.state().mode !== 'active') {
+      throw new Error('history import requires Continuum active mode')
+    }
+    const seed = history.length === 0 ? undefined : buildHistorySeed(history)
     const handle = await this.ctx.agents.create({
       sessionId: brandString<SessionId>(sessionId),
       meta: { cwd, ...agentPreset === undefined ? {} : { agentPreset } },
+      ...seed === undefined ? {} : { seed },
       ...setup === undefined ? {} : { setup },
       agentOptions: {
         provider: this.provider,
@@ -893,6 +921,24 @@ export class HarnessSdkJsonRpcServer {
         ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
       },
     })
+    if (useContinuum && memory) {
+      try {
+        const session = handle.agent.session
+        importContinuumHistory(session, history, record => memory.create(handle.agent, record), (written) => {
+          const recordId = String((written as { readonly id?: unknown }).id ?? '')
+          if (recordId === '') return false
+          const queued = session.snapshotEvents().some(event => event.type === 'continuum/memory-index-queued'
+            && String(event.data.recordId) === recordId)
+          const applied = session.snapshotEvents().some(event => event.type === 'continuum/memory-index-rebuilt'
+            && event.data.scope === 'bounded'
+            && (event.data.appliedRecords ?? []).some(entry => String(entry.recordId) === recordId))
+          return queued && applied
+        })
+      } catch (error) {
+        await handle.dispose()
+        throw error
+      }
+    }
     const rec: SessionRecord = { handle, cwd, agentPreset }
     this.sessions.set(sessionId, rec)
     return rec

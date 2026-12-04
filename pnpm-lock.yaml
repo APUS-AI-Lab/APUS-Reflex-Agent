@@ -11880,6 +11880,9 @@ importers:
       '@deepseek-ai/dsh-bash-remote':
         specifier: workspace:*
         version: link:../../shell/bash-remote
+      '@deepseek-ai/dsh-continuum':
+        specifier: workspace:*
+        version: link:../../context/continuum
       '@deepseek-ai/dsh-fs-local':
         specifier: workspace:*
         version: link:../../fs/fs-local

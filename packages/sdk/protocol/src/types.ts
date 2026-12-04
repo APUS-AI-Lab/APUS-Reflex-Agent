@@ -123,12 +123,22 @@ export interface SdkRequestViewRefusal {
   message: string
 }
 
+/** One standard role/content message used to seed a session before its current query. */
+export interface SessionHistoryMessage {
+  /** Historical speaker role; current query is carried separately by contentBlocks. */
+  role: 'user' | 'assistant'
+  /** Complete historical text, preserved in order. */
+  content: string
+}
+
 /** One user turn on one SDK session. */
 export interface SessionPromptParams {
   /** The SDK-side session id; an unknown id lazily creates the agent+session pair. */
   sessionId: string
   /** The prompt content blocks, sent verbatim as the user message. */
   contentBlocks: SdkPromptContentBlock[]
+  /** Optional ordered history admitted only when creating a new Session. */
+  historyMessages?: SessionHistoryMessage[]
   /** Session working directory; fixed on creation and independent of the runtime cwd. */
   cwd?: string
   /** Declared Agent composition to bind before publishing the session; fixed on creation. */
