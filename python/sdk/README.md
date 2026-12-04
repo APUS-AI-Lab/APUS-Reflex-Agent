@@ -71,6 +71,8 @@ A Session's initialization events are appended before its prompt is spliced into
 
 `HarnessClient` retains discovered subagent ancestry for the runtime process lifetime. During `Session.run()`, `RunResult.notifications` and `on_notification` receive the root session and known descendants in wire order, each source event once. `RunResult.events` contains root-session events only, so descendant output cannot replace the root response. The low-level `session_prompt()` returns the queued message id immediately; callers that bypass `Session.run()` own the later activity boundary.
 
+When a new session needs prior turns, pass them as ordered role/content pairs in `history_messages` and pass only the current user turn as `input`. The runtime admits history only when it creates the session; omit `history_messages` on later turns that reuse the session.
+
 The selected home stores profiles, plugins, and every profile-owned durable resource. The full `sdk` profile uses its credentials, settings, and session stores; `sdk-minimal` uses only its JSONL session store. Use a fresh home when those resources must be isolated, and a fresh session id for independent work. Reusing both a harness and session id continues the durable conversation and session-owned resources.
 
 For APUS Continuum replay, call `latest_continuum_memory_decision(result.events)` to read the newest recorded `continuum/memory-decision` receipt. The projection is local and replay-only: it never calls Jev or performs a new retrieval, and returns `None` when the log has no decision.

@@ -30,6 +30,7 @@ class _FakeHarness:
     def __init__(self) -> None:
         self.started = 0
         self.prompts: list[tuple[str, str]] = []
+        self.histories: list[list[dict[str, str]] | None] = []
         self.cancelled: list[str] = []
         self.cancel_failure: Exception | None = None
         self.gate = threading.Event()
@@ -62,10 +63,12 @@ class _FakeHarness:
         cwd=None,
         agent_preset=None,
         exec_endpoint=None,
+        history_messages=None,
     ) -> RunResult:
         self.requested_cwd = cwd
         self.requested_preset = agent_preset
         self.requested_exec_endpoint = exec_endpoint
+        self.histories.append(history_messages)
         if before_deliver is not None:
             before_deliver()
         self.prompts.append((instruction, session_id or ""))
@@ -3895,4 +3898,140 @@ def test_wide_request_views_survive_concurrent_persistence(tmp_path) -> None:
             assert len(run.request_views) == 2020
     finally:
         threading.excepthook = previous_hook
+        service.close()
+
+
+def test_start_run_accepts_explicit_history_and_current_user_query() -> None:
+    """A historical user turn is not inferred to be the current query."""
+    harness = _FakeHarness()
+    harness.gate.set()
+    service = _service(harness)
+    history = [
+        {"role": "user", "content": "My brother is 28."},
+        {"role": "assistant", "content": "I will remember that."},
+        {"role": "user", "content": "Which music service do I use?"},
+    ]
+    query = "How old is my brother?"
+    try:
+        run_id = service.start_run({
+            "history_messages": history,
+            "current_user_query": query,
+            "session_id": "case-two-phase",
+        })
+        _wait_for(lambda: len(harness.prompts) == 1, "the two-phase input to reach the harness")
+        assert harness.prompts == [(query, "case-two-phase")]
+        assert harness.histories == [history]
+        _wait_for(lambda: service.run_state(run_id)["status"] == "completed", "the two-phase run to settle")
+    finally:
+        service.close()
+
+
+def test_http_v2_routes_explicit_history_and_query_and_rejects_legacy_fields() -> None:
+    import json
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from deepseek_harness.service import _handler
+
+    harness = _FakeHarness()
+    harness.gate.set()
+    service = _service(harness)
+    service._api_token = "test-token"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(service))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    history = [
+        {"role": "user", "content": "Historical fact."},
+        {"role": "assistant", "content": "Acknowledged."},
+        {"role": "user", "content": "A real final history turn."},
+    ]
+    query = "Current query."
+
+    def post(task):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/v1/runs",
+            data=json.dumps({"protocol_version": "2.0", "task": task}).encode(),
+            method="POST",
+            headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    identity = {
+        "request_id": "two-phase-http",
+        "session_id": "two-phase-session",
+        "history_messages": history,
+        "current_user_query": query,
+    }
+    try:
+        assert post(identity) == 202
+        _wait_for(lambda: len(harness.prompts) == 1, "HTTP query to reach the harness")
+        assert harness.prompts == [(query, "two-phase-session")]
+        assert harness.histories == [history]
+        assert post({"request_id": "old-messages", "messages": [
+            {"role": "user", "content": "historical"},
+            {"role": "user", "content": "query"},
+        ]}) == 400
+        assert post({**identity, "request_id": "mixed-flat", "instruction": "flat"}) == 400
+        assert len(harness.prompts) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        service.close()
+
+
+def test_start_run_rejects_the_legacy_message_list_protocol() -> None:
+    """Two-phase work cannot silently fall back to last-user-message inference."""
+    harness = _FakeHarness()
+    harness.gate.set()
+    service = _service(harness)
+    try:
+        with pytest.raises(ValueError, match="history_messages.*current_user_query"):
+            service.start_run({
+                "messages": [
+                    {"role": "user", "content": "historical user turn"},
+                    {"role": "user", "content": "current user query"},
+                ],
+                "session_id": "case-legacy-messages",
+            })
+        assert harness.prompts == []
+    finally:
+        service.close()
+
+
+def test_start_run_rejects_non_string_historical_roles() -> None:
+    service = _service(_FakeHarness())
+    try:
+        with pytest.raises(ValueError, match="role"):
+            service.start_run({
+                "history_messages": [{"role": [], "content": "history"}],
+                "current_user_query": "current query",
+            })
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize(
+    "legacy_field",
+    [
+        {"instruction": "flattened history and query"},
+        {"messages": [{"role": "user", "content": "ambiguous query"}]},
+    ],
+)
+def test_start_run_rejects_legacy_fields_beside_the_two_phase_input(legacy_field) -> None:
+    harness = _FakeHarness()
+    service = _service(harness)
+    try:
+        with pytest.raises(ValueError, match="two-phase.*instruction.*messages"):
+            service.start_run({
+                "history_messages": [{"role": "user", "content": "history"}],
+                "current_user_query": "current query",
+                **legacy_field,
+            })
+        assert harness.prompts == []
+    finally:
         service.close()

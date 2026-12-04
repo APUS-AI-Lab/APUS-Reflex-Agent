@@ -621,9 +621,39 @@ for line in sys.stdin:
     assert notification.payload["sessionId"] == "main"
 
 
-def test_client_keeps_unmatched_notifications_available_globally_while_subscribed() -> (
-    None
-):
+def test_client_forwards_history_messages_separately_from_the_current_query(tmp_path):
+    script = tmp_path / "fake_history_bridge.py"
+    script.write_text(
+        """
+import json
+import sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "fake-dsh"}}}), flush=True)
+    elif msg.get("method") == "session/prompt":
+        params = msg.get("params") or {}
+        print(json.dumps({"jsonrpc": "2.0", "method": "history/observed", "params": {"historyMessages": params.get("historyMessages"), "contentBlocks": params["contentBlocks"]}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"messageId": "message-1"}}), flush=True)
+    elif msg.get("method") == "shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+        break
+""".strip()
+    )
+    history = [{"role": "user", "content": "My brother is 28."}]
+    with HarnessClient(_launch_args=(sys.executable, str(script))) as client:
+        client.initialize(provider="deepseek-official", cwd="/workspace", model="dsagent")
+        client.session_prompt(
+            "main", [{"type": "text", "text": "How old is my brother?"}],
+            history_messages=history,
+        )
+        notification = client.next_notification()
+    assert notification.payload["historyMessages"] == history
+    assert notification.payload["contentBlocks"] == [{"type": "text", "text": "How old is my brother?"}]
+
+
+def test_client_keeps_unmatched_notifications_available_globally_while_subscribed() -> None:
     client = HarnessClient()
     with client.subscribe_session_notifications("main"):
         client._handle_message(

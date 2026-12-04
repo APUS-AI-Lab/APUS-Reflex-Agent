@@ -233,9 +233,12 @@ class HarnessClient:
         notification_subscription: "NotificationSubscription | None" = None,
         before_deliver: Callable[[], None] | None = None,
         exec_endpoint: str | None = None,
+        history_messages: list[JsonObject] | None = None,
     ) -> str:
         """Return the queued message id without confirming a persistence flush.
 
+        ``history_messages`` seeds an ordered user/assistant history when the
+        session is first created; ``content_blocks`` remains the current user turn.
         ``before_deliver`` runs at the delivery point, after the prompt is
         registered as in flight and before its frame is written; raising there
         sends nothing. A caller that owns an automation interval uses it to
@@ -248,6 +251,8 @@ class HarnessClient:
             payload["agentPreset"] = agent_preset
         if exec_endpoint is not None:
             payload["execEndpoint"] = exec_endpoint
+        if history_messages is not None:
+            payload["historyMessages"] = history_messages
         with self._session_prompts_settled:
             self._session_prompts_in_flight[session_id] = (
                 self._session_prompts_in_flight.get(session_id, 0) + 1

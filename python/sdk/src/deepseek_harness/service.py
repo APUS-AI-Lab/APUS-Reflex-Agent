@@ -842,7 +842,30 @@ class HarnessService:
     def start_run(self, task: dict[str, Any]) -> str:
         """Accept an immutable request identity and execute it once in its own Session."""
         instruction = task.get("instruction")
-        if not isinstance(instruction, str) or not instruction:
+        messages = task.get("messages")
+        history = None
+        if "history_messages" in task or "current_user_query" in task:
+            if "instruction" in task or "messages" in task:
+                raise ValueError(
+                    "a two-phase task cannot also carry instruction or messages"
+                )
+            history = task.get("history_messages")
+            instruction = task.get("current_user_query")
+            if not isinstance(history, list):
+                raise ValueError("task.history_messages must be a role/content list")
+            for message in history:
+                if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                    or not isinstance(message["role"], str)
+                    or message["role"] not in {"user", "assistant"}
+                    or not isinstance(message["content"], str)):
+                    raise ValueError("task.history_messages must contain only user/assistant role/content messages")
+            if not isinstance(instruction, str) or not instruction.strip():
+                raise ValueError("task.current_user_query must be a nonempty string")
+        elif messages is not None:
+            raise ValueError(
+                "task.messages is unsupported; use history_messages and current_user_query"
+            )
+        elif not isinstance(instruction, str) or not instruction:
             raise ValueError("task.instruction must be a nonempty string")
         requested_session = task.get("session_id")
         if requested_session is not None and (
@@ -936,6 +959,8 @@ class HarnessService:
                     deliver["agent_preset"] = run.agent_preset
                 if run.exec_endpoint:
                     deliver["exec_endpoint"] = run.exec_endpoint
+                if history is not None:
+                    deliver["history_messages"] = history
                 if self._event_callback is not None and run.event_url:
                     deliver["on_notification"] = (
                         lambda notification: self._report_event(run, notification)

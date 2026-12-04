@@ -228,10 +228,16 @@ class DeepSeekHarness:
         on_notification: Callable[[Notification], None] | None = None,
         before_deliver: Callable[[], None] | None = None,
         exec_endpoint: str | None = None,
+        history_messages: list[JsonObject] | None = None,
     ) -> RunResult:
+        """Run one current user turn, optionally seeding a new session from history.
+
+        ``history_messages`` preserves the ordered user/assistant messages before
+        ``input``; ``input`` remains the separate current user turn.
+        """
         return self.start_session(session_id, cwd=cwd, agent_preset=agent_preset).run(
             input, on_notification=on_notification, before_deliver=before_deliver,
-            exec_endpoint=exec_endpoint,
+            exec_endpoint=exec_endpoint, history_messages=history_messages,
         )
 
 
@@ -269,7 +275,13 @@ class Session:
         on_notification: Callable[[Notification], None] | None = None,
         before_deliver: Callable[[], None] | None = None,
         exec_endpoint: str | None = None,
+        history_messages: list[JsonObject] | None = None,
     ) -> RunResult:
+        """Run one current user turn, optionally seeding this session from history.
+
+        ``history_messages`` must contain the ordered turns before ``input``; it
+        cannot be added after this session already has history.
+        """
         content_blocks = normalize_input(input)
         notifications: list[Notification] = []
         events: list[JsonObject] = []
@@ -339,6 +351,7 @@ class Session:
                 notification_subscription=subscription,
                 before_deliver=before_deliver,
                 exec_endpoint=exec_endpoint,
+                history_messages=history_messages,
             )
 
             received = False
