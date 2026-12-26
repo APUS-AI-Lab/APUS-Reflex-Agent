@@ -57,7 +57,8 @@ const runtimeOutputPatterns = [
   'apps/cli/lib/**/*', 'apps/desktop-host/lib/**/*',
   'packages/*/*/lib/**/*', 'vendor/*/lib/**/*', 'native/system/packages/*/lib/**/*',
   'python/sdk/src/deepseek_harness/**/*.py',
-  'deploy/evaluation.patch.yml', 'deploy/evaluation-cjoff.patch.yml', 'deploy/system3/runtime.patch.yml',
+  'deploy/evaluation.patch.yml', 'deploy/evaluation-cjoff.patch.yml', 'deploy/longmemeval-v7.patch.yml',
+  'deploy/system3/runtime.patch.yml',
 ]
 
 /**

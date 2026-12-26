@@ -13,6 +13,7 @@
   config:
     providers:
       gateway:
+        defaultInput: [text, image]
         displayName: Evaluation Gateway
         api: openai-completions
         baseURL: !!js 'process.env.LLM_BASE_URL?.trim()'
@@ -22,6 +23,7 @@
         models:
           - id: !!js 'process.env.LLM_MODEL?.trim()'
             name: !!js 'process.env.LLM_MODEL?.trim()'
+            input: [text, image]
             # pi-ai derives the output budget from this window
             # (`contextWindow - estimated input - 4096`, floored at 1), and an
             # understated value turns a large prompt into a one-token reply.
@@ -126,7 +128,7 @@
         stopOnProviderFailure: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
         strictStructuredDecision: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
         maxConcurrentRequests: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 4) : undefined'
-        maxConcurrentPerSession: !!js 'process.env.JEV_MAX_CONCURRENT_PER_SESSION ? Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION) : undefined'
+        maxConcurrentPerSession: !!js 'process.env.JEV_MAX_CONCURRENT_PER_SESSION ? Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION) : (process.env.JEV_PROTOCOL?.trim() === "openjev" ? 2 : undefined)'
         maxInputTokens: !!js 'process.env.JEV_MAX_INPUT_TOKENS ? Number(process.env.JEV_MAX_INPUT_TOKENS) : undefined'
         maxBatchTokens: !!js 'process.env.JEV_MAX_BATCH_TOKENS ? Number(process.env.JEV_MAX_BATCH_TOKENS) : undefined'
         maxRequestBytes: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_REQUEST_BYTES ?? 32768) : undefined'
@@ -165,6 +167,21 @@
         # One native Session contains all historical segments of a single independent task.
         sharing: session
         evidenceRecall: true
+        evidenceCoverageMode: active
+        evidencePlan:
+          mode: active
+          scanRefs: 200
+          pointBudget: 16
+          maxRetainedRefs: 200
+          pageRows: 128
+        workContext:
+          mode: active
+          maxRefs: 128
+          maxBytes: 16384
+          maxAgeMs: 86400000
+          advice: true
+          recallBudgetRanges: true
+          historyRetainRange: { min: 4096, max: 16384 }
         protectLexicalRecall: true
         userPartition: !!js 'process.env.CONTINUUM_MEMORY_USER_PARTITION?.trim()'
         indexPath: !!js 'process.env.CONTINUUM_MEMORY_INDEX_PATH?.trim()'
@@ -195,6 +212,12 @@
         # which records the model sees.
         mode: !!js 'process.env.CONTINUUM_JEV_MODE || "active"'
         selection: rank
+        workDecision:
+          mode: active
+          maxQuestions: 128
+          maxWaitMs: 4000
+          logOdds: 2
+          ruleVersion: work-v1
         # Long tool runs may use active-time only with an explicit per-turn question limit.
         recallClock: !!js 'process.env.CONTINUUM_JEV_RECALL_CLOCK ?? "elapsed"'
         maxRecallQuestions: !!js 'process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS === undefined ? undefined : Number(process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS)'
@@ -203,7 +226,7 @@
         singleQuestionTags: !!js 'process.env.CONTINUUM_JEV_NO_MATCH_TAGS === "true" || process.env.CONTINUUM_JEV_SINGLE_QUESTION_TAGS === "true"'
         noMatchTags: !!js 'process.env.CONTINUUM_JEV_NO_MATCH_TAGS === "true"'
         compactNativeTags: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
-        relevanceConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RELEVANCE_CONCURRENCY ?? 1)'
+        relevanceConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RELEVANCE_CONCURRENCY ?? 2)'
         compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
         batchTagConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_BATCH_TAG_CONCURRENCY ?? (process.env.JEV_PROTOCOL?.trim() === "openjev" ? 4 : 1))'
         evidenceSelection: true

@@ -27,6 +27,8 @@ try {
 export async function apply(ctx, config) {
   let { home, cwd, provider, model, preset, envFile, pythonPath } = config
   const { workspaceRoot = process.cwd(), python = 'python3', terminalBench = false, terminalBenchTrace = false } = config
+  const { debugHistoryCaseConcurrency, debugHistoryMaxConcurrent, enableHistoryTimeline = false } = config
+  if (typeof enableHistoryTimeline !== 'boolean') throw new TypeError('enableHistoryTimeline must be a boolean')
   if (typeof terminalBench !== 'boolean' || typeof terminalBenchTrace !== 'boolean') throw new Error('TerminalBench feature flags must be booleans')
   for (const value of [home, cwd, provider, model, preset, envFile, pythonPath, python]) {
     if (typeof value !== 'string' || value.length === 0) throw new Error('embedded SDK deployment configuration is incomplete')
@@ -94,13 +96,18 @@ export async function apply(ctx, config) {
       path: sdkPath,
       initialize: { cwd, provider, model },
       reserveRoot: id => ownership.reserveRoot(id),
-      server: { sessionScope: ownership, recordLlmDispatch: true, debugHistoryReplay: true, debugHistoryMaxBytes: 201326592, approvalPolicy: 'never', settlementTimeoutMs: 300000 },
+      server: {
+        sessionScope: ownership, recordLlmDispatch: true, debugHistoryReplay: true,
+        debugHistoryCaseConcurrency, debugHistoryMaxConcurrent, debugHistoryMaxBytes: 201326592,
+        approvalPolicy: 'never', settlementTimeoutMs: 300000,
+      },
     })
     child = spawn(python, ['-m', 'deepseek_harness.service', '--unix-socket', httpPath], {
       cwd,
       stdio: ['ignore', 'inherit', 'inherit'],
       env: {
         DSH_MAX_RUNTIMES: process.env.DSH_MAX_RUNTIMES,
+        ...(enableHistoryTimeline ? { DSH_ENABLE_HISTORY_TIMELINE: 'true' } : {}),
         PATH: `${dirname(python)}:${process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`, LANG: 'C.UTF-8',
         PYTHONPATH: pythonPath, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1',
         DSH_DEPLOYMENT_ENV_FILE: envFile, DSH_HOME: join(home, 'http-state'),

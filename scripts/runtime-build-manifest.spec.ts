@@ -67,8 +67,11 @@ describe('runtime build manifest', () => {
     writeFileSync(join(root, 'apps/cli/package.json'), '{}')
     mkdirSync(join(root, 'deploy'), { recursive: true })
     writeFileSync(join(root, 'deploy/evaluation.patch.yml'), '[]')
+    writeFileSync(join(root, 'deploy/longmemeval-v7.patch.yml'), '[]')
     writeFileSync(join(root, 'deploy/.env'), 'ignored')
-    expect(workspaceRuntimeArtifacts(root)).toEqual([entry, 'apps/cli/package.json', 'deploy/evaluation.patch.yml', chunk])
+    expect(workspaceRuntimeArtifacts(root)).toEqual([
+      entry, 'apps/cli/package.json', 'deploy/evaluation.patch.yml', 'deploy/longmemeval-v7.patch.yml', chunk,
+    ])
     expect(captureRuntimeBuildSource(root)).toEqual({ sourceCommit: null, worktreeState: 'unknown' })
     rmSync(join(root, entry))
     expect(() => workspaceRuntimeArtifacts(root)).toThrow(/missing apps\/cli\/lib\/bin\.js/)
