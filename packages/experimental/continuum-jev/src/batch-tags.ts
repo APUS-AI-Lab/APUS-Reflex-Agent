@@ -1,7 +1,7 @@
 /** Prepare one sparse scoring request per group and bind each validated row back to its own write. */
 import { createHash } from 'node:crypto'
 import { symbols } from '@deepseek-ai/cordis'
-import type { JevChoiceBatchRequest, JevChoiceBatchResponse, JevNoulBatchResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
+import type { JevChoiceBatchRequest, JevChoiceBatchResponse, JevFailure, JevNoulBatchResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { JevDisabledError, JevProviderError, type JevRequest, type JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { admitSystem3Routes } from '@deepseek-ai/dsh-experimental-system3-policy'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -281,9 +281,9 @@ function answer(output: Output, offset: number, member: Member): { response: Jev
   return { response: { model: output.model, answers, ...(offset === 0 ? { usage: output.usage } : {}) }, assigned }
 }
 
-// All plugin copies in a process share the same FIFO. A less restrictive caller cannot bypass an active lower ceiling.
+// Share queues across plugin copies. Tag scoring uses the process FIFO; split background decisions wait by session.
 interface Slot { limit: number; enter: () => void }
-interface DispatchQueue { running: Set<Slot>; waiting: Set<Slot> }
+interface DispatchQueue { running: Set<Slot>; waiting: Set<Slot>; sessions?: WeakMap<object, DispatchQueue> }
 const queueKey = Symbol.for('dsh.continuum-jev.selective-v1.dispatch')
 const processQueue = globalThis as typeof globalThis & { [queueKey]?: DispatchQueue }
 
@@ -297,9 +297,24 @@ function releaseSlots(queue: DispatchQueue): void {
   }
 }
 
-async function withScoringSlot<T>(limit: number, send: () => Promise<T>, cutoff?: AbortSignal): Promise<T | undefined> {
-  const queue = processQueue[queueKey] ?? { running: new Set<Slot>(), waiting: new Set<Slot>() }
-  processQueue[queueKey] = queue
+/** Bound logical batches before the provider can expand one into multiple parallel groups.
+ * @param limit - Maximum outstanding batches in this queue.
+ * @param send - Revalidates the source before handing the batch to the provider.
+ * @param cutoff - Includes time spent in this queue.
+ * @param session - Separate background queue for a normalized session owner; omitted for process-wide tag scoring.
+ * @returns The dispatch result, or undefined if the wait was cancelled.
+ */
+export async function withScoringSlot<T>(
+  limit: number, send: () => Promise<T>, cutoff?: AbortSignal, session?: object,
+): Promise<T | undefined> {
+  const shared: DispatchQueue = processQueue[queueKey] ?? { running: new Set(), waiting: new Set() }
+  processQueue[queueKey] = shared
+  let queue = shared
+  if (session) {
+    const sessions = shared.sessions ??= new WeakMap<object, DispatchQueue>()
+    queue = sessions.get(session) ?? { running: new Set(), waiting: new Set() }
+    sessions.set(session, queue)
+  }
   const gate = Promise.withResolvers<undefined>()
   const slot = { limit, enter: () => { gate.resolve(undefined) } }
   if (cutoff?.aborted) return undefined
@@ -326,11 +341,38 @@ function pending(members: Member[]): void {
   })
 }
 
+/** Classify known limit signals without passing provider messages to the diagnostic stream.
+ * @param failure - Provider failure before the receipt strips its message.
+ * @returns A safe cause, never a guess that a local refusal was an HTTP 429.
+ */
+export function limitCause({ message, status }: JevFailure): string {
+  if (status === 429 || status === 529) return 'upstream'
+  if (message === 'Jev request queue is full') return 'queue'
+  if (message.includes('token reservation')) return 'input-tokens'
+  if (message.includes('request limit is') || message.includes('configured input bytes')) return 'input-bytes'
+  if (message.startsWith('Jev requests stopped after')) return 'service-stopped'
+  return 'unknown'
+}
+
 async function dispatch(members: Member[]): Promise<void> {
   const [first] = members
   if (!first) return
   const { jev, config, tags, role } = first
-  const reject = (reason: Failure, failure: string = reason, status?: number): void => {
+  const started = role !== 'query' && process.env.DSH_HISTORY_DIAGNOSTICS === '1' ? performance.now() : undefined
+  let waiting: number | undefined
+  let invoked: number | undefined
+  const trace = (outcome: string, cause: string, status?: number) => {
+    if (started === undefined) return
+    const now = performance.now()
+    process.stderr.write(`DSH_ADMISSION_BATCH ${JSON.stringify({ role, outcome, cause, status,
+      rows: members.reduce((sum, m) => sum + m.rows.length, 0), writes: members.length,
+      elapsedMs: Math.round(now - started), providerCalls: Number(invoked !== undefined),
+      slotWaitMs: waiting === undefined ? undefined : Math.round((invoked ?? now) - waiting),
+      callMs: invoked === undefined ? undefined : Math.round(now - invoked),
+    })}\n`)
+  }
+  const reject = (reason: Failure, failure: string = reason, status?: number, cause: string = reason): void => {
+    trace(reason, cause, status)
     for (const m of members) m.resolve({ kind: 'fallback', reason, failure, request: m.request,
       ...(m.preparedSeq === undefined ? {} : { preparedSeq: m.preparedSeq }), ...(status === undefined ? {} : { httpStatus: status }) })
   }
@@ -422,6 +464,7 @@ async function dispatch(members: Member[]): Promise<void> {
   const cutoff = first.deadline === undefined ? undefined : AbortSignal.timeout(remaining)
   const expired = () => cutoff?.aborted || (first.deadline !== undefined && performance.now() >= first.deadline)
   let output: Output | undefined
+  if (started !== undefined) waiting = performance.now()
   try {
     const send = async () => {
       if (expired()) return undefined
@@ -431,6 +474,7 @@ async function dispatch(members: Member[]): Promise<void> {
         || jev.isEnabled?.() === false) return undefined
       const stop = AbortSignal.any([AbortSignal.timeout(config.timeoutMs), ...(cutoff ? [cutoff] : []),
         ...members.flatMap(m => m.signal ? [m.signal] : [])])
+      if (started !== undefined) invoked = performance.now()
       const result = 'single' in input ? await jev.scoreChoiceBatch?.(input, stop, first.lane, current, role !== 'query')
         : 'questions' in input ? await jev.scoreNoulBatch?.(input, stop, first.lane, current, role !== 'query')
           : await jev.scorePositions?.(input, stop)
@@ -449,10 +493,13 @@ async function dispatch(members: Member[]): Promise<void> {
       return
     }
     if (error instanceof JevProviderError) {
-      reject('provider-error', error.failure.code, error.failure.status)
+      const { code, status } = error.failure
+      const cause = code === 'rate-limited' || status === 429 || status === 529 ? limitCause(error.failure) : code
+      reject('provider-error', code, status, cause)
       return
     }
-    reject('provider-error', error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'provider-error')
+    const cause = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'provider-error'
+    reject('provider-error', cause, undefined, cause)
     return
   }
   if (!output || !current()) {
@@ -463,6 +510,7 @@ async function dispatch(members: Member[]): Promise<void> {
     reject('provider-error', 'invalid-response')
     return
   }
+  trace('answered', 'judged')
   let offset = 0
   for (const m of members) {
     if (!m.request) throw new Error('A selective judgement requires its prepared record')

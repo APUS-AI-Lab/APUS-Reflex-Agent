@@ -172,6 +172,69 @@ export function orderEvidencePages(
   return [...lead, ...promoted, ...orderScoringPool(tail, query, width)]
 }
 
+/** Combine specialist nominations before the existing keep/drop vote, never as additional votes.
+ * @param rows - Authorized candidates from the same snapshot, in the original scoring order.
+ * @param purposes - Active goals from the direction decision.
+ * @param peers - Existing contextual quotes, indexed by original row position.
+ */
+export function addExpertPeers(rows: readonly MemorySelectionCandidate[], purposes: ReadonlySet<string>, peers: Map<number, number[]>) {
+  const timeline = purposes.has('time')
+  const premise = purposes.has('compare') || purposes.has('collection')
+  if (!timeline && !premise) return
+  // A continuation can have no query words. Use source order, not retrieval order, and never join different segments.
+  const segments = new Map<string, Map<number, number>>()
+  for (const [index, row] of rows.entries()) {
+    if (!row.origin || row.role !== 'user') continue
+    const { group, position } = row.origin
+    const positions = segments.get(group) ?? new Map<number, number>()
+    if (!positions.has(position)) positions.set(position, index)
+    segments.set(group, positions)
+  }
+  for (const [index, row] of rows.entries()) {
+    if (!row.origin || row.role !== 'user') continue
+    const neighbours = segments.get(row.origin.group)
+    const list = peers.get(index)
+    if (!list) continue
+    for (const delta of [-1, 1, -2, 2]) {
+      const other = neighbours?.get(row.origin.position + delta)
+      if (other === undefined) continue
+      if (!list.includes(other)) list.push(other)
+      break
+    }
+  }
+  // Point zero represents the entire question, not a relationship between two facts.
+  const routes = new Map<number, { index: number; rank: number; date?: string | undefined }[]>()
+  for (const [index, row] of rows.entries()) {
+    if (row.role !== 'user') continue
+    for (const { point, rank } of row.pointRanks ?? []) {
+      if (point <= 0) continue
+      const route = routes.get(point) ?? []
+      route.push({ index, rank, date: row.date })
+      routes.set(point, route)
+    }
+  }
+  const dated = new Set<number>()
+  const paired = new Set<number>()
+  for (const route of routes.values()) {
+    if (route.length < 2) continue
+    const ranked = route.toSorted((a, b) => a.rank - b.rank)
+    const times = timeline ? route.filter(row => row.date).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '')) : []
+    for (const row of route) {
+      const list = peers.get(row.index)
+      if (!list) continue
+      const offer = (index: number | undefined, used: Set<number>) => {
+        if (index === undefined || index === row.index || used.has(row.index)) return
+        used.add(row.index)
+        if (!list.includes(index)) list.push(index)
+      }
+      if (premise) offer(ranked[0]?.index === row.index ? ranked[1]?.index : ranked[0]?.index, paired)
+      if (row.date && times[0]?.date !== times.at(-1)?.date) {
+        offer(row.date === times.at(-1)?.date ? times[0]?.index : times.at(-1)?.index, dated)
+      }
+    }
+  }
+}
+
 /**
  * Allocate scarce positions among already qualified excerpts, without merging their source records.
  * @param query - the same bounded question used to score the excerpts.

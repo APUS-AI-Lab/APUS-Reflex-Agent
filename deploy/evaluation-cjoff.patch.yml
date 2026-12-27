@@ -20,7 +20,8 @@
         api: openai-completions
         baseURL: !!js 'process.env.LLM_BASE_URL?.trim()'
         apiKeyEnv: LLM_API_KEY
-        timeoutMs: !!js 'Number(process.env.LLM_REQUEST_TIMEOUT_MS || 900000)'
+        timeoutMs: !!js 'Number(process.env.LLM_REQUEST_TIMEOUT_MS || 2400000)'
+        streamIdleTimeoutMs: !!js 'Number(process.env.LLM_STREAM_IDLE_TIMEOUT_MS || 300000)'
         omitEmptyTools: true
         models:
           - id: !!js 'process.env.LLM_MODEL?.trim()'

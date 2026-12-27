@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { reflexContextMessageProjection } from '@deepseek-ai/dsh-compaction/reflex-context-projection'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId, type RequestHistory, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId, SessionLogOffset, type RequestHistory, type Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
@@ -12,7 +13,8 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import Jev from '../../../experimental/apus-dsh-jev-plugin/src/index.ts'
 import ContinuumMemory from '../src/service.ts'
 import { ContinuumRequestHistory } from '../src/request-history.ts'
-import { applyWorkAnswers, prepareWork } from '../src/work-context.ts'
+import type {} from '@deepseek-ai/dsh-session-query'
+import { applyWorkAnswers, prepareWork, taskProgress, workProjection, workRows } from '../src/work-context.ts'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 
 const contexts: Context[] = []
@@ -296,6 +298,342 @@ describe('Continuum request history', () => {
     const plan = workPlan(native)
     history.bindWork(session, plan)
     expect(history.project(session, native, plan)).toEqual([...failure, ...latest])
+  })
+
+  it('classifies an oversized compound attempt without certifying it or exposing arguments', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const settings = { mode: 'active' as const, maxRefs: 16, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('compound-attempt'))
+    session.append('turn/start', { turn: 1 })
+    const [message, result] = workPair('verify', 'bash', { command: 'cd /private/path && npm test | tail' },
+      'first line ' + 'x'.repeat(12000) + ' last line')
+    session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
+    session.append('tool/result', { turn: 1, step: 1, message: result }, { surfaceOp: 'append' })
+    const messages = session.deriveMessages()
+    const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, messages, settings, { turn: 1, step: 2 }, () => true)
+    const rows = workRows(plan, messages, settings.maxBytes)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.text).toContain('check attempt')
+    expect(rows[0]?.text).toContain('first line')
+    expect(rows[0]?.text).toContain('last line')
+    expect(rows[0]?.text).toContain('omitted')
+    expect(rows[0]?.text).not.toContain('/private/path')
+    expect(Buffer.byteLength(rows[0]!.text)).toBeLessThanOrEqual(settings.maxBytes)
+    expect(workRows(plan, messages, 10)).toHaveLength(0)
+    expect(applyWorkAnswers(plan, { phase: 'settled', ruleVersion: 'test', requestDigest: 'test',
+      groups: [rows[0]!.ids], labels: [['verified', 'result']] }, true).plan.groups[0]?.priority).not.toBe(-1)
+  })
+
+  it('keeps independent task objects and findings while replacing only the affected evidence', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const settings = { mode: 'active' as const, maxRefs: 16, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('independent-task-objects'))
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', user('Change both modules.'), { surfaceOp: 'append' })
+    let step = 0
+    const invoke = (tool: string, args: object) => {
+      const pair = workPair(`work-${++step}`, tool, args, `result ${step}`)
+      session.append('assistant/message', { turn: 1, step, message: pair[0], stream: [] }, { surfaceOp: 'append' })
+      session.append('tool/result', { turn: 1, step, message: pair[1] }, { surfaceOp: 'append' })
+      return pair[0].id
+    }
+    const first = invoke('edit', { path: 'a.ts' })
+    const second = invoke('edit', { path: 'b.ts' })
+    const checkA = invoke('bash', { command: 'git diff -- a.ts' })
+    const checkB = invoke('bash', { command: 'git diff -- b.ts' })
+    const replacement = invoke('write', { path: './a.ts' })
+    const findings = ['First contract', 'Second contract'].map((text) => {
+      const message = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text }] })
+      session.append('assistant/message', { turn: 1, step: ++step, message, stream: [] }, { surfaceOp: 'append' })
+      return [message.id]
+    })
+    session.append('continuum/history-projection', { version: 1, turn: 1, step: step + 1, retainedMessageIds: [],
+      retainedCount: 0, omittedCount: 0, historyRetainTokens: 2048, work: { phase: 'settled', ruleVersion: 'fixture',
+        requestDigest: 'fixture', groups: findings, labels: [['finding'], ['finding']] } })
+    for (let i = 0; i < 12; i++) invoke('read', { path: `other-${i}` })
+    const view = () => prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings,
+      { turn: 1, step: step + 1 }, () => true).groups.filter(g => g.taskEvidence).map(g => g.ids[0])
+    expect(view()).toEqual(expect.arrayContaining([replacement, second, checkB, ...findings.flat()]))
+    expect(view()).not.toContain(first)
+    expect(view()).not.toContain(checkA)
+    invoke('bash', { command: 'git switch other' })
+    expect(view()).toEqual([])
+  })
+
+  it.each([false, true])('keeps a delivered premise without renewing a revoked or replaced grant (fact only: %s)', async (factOnly) => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('pending-premise'))
+    const evidencePlan = { mode: 'active' as const, verifyPremises: factOnly }
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 2048, evidenceRecall: true, evidencePlan, historyAllowed: () => true,
+    })
+    const input = user('How long between the first shipment and the replacement?')
+    const recall = createUserMessage({ content: [{ type: 'text', text: 'The replacement arrived on February 18.' }],
+      source: { kind: 'continuum-memory', form: 'recall', version: 1, recordIds: ['arrival'] } })
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input, { surfaceOp: 'append' })
+    session.append('user/message', recall, { surfaceOp: 'append' })
+    let allowed = true
+    const settings = { mode: 'active' as const, longTaskEvidence: !factOnly, maxRefs: 8, maxAgeMs: 60000, maxBytes: 4096, advice: true }
+    const scope = { turn: 1, step: 1, historical: () => allowed, premises: ['arrival'] }
+    history.guardRecall(session, recall.id, [], scope)
+    const view = (step: number, enabled = true, messages = session.deriveMessages()) => {
+      const point = { turn: 1, step }
+      const groups = history.olderEvidence(session, messages, point, settings)
+      history.bindWork(session, { ...point, current: () => true, groups,
+        longTaskEvidence: !factOnly && enabled, shadow: factOnly && !enabled })
+      return history.project(session, messages, point).map(m => m.id)
+    }
+    for (let step = 1; step <= 52; step++) {
+      const point = { turn: 1, step }
+      session.append('step/start', point)
+      expect(view(step)).toContain(recall.id)
+      const prefixEnd = session.snapshotEvents().at(-1)!.seq
+      const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+      const message = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+        content: [{ type: 'text', text: 'Looking for the shipment date.' }] })
+      const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+      session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+      session.append('step/end', point)
+    }
+    expect(view(53, false)).not.toContain(recall.id)
+    expect(view(53, true, session.deriveMessages().map(m => m.id === recall.id ? { ...m, content: [] } : m))).not.toContain(recall.id)
+    allowed = false
+    expect(view(53)).not.toContain(recall.id)
+    allowed = true
+    session.append('user/message', user('Switch to a separate order.'), { surfaceOp: 'append' })
+    expect(view(53)).not.toContain(recall.id)
+  })
+
+  it.each(['allowed', 'revoked', 'oversized', 'not-selected', 'rejected'] as const)(
+    'keeps the verified supplement with its tool call, not an arbitrary old result (%s)', async (kind) => {
+      const ctx = new Context()
+      contexts.push(ctx)
+      await ctx.plugin(SessionStore)
+      const session = ctx.sessions.create(SessionId('confirmed-lookup'))
+      const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+        historyRetainTokens: kind === 'oversized' ? 1 : 2048, evidenceRecall: true,
+        evidencePlan: { mode: 'active', verifyPremises: true }, historyAllowed: () => true,
+      })
+      session.append('turn/start', { turn: 1 })
+      session.append('user/message', user('Compare the revised price with the deposit.'), { surfaceOp: 'append' })
+      const text = 'I paid the deposit in March.'
+      const [call, result] = workPair('receipt', 'memory_search', { query: 'deposit date' }, text)
+      let allowed = true
+      history.guardLookup(session, result.toolCallId, () => allowed, [], undefined, text, [], kind === 'not-selected' ? [] : ['deposit'])
+      for (let step = 1; step <= 7; step++) {
+        const point = { turn: 1, step }
+        session.append('step/start', point)
+        history.project(session, session.deriveMessages(), point)
+        const prefixEnd = session.snapshotEvents().at(-1)!.seq
+        const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+        const message = step === 1 ? call : createAssistantMessage({ source: { provider: 'test', model: 'test' },
+          content: [{ type: 'text', text: 'Checking the contract.' }] })
+        const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+        session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+        if (step === 1) session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+        session.append('step/end', point)
+      }
+      const point = { turn: 1, step: 8 }
+      const input = session.deriveMessages()
+      const groups = history.olderEvidence(session, input, point, { mode: 'active', maxRefs: 8, maxAgeMs: 60000, maxBytes: 4096, advice: true })
+      const plan = { ...point, groups, current: () => true }
+      history.bindWork(session, kind === 'rejected' ? applyWorkAnswers(plan, { phase: 'settled', ruleVersion: 'fixture',
+        requestDigest: 'test', groups: [[call.id, result.id]], labels: [[]] }, false).plan : plan)
+      allowed = kind !== 'revoked'
+      const kept = history.project(session, input, point).map(m => m.id)
+      expect(kept.includes(result.id)).toBe(kind === 'allowed')
+      expect(kept.includes(call.id)).toBe(kind === 'allowed')
+    })
+
+  it('recovers a task change beyond fifty dispatches without reviving replaced verification', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    ctx.sessions.registerMessageProjection(reflexContextMessageProjection)
+    const settings = { mode: 'active' as const, maxRefs: 8, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('task-chain'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 2048, evidenceRecall: true, evidencePlan: { mode: 'active' }, historyAllowed: () => true,
+    })
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', user('Make a change and verify it.'), { surfaceOp: 'append' })
+    const check = workPair('test', 'bash', { command: 'npm test' }, 'Passed before edit')
+    const edit = workPair('edit', 'edit', { file_path: 'src/main.ts' }, 'Saved')
+    const diff = workPair('diff', 'bash', { command: 'git diff' }, 'diff --git a/main b/main')
+    const finding = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+      content: [{ type: 'text', text: 'The old interface must still accept an empty selection.' }] })
+    const view = (step: number, enabled = true, messages = session.deriveMessages()) => {
+      const point = { turn: 1, step }
+      const state = registry.stateOf(session, 'continuumWork')!
+      const plan = prepareWork(state, messages, { ...settings, longTaskEvidence: enabled }, point, () => true)
+      history.bindWork(session, plan)
+      return history.project(session, messages, point).map(m => m.id)
+    }
+    for (let step = 1; step <= 56; step++) {
+      const point = { turn: 1, step }
+      session.append('step/start', point)
+      view(step)
+      const prefixEnd = session.snapshotEvents().at(-1)!.seq
+      const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+      const [message, result] = step === 4 ? [finding, undefined] as const
+        : [check, edit, diff][step - 1] ?? workPair(`read-${step}`, 'read', { path: `other-${step}` }, 'data')
+      const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+      for (const call of message.content) if (call.type === 'tool-call') {
+        session.append('tool/call', { ...point, name: call.name, arguments: call.arguments, callId: call.id })
+      }
+      session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+      if (result) session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+      else session.append('continuum/history-projection', { version: 1, turn: 1, step: 5, retainedMessageIds: [],
+        retainedCount: 0, omittedCount: 0, historyRetainTokens: 2048, work: { phase: 'settled', ruleVersion: 'fixture',
+          requestDigest: 'fixture', groups: [[finding.id]], labels: [['requirement']] } })
+      session.append('step/end', point)
+    }
+    const original = session.deriveMessages()
+    const receipt = session.snapshotEvents().find(e => e.type === 'tool/result' && e.data.message.id === diff[1].id)!
+    session.append('reflex/context-projection', { version: 1, revision: 1, action: 'remove', targets: [{
+      seq: receipt.seq, block: 0, original: 'diff --git a/main b/main', tokenDelta: -1,
+      hidden: [{ start: 0, end: 4, firstLine: 1, lastLine: 1 }],
+    }] })
+    const ids = view(57)
+    expect(ids).toEqual(expect.arrayContaining([edit[0].id, edit[1].id, diff[0].id, diff[1].id]))
+    expect(ids).toContain(finding.id)
+    expect(view(57, true, original.map(m => m.id === finding.id ? { ...finding, content: [] } : m))).not.toContain(finding.id)
+    expect(ids).not.toContain(check[1].id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(view(57, true, original)).not.toContain(diff[1].id)
+    expect(view(57, false)).not.toContain(edit[1].id)
+    const restored = registry.restore({}, session.snapshotEvents(), SessionLogOffset(0), session.header, session.inheritedEventCount)
+    expect(restored.checkpoint.continuumWork?.val).toEqual(registry.stateOf(session, 'continuumWork'))
+    const reject = { phase: 'settled' as const, ruleVersion: 'fixture', requestDigest: 'fixture',
+      groups: [diff.map(row => row.id)], labels: [[]] }
+    session.append('continuum/history-projection', { version: 1, turn: 1, step: 57, retainedMessageIds: ids,
+      retainedCount: ids.length, omittedCount: 0, historyRetainTokens: 2048, work: reject })
+    expect(view(58)).not.toContain(diff[1].id)
+    expect(view(58)).toContain(edit[1].id)
+    session.append('user/message', user('Different task'), { surfaceOp: 'append' })
+    expect(view(59)).not.toContain(edit[1].id)
+  })
+
+  it('does not revive a superseded check through a delayed label or a parallel edit', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const settings = { mode: 'active' as const, maxRefs: 16, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('chain-revision'))
+    const [message, result] = workPair('check', 'bash', { command: 'npm test' }, 'earlier success')
+    session.append('turn/start', { turn: 1 })
+    session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
+    session.append('tool/result', { turn: 1, step: 1, message: result }, { surfaceOp: 'append' })
+    const edit = workPair('edit', 'edit', { path: 'source' }, 'changed')
+    const other = workPair('read', 'read', { path: 'file' }, 'notes')
+    const batch = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [...edit[0].content, ...other[0].content] })
+    session.append('assistant/message', { turn: 1, step: 2, message: batch, stream: [] }, { surfaceOp: 'append' })
+    for (const pair of [edit, other]) session.append('tool/result', { turn: 1, step: 2, message: pair[1] }, { surfaceOp: 'append' })
+    session.append('continuum/history-projection', { version: 1, turn: 1, step: 3, retainedMessageIds: [],
+      retainedCount: 0, omittedCount: 0, historyRetainTokens: 2048, work: { phase: 'settled', ruleVersion: 'v1',
+        requestDigest: 'fixture', groups: [[message.id, result.id]], labels: [['result', 'verified']] } })
+    const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings,
+      { turn: 1, step: 3 }, () => true)
+    expect(plan.groups.filter(group => group.taskEvidence).map(group => group.ids)).toEqual([[batch.id, edit[1].id, other[1].id]])
+  })
+
+  it('connects a difference to its change, a failed check to its cause and a retry to the actual new outcome', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const settings = { mode: 'active' as const, maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('next-operation'))
+    session.append('turn/start', { turn: 1 })
+    let step = 0
+    const operation = (command: string, text: string) => {
+      const [message, result] = workPair(`attempt-${++step}`, 'bash', { command }, text)
+      session.append('assistant/message', { turn: 1, step, message, stream: [] }, { surfaceOp: 'append' })
+      session.append('tool/result', { turn: 1, step, message: result }, { surfaceOp: 'append' })
+      const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings,
+        { turn: 1, step: step + 1 }, () => true)
+      const advice = taskProgress(plan)
+      if (advice) session.append('user/message', advice.notice, { surfaceOp: 'append' })
+      return { advice, message }
+    }
+    expect(operation('git status', 'clean').advice).toBeUndefined()
+    const change = operation('cd src && apply_patch < update', 'updated')
+    expect(change.advice).toBeUndefined()
+    const diff = operation('git diff --stat', '1 file changed')
+    expect(diff.advice?.plan.groups.at(-1)?.requires).toEqual([diff.message.id, change.message.id])
+    expect(JSON.stringify(diff.advice?.notice)).toContain('verification')
+    expect(operation('git diff', 'more detail').advice).toBeUndefined()
+    const failed = operation('cd src && npm test > output', '[exit code: 1]')
+    expect(JSON.stringify(failed.advice?.notice)).toContain('failed')
+    expect(operation('npm test', 'ok').advice).toBeUndefined()
+    expect(operation('git diff', '1 file changed').advice).toBeUndefined()
+  })
+
+  it('links a repeated read to the matching change rather than an unrelated later edit', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const settings = { mode: 'active' as const, maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const session = ctx.sessions.create(SessionId('matching-work'))
+    session.append('turn/start', { turn: 1 })
+    const pairs = [workPair('one', 'edit', { path: 'one.ts' }, 'saved'), workPair('two', 'edit', { path: 'two.ts' }, 'saved'),
+      workPair('first', 'read', { path: 'one.ts' }, 'unchanged'), workPair('again', 'read', { path: 'one.ts' }, 'unchanged')]
+    for (const [i, pair] of pairs.entries()) {
+      session.append('assistant/message', { turn: 1, step: i + 1, message: pair[0], stream: [] }, { surfaceOp: 'append' })
+      session.append('tool/result', { turn: 1, step: i + 1, message: pair[1] }, { surfaceOp: 'append' })
+    }
+    const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings,
+      { turn: 1, step: 5 }, () => true)
+    const result = taskProgress(plan)
+    expect(result?.plan.groups.at(-1)?.requires).toEqual([pairs[3]![0].id, pairs[0]![0].id])
+    expect(taskProgress({ ...plan, current: () => false })).toBeUndefined()
+  })
+
+  it('links a fresh repeat to an outstanding change only when its evidence can be retained', () => {
+    const edit = workPair('change', 'edit', { path: 'doc' }, 'updated')
+    const read = workPair('inspect', 'read', { path: 'index' }, 'same')
+    const plan = workPlan([...edit, ...read])
+    const groups = plan.groups.map(group => group.ids[0] === edit[0].id ? { ...group, taskEvidence: true, taskRole: 'change' } : group)
+    const result = applyWorkAnswers({ ...plan, groups, longTaskEvidence: true }, {
+      phase: 'settled', ruleVersion: 'fixture', requestDigest: 'fixture', groups: [read.map(m => m.id)], labels: [['repeat']],
+    }, true)
+    expect(JSON.stringify(result.notice?.content)).toContain('verify the current change')
+    expect(result.plan.groups.find(group => group.ids[0] === result.notice?.id)?.requires).toContain(edit[0].id)
+  })
+
+  it('keeps settled findings and gaps from different batches only for opted-in long tasks', () => {
+    const result = workPair('verify', 'check', {}, 'A failed')
+    const later = workPair('change', 'update', {}, 'B changed')
+    const messages = [...result, ...later]
+    const refs = messages.map(({ id }, i) => ({ id, time: Date.now(), turn: 1, step: Math.floor(i / 2) + 1 }))
+    for (const enabled of [false, true]) {
+      const settings = { mode: 'active' as const, maxRefs: 64, maxBytes: 4096, maxAgeMs: 60000, advice: false, longTaskEvidence: enabled }
+      const plan = prepareWork({ turn: 1, refs }, messages, settings, { turn: 1, step: 3 }, () => true)
+      const classify = (base: typeof plan, pair: typeof result, labels: string[]) => applyWorkAnswers(base, {
+        phase: 'settled', ruleVersion: 'fixture', requestDigest: 'fixture', groups: [pair.map(m => m.id)], labels: [labels],
+      }, false).plan
+      const marked = classify(classify(plan, result, ['gap']), later, ['finding'])
+      expect(marked.groups.map(g => !!g.retainEvidence)).toEqual([enabled, enabled])
+      expect(classify(marked, result, []).groups.map(g => !!g.retainEvidence)).toEqual([enabled, false])
+    }
   })
 
   it('uses a verified result from any tool but never upgrades a failure or a disputed result', () => {
@@ -604,6 +942,52 @@ describe('Continuum request history', () => {
       .toEqual([input])
     allowed = false
     expect(history.project(session, native, next)).toEqual([input])
+  })
+
+  it('keeps parallel native lookups with a reasoning block but refuses altered or incomplete groups', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    ctx.sessions.registerMessageProjection(reflexContextMessageProjection)
+    const session = ctx.sessions.create(SessionId('parallel-lookups'))
+    let granted = true
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 1, evidenceRecall: true, evidencePlan: { mode: 'active' }, historyAllowed: () => granted,
+    })
+    const question = user('Compare the original statements.')
+    const pair = workPair('native-1', 'history_read', { event: 9 }, 'First source')
+    const other = workPair('native-2', 'history_search', { query: 'original' }, 'Second source')
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [
+      { type: 'reasoning', text: 'fixture' }, ...pair[0].content, ...other[0].content,
+    ] })
+    const step = { turn: 1, step: 1 }
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', question, { surfaceOp: 'append' })
+    session.append('step/start', step)
+    session.append('assistant/message', { ...step, message: call, stream: [] }, { surfaceOp: 'append' })
+    for (const block of call.content) {
+      if (block.type === 'tool-call') {
+        session.append('tool/call', { ...step, callId: block.id, name: block.name, arguments: block.arguments })
+      }
+    }
+    const firstResult = session.append('tool/result', { ...step, message: other[1] }, { surfaceOp: 'append' })
+    session.append('tool/result', { ...step, message: pair[1] }, { surfaceOp: 'append' })
+    const native = session.deriveMessages()
+    const next = { turn: 1, step: 2 }
+    expect(history.project(session, native, next)).toEqual([question, call, other[1], pair[1]])
+    expect(history.preview(session, native.slice(0, -1), next)).toEqual([question])
+    expect(history.preview(session, [question, call, other[1], { ...pair[1], content: other[1].content }], next)).toEqual([question])
+    session.append('reflex/context-projection', { version: 1, revision: 1, action: 'remove', targets: [{
+      seq: firstResult.seq, block: 0, original: 'Second source', tokenDelta: -1,
+      hidden: [{ start: 0, end: 6, firstLine: 1, lastLine: 1 }],
+    }] })
+    const projected = session.deriveMessages()
+    expect(history.project(session, projected, next)).toEqual([question, call, projected[2], pair[1]])
+    expect(JSON.stringify(projected)).not.toContain('Second source')
+    expect(history.preview(session, native, next)).toEqual([question])
+    granted = false
+    expect(history.preview(session, projected, next)).toEqual([question])
+    expect(history.preview(session, native, next)).toEqual([question])
   })
 
   it('does not recover unverified imported messages from the token tail after history use is forbidden', async () => {

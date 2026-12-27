@@ -3,5 +3,5 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write python/continuum-normalization/README.md
 /continuum-ranking-worker:
-  en: 05fe0993b4adbd24
-  zh: 86939e20a5a8b4b4
+  en: 1408ecd8c7197a2b
+  zh: 1312fc954e3cdddc

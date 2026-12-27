@@ -1,5 +1,5 @@
 import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
-import { EvidencePass, evidenceChecks, evidenceOf } from './coverage.ts'
+import { EvidencePass, answerChecks, evidenceChecks, evidenceOf } from './coverage.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -8,8 +8,9 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { SessionSeq, type RequestHistory, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { WorkEvidence } from './persistence.ts'
 import type { ContinuumRequestHistory, WorkPlan } from './request-history.ts'
-import { prepareWork, workRows, applyWorkAnswers, type WorkSettings } from './work-context.ts'
+import { prepareWork, workRows, applyWorkAnswers, taskProgress, type WorkSettings } from './work-context.ts'
 import { memorySources } from './memory-sources.ts'
+import { datedEventCue, sourceGroup } from './evidence-recall.ts'
 import { historyDisabled } from './round-history.ts'
 import { observeAssistantSources } from './source-excerpt.ts'
 // Type-only import: registers the `goal` Session projection state this reader consults.
@@ -94,6 +95,10 @@ export type RecallBudgets = Readonly<Partial<Record<RecallBudgetKey, Readonly<{ 
 /** Configuration for the deterministic memory context consumer. */
 interface EvidencePlanSettings {
   readonly mode?: 'off' | 'shadow' | 'active'
+  /** Enable extra candidate nominations, peer context and expanded prompts beyond the original evidence plan. */
+  readonly supplementalCues?: boolean | undefined
+  /** Check already selected premises without broadening the candidate set or giving the tools new permissions. */
+  readonly verifyPremises?: boolean | undefined
   readonly scanRefs?: number | undefined
   readonly maxRetainedRefs?: number | undefined
   readonly pageRows?: number | undefined
@@ -168,13 +173,15 @@ export interface ContinuumMemoryContextConfig extends MemoryRetrievalConfig {
   } | undefined
 }
 
-function sourcePresentation(candidates: readonly MemoryCandidate[]): ReadonlyMap<MemoryId, string> {
+function sourcePresentation(candidates: readonly MemoryCandidate[], pending?: ReadonlyMap<string, string>): ReadonlyMap<MemoryId, string> {
   const labels = new Map<MemoryId, string>()
   for (const candidate of candidates) {
     const { role, date } = evidenceOf(candidate)
     const speaker = role === 'user' ? 'User statement' : role === 'assistant' ? 'Assistant statement' : 'Historical source'
     if (date) labels.set(candidate.id, `${speaker}; original session: ${date.replace('T', ' ')} (time zone unknown).`)
     else if (role) labels.set(candidate.id, `${speaker}; original session date unknown.`)
+    const check = pending?.get(candidate.id)
+    if (check) labels.set(candidate.id, [labels.get(candidate.id), check].filter(Boolean).join(' '))
   }
   return labels
 }
@@ -185,6 +192,8 @@ export interface ContinuumMemorySelectionCandidate {
   readonly revision?: number
   /** Local immutable source binding for reuse, not provider input. */
   readonly sourceIdentity?: string
+  /** Local chronology only. Neither this key nor the position is quoted to the provider. */
+  readonly origin?: { readonly group: string; readonly position: number }
   /** Local nominations for this exact quote. Point zero is the whole query; subqueries follow in request order. */
   readonly pointRanks?: readonly { point: number; rank: number }[]
   /** Only links whose opposite revision is authorized in this request. */
@@ -251,6 +260,12 @@ export interface ContinuumMemorySelection {
   /** Settled relevance evidence; older receipts may lack it. */
   readonly evaluation?: {
     readonly annotations?: readonly MemoryAnnotation[]
+    /** Query-local membership already judged by the selector, not an additional keep/drop filter. */
+    readonly collections?: readonly {
+      readonly target: number
+      readonly matched: readonly string[]
+      readonly pending: readonly string[]
+    }[]
     readonly classification?: { readonly kind: string; readonly reason?: string }
     readonly strategy: string
     readonly phase: string
@@ -313,7 +328,8 @@ export interface ContinuumMemorySelector {
   } | undefined>
   /** Classify goals on the authorized request. Undefined means the judgement failed; stop dispatch. */
   direct?(agent: Agent, query: string, recallId: string, current: () => boolean,
-    signal: AbortSignal, reuseScope?: object, pointBudget?: number): Promise<readonly MemoryTarget[] | undefined>
+    signal: AbortSignal, reuseScope?: object, pointBudget?: number,
+    policy?: Pick<EvidencePlanSettings, 'supplementalCues' | 'verifyPremises'>): Promise<readonly MemoryTarget[] | undefined>
   /** Assess only the supplied excerpts locally. Missing items are search cues, not proof of absence. */
   assessCoverage?(query: string, evidence: readonly {
     readonly id: string
@@ -359,6 +375,7 @@ export interface ContinuumMemorySelector {
       /** Maximum authorized references judged and retained by the active rank selector, independent of page size. */
       readonly retentionLimit?: number
       readonly evidencePlan?: boolean
+      readonly supplementalCues?: boolean
       readonly expandL1?: ExpandContinuumL1
       readonly isCurrent: () => boolean
       /** Applied limits and admission mode for the receipt; omitted when the caller does not own them. */
@@ -551,7 +568,7 @@ export function installContinuumMemoryContext(
 
 type RecallHistory = RequestHistory & Partial<Pick<ContinuumRequestHistory,
   'preview' | 'historyBudget' | 'prepareWorkBatch' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
-  | 'replacesPriorRecall' | 'delivered' | 'recentSource'>>
+  | 'replacesPriorRecall' | 'delivered' | 'recentSource' | 'olderEvidence'>>
 
 /**
  * Install the lifecycle-aware consumer. The controller owns switch state,
@@ -660,6 +677,7 @@ export function installContinuumMemoryControllerContext(
     readonly returned?: { readonly callId: ToolCallId; readonly limit: number; readonly text: string }
     readonly rows: readonly MemoryCandidate[]
     readonly dependencies: readonly MemoryAnnotation[]
+    readonly membership?: ReadonlyMap<string, string>
     readonly recall?: string
     readonly calls: readonly ToolCallId[]
     readonly current: () => boolean
@@ -751,7 +769,7 @@ export function installContinuumMemoryControllerContext(
           const suffix = `\nMore evidence: cursor=${next}`
           const bytes = window.settings.maxTotalBytes
           const allowance = bytes - Buffer.byteLength(suffix)
-          const rendered = budgetMemoryWorkingSetWithDrops(query, rows, allowance, sourcePresentation(rows)).workingSet
+          const rendered = budgetMemoryWorkingSetWithDrops(query, rows, allowance, sourcePresentation(rows, page.membership)).workingSet
           const visible = new Set<string>(rendered.candidates.map(row => row.id))
           const pending = page.rows.filter(row => !visible.has(row.id))
           if (!visible.size || page.dependencies.some(({ ids }) => ids[0] && visible.has(ids[0])
@@ -821,19 +839,28 @@ export function installContinuumMemoryControllerContext(
       if (!state) throw new Error('Work selection requires Session projections')
       const current = () => active && !signal.aborted && config.workAllowed?.(agent) === true
       const native = agent.session.deriveMessages()
-      const plan = { ...prepareWork(state, native, work, position, current), shadow: work.mode === 'shadow' }
+      const prepared = prepareWork(state, native, work, position, current)
+      const older = work.mode === 'active' ? history.olderEvidence?.(session, native, position, work) ?? [] : []
+      const replaced = new Set(older.map(group => group.ids[0]))
+      const plan = { ...prepared, shadow: work.mode === 'shadow',
+        groups: older.length ? [...older, ...prepared.groups.filter(group => !replaced.has(group.ids[0]))] : prepared.groups }
       history.bindWork(agent.session, plan)
       preparedWork = plan
       const selector = selectorOf()
       const controller = controllerOf(agent)
       const ticket = controller?.beginRead(principalOf(agent))
       if (controller && ticket && selector?.judgeWork && history.prepareWorkBatch && plan.groups.length) {
-        const valid = readGuard(controller, ticket, () => current() && sameService(selector, selectorOf())
-          && controller === controllerOf(agent), principalOf, agent)
-        const rows = workRows(plan, native, work.maxBytes - Buffer.byteLength(query.text))
+        const valid = readGuard(controller, ticket, () => current() && older.every(group => group.readEvidence?.())
+          && sameService(selector, selectorOf()) && controller === controllerOf(agent), principalOf, agent)
+        // Imported messages remain available for retrieval and the native tail, not new work to judge before recall.
+        const progress = config.lookupProgress?.get(session)
+        const liveIds = progress && config.evidencePlan?.mode === 'active' && !plan.shadow
+          ? new Set(state.refs.filter(ref => ref.turn === turn).map(ref => ref.id)) : undefined
+        const candidates = liveIds
+          ? { ...plan, groups: plan.groups.filter(g => g.readEvidence || g.ids.every(id => liveIds.has(id))) } : plan
+        const rows = workRows(candidates, native, work.maxBytes - Buffer.byteLength(query.text))
         const ranges = !plan.shadow && message && ticket.principal.scopes.length && controller.state().mode === 'active'
           && selector.runtimeConfiguration?.().mode === 'active' ? config.recallBudgets : undefined
-        const progress = config.lookupProgress?.get(session)
         const usage = ranges && usageFor(session, turn)
         let historyBudget = plan.shadow ? undefined : history.historyBudget
         const optional: Partial<Record<RecallBudgetKey, NonNullable<RecallBudgets[RecallBudgetKey]>>> = {}
@@ -893,6 +920,14 @@ export function installContinuumMemoryControllerContext(
             notice = update.notice
           } else history.bindWork(agent.session, { ...plan, evidence: answer.evidence, current: valid })
         }
+      }
+    }
+    if (!notice && work?.advice && preparedWork && history?.bindWork && config.evidencePlan?.mode === 'active') {
+      const progress = taskProgress(preparedWork)
+      if (progress) {
+        preparedWork = progress.plan
+        history.bindWork(session, preparedWork)
+        notice = progress.notice
       }
     }
     const result = await memorySearch(settings, query.text, agent, turn, step, signal, {
@@ -999,9 +1034,9 @@ export function installContinuumMemoryControllerContext(
       const canRead = readGuard(controller, ticket, () => isActive()
         && (!lookup || lookups.get(agent.session) === lookup.window), principalOf, agent)
       const stillAuthorized = () => !lookup?.window.stopped && canRead()
-      const guardCurrent = (id: string, required: readonly string[] = [], historical?: () => boolean) => {
+      const guardCurrent = (id: string, required: readonly string[] = [], historical?: () => boolean, premises: string[] = []) => {
         if ((enforce || config.evidenceRecall) && history !== undefined && typeof history.guardRecall === 'function') {
-          history.guardRecall(agent.session, id, required, { turn, step,
+          history.guardRecall(agent.session, id, required, { turn, step, premises,
             ...(config.evidenceRecall ? { isCurrent: stillAuthorized } : {}), ...(historical ? { historical } : {}) })
         }
       }
@@ -1110,7 +1145,7 @@ export function installContinuumMemoryControllerContext(
         && sameService(selectorOf(), selector)
       const qualifies: { call?: ToolCallId; recall?: string; included: boolean }[] = []
       const guardLookup = (selected: readonly MemoryRecord[], result = noEvidence,
-        requiredCalls: readonly ToolCallId[] = [], requiredRecall?: string) => {
+        requiredCalls: readonly ToolCallId[] = [], requiredRecall?: string, premises: readonly string[] = []) => {
         if (!lookup) return
         history?.guardLookup?.(agent.session, lookup.callId, () => {
           if (!canRead() || !sameService(selectorOf(), selector) || controllerOf(agent) !== controller) return false
@@ -1119,12 +1154,13 @@ export function installContinuumMemoryControllerContext(
           if (!selected.length) return true
           const resolve = visibleRecords(corpus)
           return selected.every(record => resolve(record) !== undefined)
-        }, requiredCalls, requiredRecall, result, qualifies)
+        }, requiredCalls, requiredRecall, result, qualifies, premises)
       }
       const pendingReads = [
         Promise.resolve(hybrid?.beginHybridRecall(agent, ticket, query.text, turn, step, signal, sources, config.maxExcerptBytes)),
         Promise.resolve(direct?.(agent, query.text, recallId, isCurrent, signal, reuseScope,
-          config.evidencePlan?.mode === 'active' ? config.evidencePlan.pointBudget : undefined)),
+          config.evidencePlan?.mode === 'active' ? config.evidencePlan.pointBudget : undefined,
+          config.evidencePlan?.mode === 'active' ? config.evidencePlan : undefined)),
         Promise.resolve(!hybrid && !prefix ? controller.readWithReport(ticket, requestedLimits, query.text) : undefined),
       ] as const
       const [hybridStage, targets, lexical] = await Promise.all(pendingReads).catch((error: unknown) => {
@@ -1306,17 +1342,45 @@ export function installContinuumMemoryControllerContext(
         ? rows.filter(row => lookup.accepts(row) && (survey || !previousPositions.has(row.id))) : rows
       const desired = new Set(targets?.flatMap(goal => goal.purposes.flatMap(purpose => facetCues[purpose] ?? [])))
       const classified: MemoryCandidate[] = []
-      if (!survey && desired.size && !hybridStage?.draft.unsettled.length) {
+      // A collection scan covers only its prefix. Other active experts can still nominate authorized facets and links.
+      const extraCues = plan && plan.supplementalCues !== false
+      const combine = survey && extraCues && allHits && auto && config.evidenceCoverageMode !== 'shadow' && desired.size > 0
+        && (config.maxEvidencePasses ?? 2) > 1 && !hybridStage?.draft.unsettled.length
+      const room = combine ? Math.max(0, Math.min(limit - proposed.length,
+        (config.maxSourceReads ?? 4) - (coverage?.report().sourceReads ?? 0))) : 0
+      if (room && coverage && config.evidenceCoverageMode === 'active' && (!hybrid || hybridStage?.currentSnapshot)) {
+        // Reuse the bounded missing-source pass, but never let it replace the primary ranking or the scan.
+        const present = new Set(proposed.map(row => row.record.id))
+        const alternatives = corpus.filter(record => !present.has(record.id) && controller.isIndexedSource(ticket, record)
+          && !alreadyShown(record) && record.status === 'active')
+        const extra = coverage.prepare(original, alternatives)
+        for (const row of extra) {
+          if (classified.length >= room) break
+          if (!present.has(row.record.id)) classified.push(row)
+        }
+        const locate = targets?.some(goal => goal.purposes.includes('time')) && datedEventCue(query.text)
+        if (locate && scan.incomplete) {
+          for (const record of alternatives) {
+            if (classified.length >= room) break
+            if (record.sourceRefs[0].sessionId !== agent.session.id || classified.some(row => row.record.id === record.id)) continue
+            const span = locate(record)
+            const candidate = span && rankedMemoryCandidate(record, 0, config.maxExcerptBytes, span)
+            if (candidate) classified.push(candidate)
+          }
+        }
+      }
+      const facetLimit = survey ? room : limit
+      if (facetLimit && desired.size && !hybridStage?.draft.unsettled.length) {
         const eligible = prefix ?? controller.authorizedCorpus(ticket) ?? []
         const reserved = new Set<string>(eligible.map(record => record.id))
-        const known = Map.groupBy(proposed, row => row.record.id)
+        const known = Map.groupBy([...proposed, ...classified], row => row.record.id)
         for (const record of eligible) {
-          if (classified.length >= limit) break
+          if (classified.length >= facetLimit) break
           const spans = known.get(record.id) ?? []
           if ((spans.length && !allHits) || alreadyShown(record)) continue
           const entry = tagsOf(agent, record.id, record.revision, selectorSettings?.taxonomy)
           for (const span of entry.facets ?? []) {
-            if (classified.length >= limit || (!allHits && spans.length)) break
+            if (classified.length >= facetLimit || (!allHits && spans.length)) break
             if (!span.labels.some(label => desired.has(label))
               || spans.some(row => row.excerptStart <= span.start && row.excerptEnd >= span.end)) continue
             const candidate = rankedMemoryCandidate(record, 0, config.maxExcerptBytes, span)
@@ -1337,12 +1401,13 @@ export function installContinuumMemoryControllerContext(
       const supplement = (pool: readonly MemoryCandidate[]) => {
         const unique = new Map<MemoryId, MemoryCandidate>()
         for (const row of narrow(pool)) unique.set(row.id, row)
-        if (links && !survey) {
+        const ceiling = survey ? Math.min(limit, unique.size + room) : limit
+        if (links && (!survey || room)) {
           // Map iteration visits newly added premises once. A cycle cannot consume another position.
           for (const { record } of unique.values()) {
-            if (unique.size >= limit) break
+            if (unique.size >= ceiling) break
             for (const link of links.get(record.id) ?? []) {
-              if (unique.size >= limit) break
+              if (unique.size >= ceiling) break
               const peer = sourcesById.get(link.id)
               if (!peer || unique.has(peer.id) || peer.scope !== record.scope || alreadyShown(peer)) continue
               const candidate = rankedMemoryCandidate(peer, 0, config.maxExcerptBytes)
@@ -1350,7 +1415,8 @@ export function installContinuumMemoryControllerContext(
             }
           }
         }
-        for (const row of classified) if (!unique.has(row.id) && unique.size < limit) unique.set(row.id, row)
+        const extras = survey && combine ? filter(classified).kept : classified
+        for (const row of extras) if (!unique.has(row.id) && unique.size < ceiling) unique.set(row.id, row)
         return [...unique.values()]
       }
       if (!survey && delta.length) classified.push(...filter(delta).kept.filter(row => !lookup || lookup.accepts(row)))
@@ -1463,6 +1529,8 @@ export function installContinuumMemoryControllerContext(
       const forSelector = (candidate: MemoryCandidate): ContinuumMemorySelectionCandidate => {
         const { facets, ...topic } = captured?.get(candidate.record.id)
           ?? tagsOf(agent, candidate.record.id, candidate.record.revision, taxonomy)
+        const group = plan && auto ? sourceGroup(candidate.record) : undefined
+        const position = candidate.record.sourceTimes?.[0]?.messageIndex
         const linked = links?.get(candidate.record.id)
         const pointRanks = nominations.size ? nominations.get(evidenceRouteKey(candidate)) : undefined
         const visible = facets?.filter(span => span.start >= candidate.excerptStart && span.end <= candidate.excerptEnd)
@@ -1471,6 +1539,7 @@ export function installContinuumMemoryControllerContext(
           label: candidate.record.kind, revision: candidate.record.revision, score: candidate.score, ...topic,
           sourceIdentity: JSON.stringify([candidate.record.scope, candidate.record.sourceRefs,
             candidate.excerptStart, candidate.excerptEnd]),
+          ...(group && position !== undefined ? { origin: { group, position } } : {}),
           ...(pointRanks ? { pointRanks } : {}),
           ...(linked?.length ? { linked } : {}),
           ...(visible?.length ? { facets: visible } : {}),
@@ -1539,6 +1608,7 @@ export function installContinuumMemoryControllerContext(
           || !!hybridStage?.draft.unsettled.length || (hybridStage !== undefined && hybridStage.activeRecords !== corpus.length) } : {}),
         candidates: fresh.map(forSelector),
         ...(guardedHistory ? { evidencePlan: true } : {}),
+        ...(plan?.supplementalCues === false ? { supplementalCues: false } : {}),
         ...(targets?.length && retentionLimit !== undefined ? { retentionLimit } : {}),
         ...(survey || expandL1 === undefined ? {} : { expandL1 }),
         limits: {
@@ -1584,7 +1654,28 @@ export function installContinuumMemoryControllerContext(
       const k2Drops = boundSelection && retentionLimit === undefined
         ? uniqueIds.slice(pageRows).map(id => ({ id: MemoryId(id), reason: 'jev-k2' as const }))
         : []
-      const presentation = lookup || allHits || config.conflict?.presentation === true ? sourcePresentation(candidates) : undefined
+      // Membership belongs to a goal and candidate, not its current rank. A retained quote may be only a premise.
+      const verify = plan?.verifyPremises && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow'
+        && config.workAllowed?.(agent) !== false
+      const collections = (extraCues || verify) && allHits && survey && config.evidenceCoverageMode !== 'shadow' && selection.mode === 'active'
+        && selection.outcome === 'jev' && selection.evaluation?.phase === 'settled' ? selection.evaluation.collections : undefined
+      const membership = new Map<string, string>()
+      const qualified = new Map<number, Set<string>>()
+      for (const { target, matched, pending } of collections ?? []) {
+        const goal = targets?.[target]
+        if (!goal?.purposes.includes('collection')) continue
+        const members = new Set(matched)
+        qualified.set(target, members)
+        for (const id of new Set(pending)) {
+          members.delete(id)
+          if (!byId.has(id)) continue
+          const check = `Goal ${target + 1}: verify membership${goal.purposes.includes('time') ? ' and event date' : ''} before counting.`
+            + (verify ? ' Participation alone does not establish a personal share of a group total.' : '')
+          membership.set(id, [membership.get(id), check].filter(Boolean).join(' '))
+        }
+      }
+      const presentation = lookup || allHits || config.conflict?.presentation === true
+        ? sourcePresentation(candidates, membership) : undefined
       let bounded = coverage?.render(candidates, presentation)
         ?? budgetMemoryWorkingSetWithDrops(freshSet.query, candidates, config.maxTotalBytes, presentation)
       let requiredIds: readonly string[] = []
@@ -1621,7 +1712,13 @@ export function installContinuumMemoryControllerContext(
       const cursor = retentionLimit !== undefined && window && !prefix && qualifiedIds && resumable && history?.delivered
         && uniqueIds.length > 1 && uniqueIds.length <= retentionLimit ? randomUUID() : undefined
       const continuation = cursor ? `\nMore evidence: cursor=${cursor}` : ''
-      const annotations = selection.evaluation?.annotations ?? []
+      const annotations = (selection.evaluation?.annotations ?? []).filter(({ target, kind, ids }) => {
+        const members = qualified.get(target)
+        if (!members || (kind !== 'add' && kind !== 'average')) return true
+        if (ids.length !== 2 || ids[0] === ids[1] || !ids.every(id => members.has(id))) return false
+        const goal = targets?.[target]?.text ?? ''
+        return kind !== 'average' || /\b(?:average|mean)\b|平均|均值/iu.test(goal)
+      })
       const prerequisites = new Set<ToolCallId>()
       let requiredRecall: string | undefined
       const gaps = new Set(annotations.filter(item => !item.ids.length).map(item => `Goal ${item.target + 1}: ${item.kind}`))
@@ -1631,7 +1728,9 @@ export function installContinuumMemoryControllerContext(
       const quote = allHits && !prefix && targets?.some(goal => goal.purposes.includes('quote'))
       const checkGoal = allHits && !prefix && targets?.some(goal => goal.incomplete || goal.purposes.some(
         purpose => purpose === 'compare' || purpose === 'time' || purpose === 'preference'))
-      if (annotations.length || survey || gaps.size || checkGoal || ((preference || quote) && !candidates.length)) {
+      const checkEmpty = extraCues && auto && allHits && !candidates.length && !alreadyPresentRecords && !priorRows.length
+        && config.workAllowed?.(agent) !== false && config.evidenceCoverageMode !== 'shadow'
+      if (annotations.length || survey || gaps.size || checkGoal || checkEmpty || ((preference || quote) && !candidates.length)) {
         const required = new Map<string, string[]>()
         for (const entry of annotations) {
           const [dependent, premise] = entry.ids
@@ -1697,6 +1796,7 @@ export function installContinuumMemoryControllerContext(
         const annotated = coverage?.render(shown, labels, available)
           ?? budgetMemoryWorkingSetWithDrops(query.text, shown, available, labels)
         let text = notice + annotated.workingSet.text
+        const followUp = extraCues && auto && !priorRows.length && config.workAllowed?.(agent) !== false ? [] as string[] : undefined
         if (targets && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow') {
           const delivered = annotated.workingSet.candidates
           const bound = new Set(delivered.flatMap(row => required.get(row.id) ?? []))
@@ -1704,17 +1804,35 @@ export function installContinuumMemoryControllerContext(
             if (previousPositions.has(id) && premises.every(other => positions.has(other))) bound.add(id)
           }
           const premises = priorRows.filter(row => previousPositions.has(row.id) && bound.has(row.id))
-          for (const check of evidenceChecks(earlier?.targets ?? targets, annotations, [...delivered, ...premises])) {
+          const checks = evidenceChecks(earlier?.targets ?? targets, annotations, [...delivered, ...premises], followUp)
+          if (plan && delivered.length) {
+            checks.push('Match each fact to its subject and event date. Distinguish a correction from a separate event. '
+              + 'Keep approximate values approximate; do not infer an action from a suggestion or silence.')
+          }
+          for (const check of checks) {
             if (Buffer.byteLength(text) + Buffer.byteLength(check) + 1 <= size) text = `${check}\n${text}`
           }
         }
-        if (gaps.size || !shown.length) {
+        const nextCheck = followUp?.[0]
+        if (nextCheck && (shown.length || checkEmpty) && Buffer.byteLength(text) + Buffer.byteLength(nextCheck) + 1 <= size) {
+          text = `${nextCheck}\n${text}`
+        } else if (gaps.size || !shown.length) {
           const advice = [
             ...(quote ? ['A missing quote does not establish absence. If available, use history_search to locate the original and history_read to verify the speaker and wording.'] : []),
-            ...(preference ? ['Verify the user’s own preference with history_search before personalizing. Do not assume it.'] : []),
+            ...(preference ? [verify && !shown.length && !alreadyPresentRecords && !priorRows.length && !selection.failure
+              ? 'If a personal constraint is missing, use history_search for an existing resource or prior choice. '
+                + 'An assistant suggestion is only a lead. Search its specific terms and use history_read to verify a user statement '
+                + 'before assuming ownership. Stop if no new evidence appears.'
+              : 'Verify the user’s own preference with history_search before personalizing. Do not assume it.'] : []),
             ...(survey ? ['Check missing sources, dates and duplicates with history_search before giving a total. State any remaining gap.'] : []),
           ].join(' ')
           if (advice && Buffer.byteLength(text) + Buffer.byteLength(advice) + 1 <= size) text = `${advice}\n${text}`
+        }
+        if (plan && targets && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow'
+          && annotated.workingSet.candidates.length) {
+          for (const check of answerChecks(earlier?.targets ?? targets, annotated.workingSet.candidates, plan.supplementalCues)) {
+            if (Buffer.byteLength(text) + Buffer.byteLength(check) + 1 <= size) text = `${check}\n${text}`
+          }
         }
         bounded = { workingSet: { ...annotated.workingSet, text, bytes: Buffer.byteLength(text) },
           dropped: [...bounded.dropped, ...[...excluded].map(id => ({ id, reason: 'byte-budget' as const }))] }
@@ -1760,6 +1878,7 @@ export function installContinuumMemoryControllerContext(
         window.pages.set(cursor, {
           queryKey: lookup?.fingerprint ?? JSON.stringify([query.text.trim(), null, null]),
           limit: pageRows, rows: pendingPage, dependencies: annotations.filter(row => row.kind === 'requires'),
+          ...(membership.size ? { membership } : {}),
           ...(lookup ? { calls: [lookup.callId] } : { calls: [], recall: message.id }),
           ...(hybridStage?.currentSnapshot ? { snapshot: hybridStage.currentSnapshot } : {}),
           current: () => {
@@ -1780,6 +1899,13 @@ export function installContinuumMemoryControllerContext(
           ...(hybridStage?.currentSnapshot ? { currentSnapshot: hybridStage.currentSnapshot } : {}),
         })
       }
+      // Only settled, actually delivered user sources may compete for an unresolved task's history allowance.
+      const goals = earlier?.targets ?? targets
+      const taskPremises = plan && (verify || config.workContext?.longTaskEvidence) && qualifiedIds && resumable
+        && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow' && config.workAllowed?.(agent) !== false
+        && goals?.some(goal => goal.purposes.some(kind => ['time', 'compare', 'collection', 'preference'].includes(kind)))
+        ? budgeted.workingSet.candidates.flatMap(row => evidenceOf(row, agent.session).role === 'user'
+          && !annotations.some(link => link.kind === 'background' && link.ids.includes(row.id)) ? [String(row.record.id)] : []) : []
       if (lookup && history?.guardLookup) {
         const selected = [...budgeted.workingSet.candidates, ...priorRows.filter(row => previousPositions.has(row.id))]
           .map(row => row.record)
@@ -1801,7 +1927,7 @@ export function installContinuumMemoryControllerContext(
             return owner ? [[String(row.id), owner] as const] : []
           }))
         }
-        guardLookup(selected, budgeted.workingSet.text, [...prerequisites], requiredRecall)
+        guardLookup(selected, budgeted.workingSet.text, [...prerequisites], requiredRecall, taskPremises)
       }
       if (auto) {
         const shown = budgeted.workingSet.candidates.map(row => row.record)
@@ -1814,7 +1940,7 @@ export function installContinuumMemoryControllerContext(
           const resolve = visibleRecords(corpus)
           return shown.every(record => resolve(record) !== undefined)
         } : undefined
-        guardCurrent(String(message.id), requiredIds, historical)
+        guardCurrent(String(message.id), requiredIds, historical, historical ? taskPremises : [])
       }
       restrictRecall?.(String(message.id))
       note?.decide('injected', {

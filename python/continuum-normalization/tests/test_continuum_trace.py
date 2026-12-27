@@ -274,6 +274,47 @@ def test_derived_null_selection_proves_no_jev_and_no_install(adapter) -> None:
     assert trace['recallComplete'] is False
 
 
+def test_hybrid_coverage_explains_a_blocked_read_even_when_an_older_message_remains(adapter) -> None:
+    build_arm_trace, _ = adapter
+    payload = derived_payload()
+    payload.update(selection=None, injectedIds=[], dropped=[])
+    payload['retrievalFacts']['coverage'] = {'complete': False, 'missingEvidence': ['max-posting-rows']}
+    old = recall_decision()
+    old['data'].update(recallId='prior', step=1)
+    current = recall_decision('skipped', 'unavailable')
+    current['data'].update(step=2)
+    del current['data']['resultMessageId']
+    view = {**request_view('a'), 'step': 2}
+    carried = event('user/message', **view['messages'][0])
+    trace = build_arm_trace([old, carried, current], recall_id='r1', derived_trace=payload, request_view=view)
+    assert trace['recallReason'] == 'unavailable'
+    assert trace['missingEvidence'] == ['max-posting-rows']
+    assert trace['installed'] == []
+    assert trace['delivery'] == 'skipped'
+    with pytest.raises(ValueError, match='failed or skipped'):
+        build_arm_trace([current], recall_id='r1', derived_trace=payload, request_view=view)
+
+
+def test_delivery_requires_an_identifiable_current_message_and_distinguishes_empty_notices(adapter) -> None:
+    build_arm_trace, _ = adapter
+    payload = derived_payload()
+    decision = recall_decision()
+    assert build_arm_trace([decision], derived_trace=payload)['delivery'] == 'unverifiable'
+    confirmed = build_arm_trace([decision], derived_trace=payload, request_view=request_view('a'))
+    assert confirmed['delivery'] == 'records' and confirmed['installed'] == ['a#1']
+    payload['injectedIds'] = []
+    notice = build_arm_trace([decision], derived_trace=payload, request_view=request_view())
+    assert notice['delivery'] == 'empty' and notice['installed'] == []
+    broken = request_view()
+    del broken['messages'][0]['source']['recordIds']
+    with pytest.raises(ValueError, match='recordIds'):
+        build_arm_trace([decision], derived_trace=payload, request_view=broken)
+    duplicate = request_view()
+    duplicate['messages'] *= 2
+    with pytest.raises(ValueError, match='duplicate'):
+        build_arm_trace([decision], derived_trace=payload, request_view=duplicate)
+
+
 def test_metadata_and_l1_candidate_without_window_overlap_stays_legal(adapter) -> None:
     build_arm_trace, case_from_events = adapter
     sample = case_from_events('meta', 'gold', ['m#1'], corpus_ids(), full_events(), full_events(),

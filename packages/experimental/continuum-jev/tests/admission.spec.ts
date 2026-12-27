@@ -4,17 +4,17 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, symbols } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { MemoryId } from '@deepseek-ai/dsh-continuum'
+import { ContinuumMemory, MemoryId, type ContinuumHybridTextRanker } from '@deepseek-ai/dsh-continuum'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import LlmRuntime, { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import SessionStore, { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { MockAdapter } from '../../../core/agent-loop/tests/mock-adapter.ts'
-import { JevDisabledError, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
+import Jev, { JevDisabledError, JevProviderError, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import ContinuumJevPlugin, {
   admissionBatchSize, admitContinuumMemory, DEFAULT_MEMORY_TAGS, selectContinuumMemory, type ContinuumJev, type ContinuumJevConfig,
 } from '../src/index.ts'
@@ -444,6 +444,99 @@ describe('Continuum Reflex admitter service', () => {
     return { ctx, fiber }
   }
 
+  it('pairs concurrent replay windows by agent and preserves separate durable user receipts', async () => {
+    const sent: number[] = []
+    const jev: ContinuumJev = { ...fake(), nativeNoulBatch: true, fitsChoiceBatch: () => true,
+      providerInfo: () => ({ id: 'fake', model: 'fake-model', endpoint: 'https://fake.invalid' }),
+      scoreChoiceBatch: async (request) => {
+        sent.push(Object.keys(request.questions).length)
+        return { model: 'fake-model', usage: { inputTokens: 120, outputTokens: 0 }, answers: Object.fromEntries(
+          Object.entries(request.questions).map(([key, q]) => {
+            const options = Object.keys(q.criteria)
+            const choice = key === 'm0' ? 't0_yes' : 't1_yes'
+            return [key, { type: 'choice', choice, confidence: 0.9,
+              probabilities: Object.fromEntries(options.map(id => [id, id === choice ? 0.9 : 0.1 / (options.length - 1)])) }]
+          })) }
+      } }
+    const { ctx } = await mount('active', { persistence: true, jev, singleQuestionTags: true, noMatchTags: true,
+      batchTagScoring: true, compactBatchRows: 2 })
+    const index = await mkdtemp(join(tmpdir(), 'paired-windows-'))
+    roots.push(index)
+    const ranker: ContinuumHybridTextRanker = {
+      untaggedLimit: 0, rank: async () => [],
+      rankStored: async () => { throw new Error('Unexpected ranking') },
+      fuse: async () => { throw new Error('Unexpected fusion') },
+      indexDocument: async () => ({ algorithmVersion: 'bm25-rrf-v1', unicodeVersion: '15.1.0', regexVersion: '2026.12.2',
+        lengths: { 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 }, postings: [], complete: true, unexamined: [] }),
+    }
+    ctx.provide('continuumTextRanker', ranker)
+    await ctx.plugin(ContinuumMemory, { enabled: true, mode: 'active', admission: 'user-message', executionAdmission: 'verified',
+      sharing: 'session', scopes: ['workspace'], candidatePool: 'hybrid', userPartition: 'fixture', indexPath: join(index, 'window.sqlite') })
+    const admit = ctx.get('continuumMemoryAdmitter')!
+    const agents = await Promise.all(['one', 'two'].map(id =>
+      ctx.agentLoop.create(SessionId(id), { provider: 'recording', model: 'recording' })))
+    const write = (agent: Agent, id: string) =>
+      admit.classifyStoredMessage!(agent, memory(id), id, () => true, new AbortController().signal)
+    const values = await Promise.all([write(agents[0]!, 'a'), write(agents[1]!, 'c'), write(agents[0]!, 'b')])
+    expect(sent.sort()).toEqual([1, 2])
+    expect(values.map(row => row?.id)).toEqual(['a', 'c', 'b'])
+    expect(values[0]?.tags).not.toEqual(values[2]?.tags)
+    await ctx.sessions.flush(agents[0]!.session)
+    await using reader = await ctx.sessionPersistence.open(agents[0]!.session.id, 'read')
+    const events = (await reader.read()).events
+    const settled = events.flatMap(e => e.type === 'continuum/memory-admission' && e.data.phase === 'settled' ? [e.data] : [])
+    expect(settled.map(d => d.writeId).sort()).toEqual(['a', 'b'])
+    expect(new Set(settled.map(d => d.preparedSeq)).size).toBe(2)
+    expect(settled.map(d => d.request?.state)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ candidateIds: ['a', 'b'], rowOffset: 0 }), expect.objectContaining({ candidateIds: ['a', 'b'], rowOffset: 1 }),
+    ]))
+    const agent = await ctx.agentLoop.create(SessionId('real-windows'), { provider: 'recording', model: 'recording' })
+    const { session } = agent
+    const mark = sent.length
+    session.append('debug/history-replay-intent', { version: 1, replayId: 'independent-turns',
+      fingerprint: 'a'.repeat(64), messageCount: 2 }, { ignorable: true })
+    const jobs = [1, 2].map(turn => ctx.continuumMemory.admitReplayWindow(agent, {
+      replayId: 'independent-turns', afterSeq: SessionSeq(Number(session.seq) - 1), concurrency: 1,
+    }, async () => {
+      session.append('turn/start', { turn })
+      session.append('step/start', { turn, step: 1 })
+      session.append('system/message', { turn, step: 1, message: createSystemMessage('') }, { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({ source: { kind: 'user' },
+        content: [{ type: 'text', text: `Independent statement ${turn}` }] }), { surfaceOp: 'append' })
+      session.append('step/end', { turn, step: 1 })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }, new AbortController().signal))
+    for (const job of jobs) await (await job).indexed
+    expect(sent.slice(mark)).toEqual([2])
+    const writes = session.snapshotEvents(SessionLogOffset(0)).flatMap(e => e.type === 'continuum/memory-write-result' ? [e.data] : [])
+    expect(writes).toHaveLength(4)
+    expect(writes.filter(row => row.origin === 'execution')).toHaveLength(2)
+    const users = writes.filter(row => row.origin === 'user-message')
+    expect(users).toHaveLength(2)
+    expect(new Set(users.map(row => row.writeId)).size).toBe(2)
+    expect(users.every(row => !row.partialFailures.length && !row.missingEvidence.length)).toBe(true)
+  })
+
+  it.each(['queue', 'upstream', 'unknown'] as const)('records safe admission diagnostics for %s limits', async (cause) => {
+    vi.stubEnv('DSH_HISTORY_DIAGNOSTICS', '1')
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const failure = new JevProviderError({ code: 'rate-limited', message: cause === 'queue' ? 'Jev request queue is full' : 'private data',
+      ...(cause === 'upstream' ? { status: 429 } : {}) })
+    const send = vi.fn(async () => { throw failure })
+    try {
+      const result = await admitContinuumMemory({ ...fake(), nativeNoulBatch: true, fitsChoiceBatch: () => true, scoreChoiceBatch: send,
+        providerInfo: () => ({ id: 'fake', model: 'fake-model', endpoint: 'https://fake.invalid' }) },
+      { ...config, compactNativeTags: true, singleQuestionTags: true, batchTagScoring: true },
+      { candidates: [memory('private-id', 'private text')], preserveRecord: true })
+      expect(result.failure).toBe('rate-limited')
+      expect(send).toHaveBeenCalledOnce()
+      const output = JSON.stringify(log.mock.calls)
+      expect(output).toContain('DSH_ADMISSION_BATCH')
+      expect(output).toContain(cause)
+      expect(output).not.toContain('private')
+    } finally { log.mockRestore(); vi.unstubAllEnvs() }
+  })
+
   it('shares one durable read across adjacent preparations from independent replay windows', async () => {
     const scorePositions = vi.fn(async (request: { count: number }) => ({ model: 'fake-model', usage: { inputTokens: 500, outputTokens: 1 }, jev_scores: {
       version: 1 as const, yes_id: 7179 as const, no_id: 2233 as const,
@@ -833,6 +926,123 @@ describe('Continuum Reflex admitter service', () => {
     expect(sizes).toEqual([[50], [50], [51, 51]])
     expect(pair.map(row => row.failure)).toEqual(['invalid-response', 'invalid-response'])
     expect(scoreChoiceBatch).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([false, true])('keeps all replay questions and obeys the provider limit (native facets: %s)', async (nativeWriteFacets) => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    let active = 0
+    let peak = 0
+    const requests: number[] = []
+    const topics: number[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      if (typeof init.body !== 'string') throw new Error('Expected a JSON body')
+      const req = JSON.parse(init.body) as JevRequest
+      const questions = Object.entries(req.questions)
+      const topic = questions[0]?.[1].type === 'choice'
+      if (topic) topics.push(questions.length)
+      else requests.push(questions.length)
+      peak = Math.max(peak, ++active)
+      // Finish topic classification first, then drain the concurrent write burst.
+      if (!topic) await new Promise<void>(resolve => setImmediate(resolve))
+      active--
+      const answers: Record<string, unknown> = {}
+      for (const [key, q] of questions) {
+        if (q.type === 'choice') {
+          const ids = Object.keys(q.criteria)
+          answers[key] = { type: 'choice', choice: ids[0], confidence: 0.9,
+            probabilities: Object.fromEntries(ids.map((id, i) => [id, i ? 0.1 / (ids.length - 1) : 0.9])) }
+        } else {
+          const yes = key.endsWith('_state') ? 0.95 : 0.05
+          answers[key] = { type: 'noul', noul: yes, probabilities: { yes, no: 1 - yes } }
+        }
+      }
+      return Response.json({ object: 'structured_decision', model: 'fixture', answers, usage: { input_tokens: 40, output_tokens: 0 } })
+    })
+    try {
+      await ctx.plugin(Jev, { endpoint: 'http://127.0.0.1:1', model: 'fixture', providerId: 'fake', questionsPerRequest: 4,
+        strictStructuredDecision: true, stopOnProviderFailure: true, maxConcurrentRequests: 8, maxConcurrentPerSession: 8,
+        maxRequestBytes: 131072, maxInFlightBytes: 67108864 })
+      const policy = { ...config, batchTagScoring: true, singleQuestionTags: true, compactNativeTags: true,
+        compactBatchRows: 2, evidenceSelection: true, batchTagConcurrency: 4, timeoutMs: 10000, nativeWriteFacets }
+      const agents = Array.from({ length: 8 }, () => ({} as Agent))
+      const results = await Promise.all(Array.from({ length: 64 }, (_, i) => admitContinuumMemory(ctx.jev, policy, {
+        candidates: [memory(`row-${i}`, `I use tea ${i}.\nI use coffee.`)], preserveRecord: true, writeId: `w${i}`,
+      }, undefined, undefined, agents[i % 8])))
+      expect(topics).toEqual(Array(32).fill(2))
+      expect(results.filter(r => r.failure).map(r => r.failure)).toEqual([])
+      expect(results.every(r => r.reason === 'judged' && r.facets?.[0]?.length === 2)).toBe(true)
+      expect(requests.reduce((sum, n) => sum + n, 0)).toBe(1024)
+      if (nativeWriteFacets) expect(requests).toEqual(Array(64).fill(16))
+      else expect(requests).toEqual(Array(256).fill(4))
+      for (const result of results) {
+        const page = result.facetDecision
+        if (page?.kind !== 'answered') throw new Error('Missing facet page')
+        expect(Object.keys(page.response.answers)).toEqual(Object.keys(page.request.questions))
+        expect(page.response.usage?.input_tokens).toBe(nativeWriteFacets ? 40 : 160)
+        expect(result.facets?.[0]?.map(span => span.labels)).toEqual([['state'], ['state']])
+      }
+      expect(peak).toBe(8)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('expires, cancels and revalidates waiting writes without blocking another session', async () => {
+    const first = {} as Agent
+    const second = {} as Agent
+    const blocked = Promise.withResolvers<undefined>()
+    const full = Promise.withResolvers<undefined>()
+    const sent: string[] = []
+    const source = fake([0.9])
+    const jev: ContinuumJev = { ...source, sessionScheduling: true, decide: async (request, signal, session, background) => {
+      expect(background).toBe(true)
+      sent.push(session === first ? 'first' : 'second')
+      if (sent.length === 2) full.resolve(undefined)
+      if (session === first) await blocked.promise
+      return source.decide(request, signal)
+    } }
+    const submit = (who: Agent, id: string, time = 2000, signal?: AbortSignal, isCurrent = () => true) =>
+      admitContinuumMemory(jev, { ...config, timeoutMs: time }, { candidates: [memory(id)], preserveRecord: true, isCurrent },
+        signal, undefined, who)
+    const running = Promise.all([submit(first, 'a'), submit(first, 'b')])
+    await full.promise
+    const cancel = new AbortController()
+    let allowed = true
+    const revoked = submit(first, 'revoked', 2000, undefined, () => allowed)
+    const stopped = submit(first, 'cancelled', 2000, cancel.signal)
+    const expired = submit(first, 'late', 20)
+    try {
+      expect((await submit(second, 'other')).reason).toBe('judged')
+      allowed = false
+      cancel.abort(new Error('withdrawn'))
+      await expect(stopped).rejects.toThrow('withdrawn')
+      expect((await expired).failure).toBe('timeout')
+    } finally { blocked.resolve(undefined); await running }
+    expect((await revoked).failure).toBe('invalidated')
+    expect(sent).toEqual(['first', 'first', 'second'])
+    expect((await submit(first, 'next')).reason).toBe('judged')
+  })
+
+  it.each(['queue', 'upstream'] as const)('identifies the %s refusal in a facet page without retrying it', async (cause) => {
+    const fx = fake([0.9])
+    const provider: ContinuumJev = { ...fx, sessionScheduling: true, decide: async (request) => {
+      if (!Object.keys(request.questions).some(k => k.startsWith('s0_'))) return fx.decide(request)
+      fx.calls.push(request)
+      return { kind: 'unknown', spec: fx.resolve(request), failure: { code: 'rate-limited',
+        message: cause === 'queue' ? 'Jev request queue is full' : 'private data', ...(cause === 'queue' ? {} : { status: 429 }) } }
+    } }
+    vi.stubEnv('DSH_HISTORY_DIAGNOSTICS', '1')
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    try {
+      const result = await admitContinuumMemory(provider, { ...config, evidenceSelection: true }, {
+        candidates: [memory('private-id', 'I use private data.')], preserveRecord: true,
+      }, undefined, undefined, {} as Agent)
+      expect(result.facetDecision).toMatchObject({ kind: 'fallback', failure: 'rate-limited' })
+      expect(fx.calls).toHaveLength(2)
+      const output = JSON.stringify(log.mock.calls)
+      expect(output).toContain('DSH_ADMISSION_BATCH')
+      expect(output).toContain(cause)
+      expect(output).not.toContain('private')
+    } finally { log.mockRestore(); vi.unstubAllEnvs() }
   })
 
   it('packs small write facets without mixing source offsets, receipts or usage', async () => {

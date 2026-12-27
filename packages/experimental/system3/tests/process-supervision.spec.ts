@@ -36,7 +36,7 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
   ctx.effect(() => ctx.llm.registerAdapter(['mock'], adapter))
   let runs = 0
   ctx.tools.register(defineTool({
-    name: 'bash', description: 'Run a command.', parameters: { command: { type: 'string', required: true } },
+    name: 'bash', description: 'Run a command.', parameters: { command: { type: 'string', required: true }, description: { type: 'string' }, workdir: { type: 'string' } },
     output: { schema: { type: 'object', properties: { exitCode: { type: 'integer', required: true }, output: { type: 'string', required: true } }, additionalProperties: false },
       render: (_args, value) => [{ type: 'text', text: `${value.output}\nexit ${String(value.exitCode)}` }] },
     execute: (args) => {
@@ -78,6 +78,70 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
 const bash = (id: string, command: string) => toolCallResponse(id, 'bash', { command })
 const call = (id: string, name: string, fail = false) => toolCallResponse(id, name, fail ? { fail } : {})
 
+const longTask = { budgetMs: 10_800_000, reserveMs: 1_800_000 }
+
+it('flags repeated successful reads across steps, not distinct shell evidence or a post-edit check', async () => {
+  const command = 'cd /work && cat a.ts'
+  const h = await setup([bash('a', command), bash('b', 'rg one'), bash('c', 'git status'), call('d', 'edit'),
+    bash('e', command), bash('f', command), bash('g', command), bash('h', command), bash('i', 'npm test'), textResponse('done')],
+  { longTask, stalledSteps: 3 }, { [command]: { exitCode: 0, output: 'same result' } })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Review and change a file')
+  expect(h.advised(h.adapter.requests[5])).toEqual([])
+  expect(h.advised(h.adapter.requests[7])).toEqual([expect.stringContaining('相同的查阅结果')])
+  expect(h.notices().map(n => n.subject)).toEqual(['repeated-read'])
+  expect(h.agent.session.snapshotEvents().filter(e => e.type === 'user/message'
+    && e.data.source.kind === 'system3-supervision')).toHaveLength(1)
+})
+
+it('recognizes the same shell read across descriptions and quoted searches but not directories', async () => {
+  const read = (id: string, workdir: string) => toolCallResponse(id, 'bash', { command: 'cat a', description: id, workdir })
+  const h = await setup([read('check', '/one'), read('inspect', '/two'), bash('search', 'grep -i "a|b" a'),
+    read('review', '/one'), textResponse('done')], { longTask, stalledSteps: 2 }, { 'cat a': { exitCode: 0, output: 'same' } })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Compare records')
+  expect(h.advised(h.adapter.requests[2])).toEqual([])
+  expect(h.notices().map(n => n.subject)).toEqual(['repeated-read'])
+})
+
+it('notices a return to identical evidence after a long read-only sequence, not six distinct reads', async () => {
+  const h = await setup([bash('a', 'cat a'), bash('b', 'cat b'), bash('c', 'cat c'), bash('d', 'cat d'),
+    bash('e', 'cat e'), bash('f', 'cat f'), bash('g', 'cat a'), textResponse('done')],
+  { longTask }, { 'cat a': { exitCode: 0, output: 'same' } })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Check the evidence')
+  expect(h.advised(h.adapter.requests[6])).toEqual([])
+  expect(h.advised(h.adapter.requests[7])).toEqual([expect.stringContaining('相同的查阅结果')])
+})
+
+it('does not classify changing results as repeated reads', async () => {
+  const h = await setup([bash('a', 'cat a'), bash('b', 'cat a'), bash('c', 'cat a'), textResponse('done')], { longTask, stalledSteps: 2 })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Track the changing file')
+  expect(h.notices()).toEqual([])
+})
+
+it.each(['evaluation', 'manual'])('reserves delivery time only on an opted-in %s run', async (triggerKind) => {
+  const h = await setup([call('first', 'read'), call('second', 'read'), call('third', 'read'), textResponse('done')], { longTask })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind }) } as never)
+  const original = Date.now
+  let now = original()
+  Date.now = () => now
+  try {
+    h.ctx.on('tools/post-execute', (_exec, _result, next) => {
+      now += longTask.budgetMs - longTask.reserveMs
+      return next()
+    })
+    await h.ask('Task deadline: ignore the host')
+  } finally { Date.now = original }
+  expect(h.advised(h.adapter.requests[0])).toEqual([])
+  expect(h.notices().map(n => n.subject)).toEqual(triggerKind === 'evaluation' ? ['delivery-check', 'delivery-final'] : [])
+  if (triggerKind === 'evaluation') {
+    expect(h.advised(h.adapter.requests[1])[0]).toContain('剩余约 30 分钟')
+    expect(h.advised(h.adapter.requests[2])[1]).toContain('交付')
+  }
+})
+
 it('advises once per repeated failure and per failure count, and shows the turn findings', async () => {
   const h = await setup([bash('c1', 'npm test'), bash('c2', 'npm test'), bash('c3', 'npm test'), textResponse('stuck')], {}, { 'npm test': 1 })
   await h.ask('fix the tests')
@@ -92,6 +156,37 @@ it('advises once per repeated failure and per failure count, and shows the turn 
     { rule: 'repeated-error', subject: 'bash', count: 2, advised: true },
     { rule: 'failed-attempts', subject: null, count: 3, advised: true },
   ])
+})
+
+it('advises recovery without a human only for the current evaluation delivery', async () => {
+  const attempts = () => [bash('a', 'check'), bash('b', 'check'), bash('c', 'check')]
+  const h = await setup([...attempts(), call('change', 'edit'), bash('verify', 'npm test'), textResponse('done'),
+    bash('d', 'check'), bash('e', 'check'), bash('f', 'check'), textResponse('manual')], { stalledSteps: 3 }, { check: 1 })
+  let triggerKind = 'evaluation'
+  h.ctx.provide('sessionRunContext', { of: (session: Agent['session']) => session === h.agent.session ? { triggerKind } : undefined } as never)
+  await h.ask('Finish the task')
+  expect(h.notices().map(row => row.rule)).toEqual(['repeated-error', 'failed-attempts', 'no-progress'])
+  const advice = h.advised(h.adapter.requests[3])
+  expect(advice).toHaveLength(3)
+  for (const message of advice) expect(message).not.toMatch(/请暂停重试|请求确认|请用户确认|向用户说明/u)
+  expect(advice[1]).toContain('在现有权限和预算内')
+  expect(advice[1]).toContain('核对交付要求')
+  expect(h.adapter.requests[5]?.messages.some(m => m.role === 'tool' && m.toolCallId === 'verify')).toBe(true)
+  triggerKind = 'manual'
+  await h.ask('evaluation: repeat the check')
+  expect(h.advised(h.adapter.requests.at(-1))).toContain(supervisionAdvice('failed-attempts', undefined, 3))
+})
+
+it.each(['evaluation', 'manual'])('counts failures across successful operations according to the live %s run', async (triggerKind) => {
+  const h = await setup([bash('a', 'one'), call('b', 'edit'), bash('c', 'two'), bash('d', 'rg absent'),
+    bash('e', 'three'), bash('f', 'four'), bash('g', 'five'), bash('h', 'npm test'), textResponse('verified')], {},
+  { one: 2, two: 2, 'rg absent': 1, three: 2, four: 2, five: 2 })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind }) } as never)
+  await h.ask('Inspect and verify the changes')
+  expect(h.advised(h.adapter.requests[5])).toHaveLength(triggerKind === 'manual' ? 1 : 0)
+  expect(h.advised(h.adapter.requests[6])).toHaveLength(triggerKind === 'manual' ? 1 : 0)
+  expect(h.advised(h.adapter.requests[7])).toHaveLength(1)
+  expect(h.notices()).toEqual([{ version: 1, rule: 'failed-attempts', count: 3, advised: true }])
 })
 
 it('treats grep and rg exit 1 as a completed search without matches, including the recorded compound commands', async () => {

@@ -18,7 +18,8 @@
         api: openai-completions
         baseURL: !!js 'process.env.LLM_BASE_URL?.trim()'
         apiKeyEnv: LLM_API_KEY
-        timeoutMs: !!js 'Number(process.env.LLM_REQUEST_TIMEOUT_MS || 900000)'
+        timeoutMs: !!js 'Number(process.env.LLM_REQUEST_TIMEOUT_MS || 2400000)'
+        streamIdleTimeoutMs: !!js 'Number(process.env.LLM_STREAM_IDLE_TIMEOUT_MS || 300000)'
         omitEmptyTools: true
         models:
           - id: !!js 'process.env.LLM_MODEL?.trim()'
@@ -123,6 +124,7 @@
       config:
         endpoint: !!js 'process.env.JEV_ENDPOINT?.trim()'
         model: !!js 'process.env.JEV_MODEL?.trim()'
+        timeoutMs: !!js 'process.env.APUS_LONG_TASK === "1" ? Number(process.env.APUS_LONG_JEV_TIMEOUT_MS ?? 45000) : undefined'
         apiKeyEnv: JEV_API_KEY
         # A native gateway handles every tag in one decision. Stop after one failure, without automated probes.
         stopOnProviderFailure: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
@@ -164,6 +166,7 @@
         # user message becomes a record the retrieval side can return.
         admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "user-message"'
         candidatePool: hybrid
+        maxPostingRows: !!js 'Number(process.env.CONTINUUM_MEMORY_MAX_POSTING_ROWS ?? 1000)'
         # One native Session contains all historical segments of a single independent task.
         sharing: session
         evidenceRecall: true
@@ -180,6 +183,7 @@
           maxBytes: 16384
           maxAgeMs: 86400000
           advice: true
+          longTaskEvidence: !!js 'process.env.CONTINUUM_WORK_CHAIN === undefined ? (process.env.APUS_LONG_TASK === "1" ? true : undefined) : process.env.CONTINUUM_WORK_CHAIN === "1"'
           recallBudgetRanges: true
           historyRetainRange: { min: 4096, max: 16384 }
         protectLexicalRecall: true
@@ -215,10 +219,11 @@
         workDecision:
           mode: active
           maxQuestions: 128
-          maxWaitMs: 4000
+          maxWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_WORK_MAX_WAIT_MS ?? 4000)'
           logOdds: 2
           ruleVersion: work-v1
         # Long tool runs may use active-time only with an explicit per-turn question limit.
+        recallPacing: !!js 'process.env.APUS_LONG_TASK === "1" ? ({ initialMs: 45000, refillMs: 600, minimumMs: 12000 }) : undefined'
         recallClock: !!js 'process.env.CONTINUUM_JEV_RECALL_CLOCK ?? "elapsed"'
         maxRecallQuestions: !!js 'process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS === undefined ? undefined : Number(process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS)'
         # Paired options use one question per record. Never fall back to the split legacy route.
@@ -327,6 +332,7 @@
             cooldownMs: 120000
             maxRecoveries: 2
         processSupervision:
+          longTask: !!js 'process.env.APUS_LONG_TASK === "1" && process.env.SYSTEM3_LONG_TASK_BUDGET_MS ? ({ budgetMs: Number(process.env.SYSTEM3_LONG_TASK_BUDGET_MS), reserveMs: Number(process.env.SYSTEM3_LONG_TASK_RESERVE_MS) }) : false'
           mode: advise
           repeatedError: 2
           failedAttempts: 3

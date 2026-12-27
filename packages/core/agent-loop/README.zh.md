@@ -125,7 +125,7 @@ const handle = await ctx.agents.create({
 
 `turn/end` 声明的类型是 `TurnEndCancelCause`；取消时，循环在其中记录一份新的 `AgentCancelCause`，保留调用方的 `kind` 和 hook 的 `reason` 文本。实时 `AbortSignal.reason` 仍是调用方的那个对象，传输层可能向其添加属性——Node 的 fetch 会给它赋一个 `stack`——因此这份拷贝既让该调用栈不进入日志，也让结束事件保持可追加。
 
-适配器选择、请求分发或响应流读取失败时，循环把终止事件交给 `agent/request-error`。处理失败的监听器返回 `{ kind: 'retry' }` 且不调用 `next()`。如果模型已输出内容，之后发生超时或传输故障，循环保留 `assistant/attempt` 并结束该轮，不自动从头生成，也不执行该次输出中的工具调用。未被处理的失败会结束该轮。Middleware、结果处理、工具及其他扩展失败仍会抛出并直接关闭轮次——插件失败结束的是轮次，不是循环。取消后未分发的模型工具调用会收到合成的 `tool/call` 加 `ABORTED_BEFORE_DISPATCH` 结果对。[显式取消决策](../../../.agents/notes/implemented/architecture/2026-07-16-explicit-turn-cancellation.zh.md)拥有信号生命周期。
+适配器选择、请求分发或响应流读取失败时，循环把终止事件交给 `agent/request-error`。处理失败的监听器返回 `{ kind: 'retry' }` 且不调用 `next()`。模型输出部分内容后发生超时或传输故障，默认结束当前轮。将 `partialStreamRetries` 设为 `1` 或 `2`，即可在提供方常规策略允许的错误范围和剩余预算内，每步最多重试当前模型请求一次或两次。取消请求和不限次数的策略不适用。失败尝试只记入 `assistant/attempt`，不会进入模型历史，其中的工具调用也不会执行。重试保留此前已完成的步骤和工具结果。未被处理的失败会结束该轮。Middleware、结果处理、工具及其他扩展失败仍会抛出并直接关闭轮次——插件失败结束的是轮次，不是循环。取消后未分发的模型工具调用会收到合成的 `tool/call` 加 `ABORTED_BEFORE_DISPATCH` 结果对。[显式取消决策](../../../.agents/notes/implemented/architecture/2026-07-16-explicit-turn-cancellation.zh.md)拥有信号生命周期。
 
 </details>
 

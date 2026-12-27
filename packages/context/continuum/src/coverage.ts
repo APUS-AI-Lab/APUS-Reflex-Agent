@@ -11,18 +11,24 @@ import {
 
 type Assess = NonNullable<ContinuumMemorySelector['assessCoverage']>
 
+// A comparative goal can ask for an ordering rather than a remainder. Do not invent an operand.
+const remainder = /\b(?:shortfall|remaining|how (?:much|many) more|still need|remainder)\b|还差|还需|剩余/iu
+
 /** Evaluate only attributed relations whose endpoints survived the actual byte selection.
  * @param targets - Goals of the decision, not labels from an unrelated lookup.
  * @param annotations - Settled roles and relations; absence of a label is not a negative fact.
  * @param shown - Excerpts remaining after selection and dependency checks.
+ * @param followUp - Optional plan for active local readback. Only delivered premises can close a gap.
  * @returns Bounded guidance for the main model, never an inferred answer.
  */
 export function evidenceChecks(targets: readonly MemoryTarget[], annotations: readonly MemoryAnnotation[],
-  shown: readonly MemoryCandidate[]): string[] {
+  shown: readonly MemoryCandidate[], followUp?: string[]): string[] {
   const visible = new Set<string>(shown.map(row => row.id))
   const byGoal = Map.groupBy(annotations, entry => entry.target)
   const notes = new Set<string>()
+  const needs = new Set<string>()
   for (const [i, goal] of targets.entries()) {
+    const snapshot = goal.purposes.includes('current') || goal.purposes.includes('exact')
     const rows = (byGoal.get(i) ?? []).filter(row => row.ids.length && new Set(row.ids).size === row.ids.length
       && row.ids.every(id => visible.has(id)))
     const contested = new Set(rows.flatMap(row => row.kind === 'counter' || row.kind === 'dispute' ? row.ids : []))
@@ -30,12 +36,49 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
     const has = (kind: string, size = 1) => rows.some(row => row.kind === kind && row.ids.length === size
       && row.ids.every(id => !contested.has(id)))
     const warn = (text: string) => notes.add(`Goal ${i + 1}: ${text}`)
+    if (followUp) {
+      const bound = new Set(rows.flatMap(link => link.ids.length === 2
+        && ['matches', 'requires', 'premise', 'effective'].includes(link.kind)
+        && link.ids.every(other => !contested.has(other)) ? link.ids : []))
+      if (rows.some(row => row.kind === 'condition' && row.ids.some(id => !bound.has(id)))) {
+        needs.add('the subject, role and period of the unbound condition')
+      }
+      if (rows.some(row => row.kind === 'counter')) {
+        warn('Resolve the contradicted premise before answering. Do not transfer a value from a different role or event.')
+      }
+      // The question and a single quote may already contain both inputs. Request verification, never a guessed missing value.
+      const unknown = rows.filter(row => row.kind === 'undetermined' && row.ids.length === 1)
+      if (goal.purposes.includes('compare') && unknown.length === 1 && !has('direct') && !has('compare', 2) && !has('split', 2)
+        && shown.length === 1 && shown.some(row => row.id === unknown[0]?.ids[0] && /\p{N}/u.test(row.excerpt))) {
+        needs.add(remainder.test(goal.text) ? 'the target and current amount, checking only the missing value'
+          : 'both sides of the comparison, but only if either is unsupported by the request and the current source')
+      }
+      const partial = goal.incomplete || (byGoal.get(i) ?? []).some(entry => !entry.ids.length)
+      const personal = goal.purposes.includes('preference')
+      const attributed = rows.some(row => row.kind !== 'background' && row.kind !== 'undetermined')
+      if (contested.size) needs.add('matching subject, role and effective date')
+      if ((!has('direct') && (attributed || has('background') || !shown.length)) || partial || contested.size) {
+        for (const purpose of goal.purposes) {
+          if (purpose === 'collection' && (partial || !has('add', 2))) needs.add('other distinct members under alternative names')
+          if (purpose === 'time' && !has('interval', 2) && !has('effective', 2)) {
+            needs.add(snapshot ? 'the latest applicable statement for the same subject' : 'event endpoints or latest update')
+          }
+          if (purpose === 'compare' && !has('compare', 2) && !has('split', 2)) needs.add('baseline, unit or denominator')
+          if (purpose === 'preference' && (!shown.length || partial || has('background'))) needs.add('first-hand preferences or resources')
+          if (purpose === 'interaction' && !personal && !has('response', 2)) needs.add('speaker and response')
+        }
+        if (partial || (!personal && !attributed && !shown.length) || ((has('supplement') || has('condition'))
+          && !rows.some(row => row.ids.length === 2 && has(row.kind, 2) && row.kind !== 'undetermined'))) {
+          needs.add('missing premise or attribution')
+        }
+      }
+    }
     if (goal.incomplete) warn('Review the full request for omitted constraints before concluding.')
     if (contested.size) warn('Check conflicting sources and their scope; do not assume the latest mention is a correction.')
     if (goal.purposes.includes('compare') && !has('compare', 2) && !has('split', 2) && !has('direct')) {
       warn('Check the baseline or denominator, subject, time window and units before calculating.')
     }
-    if (goal.purposes.includes('time') && !has('interval', 2) && !has('effective', 2) && !has('direct')) {
+    if (!snapshot && goal.purposes.includes('time') && !has('interval', 2) && !has('effective', 2) && !has('direct')) {
       warn('Check event dates against their own sources; the question date is not necessarily an endpoint.')
     }
     if (goal.purposes.includes('preference')) {
@@ -50,7 +93,69 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
       }
     }
   }
+  if (followUp && needs.size) followUp.push(`If still needed, use history_search for ${[...needs].join('; ')}. `
+    + 'Use history_read only with readable message IDs returned by search. Stop when supported or no new evidence appears; state unresolved gaps.')
   return [...notes]
+}
+
+/** Suggest verification, never an inferred fact. The caller spends only spare space after delivering evidence.
+ * @param targets - The original goals, even when a follow-up asks about just one detail.
+ * @param shown - Only quotes in this page, in the same order as rendered.
+ * @param supplementalCues - Allow additional time, precision and operand hints.
+ * @returns Applicable checks and a verified statement timeline, never a computed answer.
+ */
+export function answerChecks(targets: readonly MemoryTarget[], shown: readonly MemoryCandidate[] = [],
+  supplementalCues = true): string[] {
+  const purposes = new Set(targets.flatMap(target => target.purposes))
+  const checks: string[] = []
+  if (purposes.has('collection')) {
+    checks.push('Look for missing members under other names or activities. Count distinct events only for event counts. '
+      + 'Separate personal contributions from group totals and pending actions from completed ones.')
+  }
+  if (purposes.has('current')) {
+    checks.push('Use the latest applicable report for the same subject and attribute, preserving estimates as estimates. '
+      + 'An older exact value is context, not a reason to discard a newer estimate. Do not claim live verification.')
+  }
+  if (purposes.has('exact')) {
+    checks.push('Give the last confirmed value for that attribute and its date. Keep any later estimate separate.')
+  }
+  const timeline = targets.some(t => t.purposes.includes('time') && !t.purposes.some(k => k === 'current' || k === 'exact'))
+  if (timeline && !supplementalCues) {
+    checks.push('For intervals, identify both endpoints in the question. Resolve relative dates from their own messages. '
+      + 'Use today only if the question is relative to now. A deadline does not establish when an action occurred.')
+  } else if (purposes.has('time')) {
+    if (timeline) checks.push('For intervals, identify both endpoints in the question. Resolve relative dates from their own messages. '
+      + 'When one event is the reference for another, measure between them, not from today. A deadline is not an action date.')
+    if (timeline && (purposes.has('compare') || targets.some(t => t.purposes.includes('time') && !t.purposes.includes('collection')))) {
+      checks.push('For current state, distinguish the latest estimate from an older exact value. Keep their precision and dates separate.')
+    }
+    const dates = shown.flatMap((row, index) => {
+      const { role, date } = evidenceOf(row)
+      return role === 'user' && date ? [{ date, ordinal: index + 1 }] : []
+    }).sort((a, b) => a.date.localeCompare(b.date))
+    if (dates.length > 1 && dates.every((row, i) => !i || dates[i - 1]?.date.slice(0, 10) !== row.date.slice(0, 10)
+      || (row.date.length === 16 && dates[i - 1]?.date.length === 16 && row.date !== dates[i - 1]?.date))) {
+      checks.push('User statements by source time, not event order: ' + dates.map(row => `${row.date} (#${row.ordinal})`).join(' → '))
+    }
+  }
+  if (supplementalCues && purposes.has('compare')) {
+    const difference = targets.some(goal => goal.purposes.includes('compare') && (goal.purposes.includes('time')
+      || remainder.test(goal.text)))
+    checks.push((difference ? 'Only for a shortfall, use the target minus the current amount. ' : '')
+      + 'Check the owner and units of each operand. '
+      + 'An assistant estimate supports only a conditional estimate, not a confirmed personal amount.')
+  }
+  if (purposes.has('preference')) {
+    checks.push('Use the person’s existing resources, experience and preferences to choose and explain relevant options. '
+      + 'Do not ask again for known details or assume a prior suggestion was adopted.')
+  }
+  if (purposes.has('fact')) {
+    checks.push(!supplementalCues
+      ? 'Match the requested role and period. If only a different role or period is documented, identify the gap.'
+      : 'Match the requested role and period, and bind each quantity to its object. A similar event is not the same event. '
+      + 'Separate what is documented from what is missing; silence is not a denial.')
+  }
+  return checks
 }
 
 /** Keep the speaker and statement time separate from the event described in the text.

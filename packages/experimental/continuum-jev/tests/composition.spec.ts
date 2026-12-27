@@ -72,6 +72,148 @@ it.each(['elapsed', 'active-time'])('honours the evaluation recall clock %s acro
   }
 })
 
+it.each(['active', 'shadow'] as const)('uses the recorded attempt to break a repeated inspection without a Jev vote (%s)', async (mode) => {
+  const root = await mkdtemp(join(tmpdir(), 'continuum-next-work-'))
+  let ctx: Context | undefined
+  let recorder: ReturnType<typeof installRequestDispatchRecorder> | undefined
+  try {
+    const configPath = join(root, 'cordis.yml')
+    await writeFile(configPath, JSON.stringify([
+      { id: 'projection', name: 'cordis:projection' }, { id: 'llm', name: 'cordis:llm' }, { id: 'sessions', name: 'cordis:sessions' },
+      { id: 'persistence', name: 'cordis:persistence', config: { root: join(root, 'sessions'), compression: 'none' } },
+      { id: 'prompt', name: 'cordis:prompt' }, { id: 'tools', name: 'cordis:tools' }, { id: 'agents', name: 'cordis:agents' },
+      { id: 'loop', name: 'cordis:loop', config: { agents: [] } },
+      { id: 'jev', name: 'cordis:jev', config: { endpoint: 'http://127.0.0.1:1', model: 'fixture' } },
+      { id: 'continuum-memory', name: 'cordis:memory', config: {
+        enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'],
+        evidencePlan: { mode: 'active' }, historyRetainTokens: 2048,
+        workContext: { mode, maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true },
+      } },
+    ]))
+    ctx = await boot('test', configPath, [], (context) => {
+      Object.assign(context.loader.builtins, {
+        projection: SessionProjectionRegistry, llm: LlmRuntime, sessions: SessionStore, persistence: JsonlSessionPersistence,
+        prompt: SystemPrompt, tools: ToolRuntime, agents: AgentRegistry, loop: AgentLoop, jev: Jev, memory: ContinuumMemory,
+      })
+    })
+    recorder = installRequestDispatchRecorder(ctx)
+    ctx.tools.register(defineContentToolFixture({ name: 'bash', description: 'Record an operation.',
+      parameters: { command: { type: 'string', required: true } },
+      async execute({ command }) { return [{ type: 'text', text: command === 'cat notes' ? 'same finding' : 'exit status unknown' }] },
+    }))
+    const commands = ['cd app && apply_patch < change', 'cat notes', 'cat notes', 'cat notes']
+    const adapter = new BoundedAdapter([...commands.map((command, i) => toolCallResponse(`op-${i}`, 'bash', { command })), textResponse('end')])
+    ctx.llm.registerAdapter(['recording'], adapter)
+    const sessionId = SessionId('work-progress')
+    const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the edit.' }] }))
+    await agent.whenIdle()
+    await recorder.whenSettled(sessionId)
+    expect(adapter.requests).toHaveLength(5)
+    const notices = adapter.requests.map(r => r.messages.filter(m => m.source?.kind === 'continuum-work'))
+    expect(notices.map(row => row.length)).toEqual(mode === 'active' ? [0, 0, 0, 1, 0] : [0, 0, 0, 0, 0])
+    if (mode === 'active') {
+      expect(JSON.stringify(notices[3])).toContain('attempt')
+      const call = agent.session.snapshotEvents().find(e => e.type === 'llm/dispatch' && e.data.step === 4)
+      if (!call) throw new Error('Missing work dispatch')
+      expect((await buildRequestView(ctx, { sessionId, dispatchSeq: call.seq })).messages).toEqual(adapter.requests[3]?.messages)
+    }
+  } finally {
+    recorder?.()
+    await ctx?.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])('reconstructs five native groups across oversized responses, task chain: %s', async (chain) => {
+  const root = await mkdtemp(join(tmpdir(), 'continuum-tool-rounds-'))
+  let ctx: Context | undefined
+  let recorder: ReturnType<typeof installRequestDispatchRecorder> | undefined
+  try {
+    const configPath = join(root, 'cordis.yml')
+    await writeFile(configPath, JSON.stringify([
+      { id: 'projection', name: 'cordis:projection' }, { id: 'llm', name: 'cordis:llm' }, { id: 'sessions', name: 'cordis:sessions' },
+      { id: 'persistence', name: 'cordis:persistence', config: { root: join(root, 'sessions'), compression: 'none' } },
+      { id: 'prompt', name: 'cordis:prompt' }, { id: 'tools', name: 'cordis:tools' }, { id: 'agents', name: 'cordis:agents' },
+      { id: 'loop', name: 'cordis:loop', config: { agents: [] } },
+      { id: 'jev', name: 'cordis:jev', config: { endpoint: 'http://127.0.0.1:1', model: 'fixture' } },
+      { id: 'continuum-memory', name: 'cordis:memory', config: {
+        enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'],
+        evidencePlan: { mode: 'active' }, historyRetainTokens: 128,
+        workContext: { mode: 'active', maxRefs: chain ? 6 : 64, maxBytes: 4096, maxAgeMs: 60000, advice: false,
+          ...(chain ? { longTaskEvidence: true } : {}) },
+      } },
+    ]))
+    ctx = await boot('test', configPath, [], (context) => {
+      Object.assign(context.loader.builtins, {
+        projection: SessionProjectionRegistry, llm: LlmRuntime, sessions: SessionStore, persistence: JsonlSessionPersistence,
+        prompt: SystemPrompt, tools: ToolRuntime, agents: AgentRegistry, loop: AgentLoop, jev: Jev, memory: ContinuumMemory,
+      })
+    })
+    recorder = installRequestDispatchRecorder(ctx)
+    ctx.tools.register(defineContentToolFixture({ name: 'bash', description: 'Simulate a workspace command.',
+      parameters: { command: { type: 'string', required: true } },
+      async execute({ command }) {
+        const text = command === 'git switch -c feature' ? 'Created branch feature'
+          : command === 'cat a' || command === 'git diff' ? 'Previous finding' : `${command}: ${'data '.repeat(500)}`
+        return [{ type: 'text', text }]
+      },
+    }))
+    const commands = ['git switch -c feature', chain ? 'git diff' : 'cat a', 'cat b', 'cat c', 'cat d', 'cat e', 'cat f', 'git switch main']
+    const adapter = new BoundedAdapter([...commands.map((command, i) => toolCallResponse(`cmd-${i}`, 'bash', { command })),
+      textResponse('done')])
+    ctx.llm.registerAdapter(['recording'], adapter)
+    const sessionId = SessionId('native-tool-rounds')
+    const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Prepare and check the workspace.' }] }))
+    await agent.whenIdle()
+    await recorder.whenSettled(sessionId)
+    expect(adapter.requests).toHaveLength(9)
+    const toolIds = (index: number) => adapter.requests[index]?.messages.flatMap(m => m.role === 'tool' ? [m.toolCallId] : [])
+    expect(toolIds(5)).toEqual(['cmd-0', 'cmd-1', 'cmd-2', 'cmd-3', 'cmd-4'])
+    expect(toolIds(7)).toEqual([chain ? 'cmd-1' : 'cmd-0', 'cmd-2', 'cmd-3', 'cmd-4', 'cmd-5', 'cmd-6'])
+    if (chain) {
+      const call = agent.session.snapshotEvents().find(event => event.type === 'llm/dispatch' && event.data.step === 8)
+      if (!call) throw new Error('Missing task dispatch')
+      expect((await buildRequestView(ctx, { sessionId, dispatchSeq: call.seq })).messages).toEqual(adapter.requests[7]?.messages)
+    }
+    expect(toolIds(8)).toEqual(['cmd-3', 'cmd-4', 'cmd-5', 'cmd-6', 'cmd-7'])
+    const native = agent.session.deriveMessages()
+    const result = native.find(m => m.role === 'tool' && m.toolCallId === 'cmd-1')
+    const original = native.find(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' && b.id === 'cmd-1'))
+    if (!result || !original) throw new Error('Missing original tool group')
+    const ids = [original.id, result.id]
+    const point = { turn: 1, step: 10 }
+    const replay: unknown = ctx.get('requestHistory')
+    if (!(replay instanceof ContinuumRequestHistory)) throw new Error('Missing Continuum history')
+    replay.bindWork(agent.session, { ...point, current: () => true, groups: [{ ids, priority: 1 }],
+      evidence: { phase: 'settled', ruleVersion: 'fixture', requestDigest: 'fixture', groups: [ids], labels: [['finding']] } })
+    const preview = replay.preview(agent.session, native, point)
+    expect(preview).toContain(original)
+    expect(preview).toContain(result)
+    expect(replay.preview(agent.session, native.filter(m => m.id !== result.id), point)).not.toContain(original)
+    const latest = native.find(m => m.role === 'tool' && m.toolCallId === 'cmd-7')
+    const latestCall = native.find(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' && b.id === 'cmd-7'))
+    if (latest?.role !== 'tool' || !latestCall) throw new Error('Missing final tool group')
+    const changed = { ...latest, content: [{ type: 'text' as const, text: 'Altered result' }] }
+    const groups = [{ ids: [latestCall.id, latest.id], priority: 0 }]
+    replay.bindWork(agent.session, { ...point, current: () => true, groups })
+    const altered = replay.preview(agent.session, native.map(m => m === latest ? changed : m), point)
+    expect(altered).not.toContain(changed)
+    expect(altered).not.toContain(latestCall)
+    expect(replay.preview(agent.session, native, point, [createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'text', text: 'Do not use my history.' }] })])).not.toContain(latest)
+    const dispatch = agent.session.snapshotEvents().findLast(event => event.type === 'llm/dispatch')
+    if (!dispatch) throw new Error('Missing request dispatch')
+    const view = await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })
+    expect(view.messages).toEqual(adapter.requests.at(-1)?.messages)
+  } finally {
+    recorder?.()
+    await ctx?.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it.each([1, 8192])('keeps five recorded inference rounds without refreshing inherited input (optional budget %i)', async (historyRetainTokens) => {
   const root = await mkdtemp(join(tmpdir(), 'continuum-round-history-'))
   let ctx: Context | undefined
@@ -192,7 +334,7 @@ it.each([
   }
 })
 
-it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
+it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-empty-candidates'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
   const unbound = scenario === 'unbound'
   const lesson = scenario.startsWith('lesson')
   const work = scenario.startsWith('work')
@@ -204,11 +346,13 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
   const partial = scenario === 'incomplete-labels'
   const correction = scenario === 'ratio-correction'
   const paging = scenario === 'page' || scenario === 'page-limited' || scenario === 'page-revoked' || scenario === 'page-filter'
+  const replayFirst = scenario.startsWith('replay-')
+  const older = scenario === 'older-keep' || scenario === 'older-drop'
   const carry = scenario === 'carry-recall'
   const timedRank = scenario.startsWith('rank-')
   const reordered = scenario === 'rank-reordered'
-  const delivery = scenario === 'first-delivery' || carry || timedRank
-  const standalone = scenario === 'plan-only'
+  const delivery = older || scenario === 'first-delivery' || scenario === 'reasoning-lookup' || carry || timedRank
+  const standalone = scenario === 'plan-only' || replayFirst
   const ratio = scenario === 'ratio' || correction || delivery || paging || standalone
   const purpose = scenario === 'purpose' || exhausted || partial || ratio
   const coverage = scenario === 'coverage' || unbound
@@ -235,6 +379,21 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       if (ctx === undefined) throw new Error('profile not started')
       await using handle = await ctx.sessionPersistence.open(sessionId, 'read')
       const stored = await handle.read()
+      if ((older || replayFirst) && input.questions.work?.type === 'choice') {
+        expect(JSON.stringify(input.state)).not.toContain('synthetic marker')
+        const groups = (input.state as { groups: string[] }).groups
+        const weights = Object.keys(input.questions.work.criteria).map((key) => {
+          const i = Number(/^g(\d+)_/u.exec(key)?.[1])
+          const useful = scenario === 'older-keep' && /36 passed|40 tiles/u.test(groups[i] ?? '')
+          return [key, useful && key.endsWith('_finding') && !key.includes('_not_') ? 20 : 1] as const
+        })
+        const total = weights.reduce((sum, [, w]) => sum + w, 0)
+        const winner = weights.toSorted((a, b) => b[1] - a[1])[0]!
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify({ model: 'fixture-model', answers: { work: { type: 'choice', choice: winner[0],
+          confidence: winner[1] / total, probabilities: Object.fromEntries(weights.map(([k, w]) => [k, w / total])) } } }))
+        return
+      }
       if (work) {
         const preview = stored.events.findLast(event => event.type === 'continuum/history-projection')
         expect(preview?.data).toMatchObject({ work: { phase: 'prepared', ruleVersion: 'work-test' } })
@@ -286,7 +445,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         await releaseHttp.promise
       }
       response.setHeader('content-type', 'application/json')
-      if (scenario === 'http-error') {
+      if (scenario === 'http-error' || scenario === 'replay-down') {
         response.statusCode = 502
         response.end(JSON.stringify({ message: 'private upstream detail' }))
         return
@@ -300,6 +459,9 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         const lookup = JSON.stringify(input.state).includes('inspection base')
         const answers = Object.fromEntries(Object.entries(input.questions).map(([key, question]) => {
           if (!lookup && question.instructions === undefined) throw new Error(`Missing instructions for ${key}`)
+          if (scenario === 'page' && (key === 'd0_collection' || key.startsWith('q0_member'))) {
+            return [key, { type: 'noul', noul: key === 'd0_collection' ? 0.95 : 0.5 }]
+          }
           const keep = paging || lookup || question.instructions?.split('Related sources')[0]?.includes('36 passed')
           return [key, question.type === 'choice' ? {
             type: 'choice', choice: keep ? 'keep' : 'drop', confidence: 0.95,
@@ -346,7 +508,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       } },
       { id: 'continuum-jev', name: 'cordis:relevance', config: {
         mode: 'active', selection: scenario === 'evidence' || coverage || ratio ? 'rank' : 'threshold', evidenceSelection: scenario === 'evidence' || coverage || purpose,
-        ...(work ? { workDecision: { mode: 'active', maxQuestions: ten ? 12 : scenario === 'work-limited' ? 1 : 2,
+        ...(work || older || replayFirst ? { workDecision: { mode: 'active', maxQuestions: older ? 16 : ten ? 12 : scenario === 'work-limited' ? 1 : 2,
           maxWaitMs: 4000, ruleVersion: 'work-test', logOdds: 2 } } : {}),
         ...(exhausted || scenario === 'page-limited' ? { maxRecallQuestions: 17 } : {}),
         ...(reordered ? { relevanceConcurrency: 2 } : {}),
@@ -363,7 +525,9 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         ...(coverage ? { evidenceCoverageMode: 'active' } : {}),
         ...(standalone ? { evidencePlan: { mode: 'active', pointBudget: 12 } } : purpose ? { evidenceRecall: true, sharing: 'session' } : {}),
         ...(paging ? { evidencePlan: { mode: 'active', maxRetainedRefs: 4, pageRows: 1 } } : {}),
-        ...(delivery ? { evidencePlan: { mode: 'active' }, historyRetainTokens: 1 } : {}),
+        ...(delivery ? { evidencePlan: { mode: 'active' }, historyRetainTokens: older ? 8192 : 1 } : {}),
+        ...(replayFirst ? { sharing: 'session' } : {}),
+        ...(older || replayFirst ? { workContext: { mode: 'active', maxRefs: 128, maxBytes: 16384, maxAgeMs: 60000, advice: false } } : {}),
         enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'], maxCandidates: 8, maxExcerptBytes: 200, maxTotalBytes: 2048,
       } },
     ]))
@@ -459,7 +623,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       name: 'check_status', description: 'Check the current operation.', parameters: {},
       async execute() { return [{ type: 'text', text: 'Confirmation still pending' }] },
     }))
-    if (carry) {
+    if (carry || older) {
       ctx.tools.register(defineContentToolFixture({ name: 'check_status', description: 'Check status.', parameters: {},
         async execute() { return [{ type: 'text', text: 'Inspection complete.' }] },
       }))
@@ -502,8 +666,15 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         expirePage?.()
         return toolCallResponse('page-2', 'memory_search', { query: 'What percentage passed the Kiln inspection?', cursor, limit: 1,
           ...(scenario === 'page-filter' ? { source: 'assistant' } : {}) })
-      }] : purpose && !standalone ? [toolCallResponse('memory-1', 'memory_search', { query: ratio ? 'Kiln inspection base' : 'release PIN only', limit: 1 })] : []),
+      }] : older || scenario === 'reasoning-lookup' ? [[
+        { type: 'block-start' as const, index: 0, blockType: 'reasoning' as const },
+        { type: 'reasoning-delta' as const, index: 0, text: 'synthetic marker' },
+        { type: 'block-end' as const, index: 0, block: { type: 'reasoning' as const, text: 'synthetic marker' } },
+        ...toolCallResponse('memory-1', 'memory_search', { query: 'Kiln inspection base', limit: 1 })
+          .map(chunk => 'index' in chunk ? { ...chunk, index: 1 } : chunk),
+      ]] : purpose && !standalone ? [toolCallResponse('memory-1', 'memory_search', { query: ratio ? 'Kiln inspection base' : 'release PIN only', limit: 1 })] : []),
       ...(carry ? [toolCallResponse('poll', 'check_status', {})] : []),
+      ...(older ? Array.from({ length: 6 }, (_, i) => toolCallResponse(`status-${i}`, 'check_status', {})) : []),
       textResponse(ratio ? 'Reviewed' : 'PIN 7319; Friday')])
     ctx.llm.registerAdapter(['recording'], adapter)
     const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
@@ -585,6 +756,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       ? [['a', 'I moved into my apartment in April.'], ['b', 'I moved into my apartment in March.']] as const
       : [['a', 'Release PIN is 7319.'], ['b', 'Release date is Friday.']] as const
     for (const [id, content] of memories) {
+      if (scenario === 'replay-empty-candidates') continue
       ctx.continuumMemory.create(agent, { id: MemoryId(id), kind: lesson && id === 'b' ? 'decision' : 'fact', scope: 'workspace', content,
         sourceRefs: [{ sessionId, eventSeq: source.seq }] })
     }
@@ -594,6 +766,13 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         approval: 'authority-1', validation: 'verified-fixture', check: 'Verify the release owner before publishing.',
         current: () => scenario !== 'lesson-expired',
       }))
+    }
+    if (replayFirst) {
+      agent.session.append('debug/history-replay', { version: 1, replayId: 'replay', fingerprint: 'fixture', receipt: {
+        replayId: 'replay', canPrompt: true, historyMode: 'continuum-active', sessionId,
+        replayedMessages: 2, replayedTurns: 1, admittedRecords: 2, deduplicatedRecords: 0,
+        rejectedCandidates: 0, failedCandidates: 0, uncoveredSources: 0, sourcePersistence: 'durable', indexPersistence: 'durable',
+      } })
     }
     const originalOpen = ctx.sessionPersistence.open.bind(ctx.sessionPersistence)
     const open = ['missing', 'mismatch', 'read-error'].includes(scenario) ? vi.spyOn(ctx.sessionPersistence, 'open').mockImplementation(async (...args) => {
@@ -626,7 +805,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         for (const rows of [native, clipped]) previews.push(history.preview(session, rows, event.data).map(message => message.id))
       })
     }
-    const query = ratio ? 'What percentage passed the Kiln inspection?'
+    const query = scenario === 'replay-private' ? 'Do not use history. Give a definition.' : ratio ? 'What percentage passed the Kiln inspection?'
       : unbound ? 'How long have I lived in my apartment in Brighton?' : 'What are the release PIN and date?'
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: query }] }))
     if (pendingInvalidation) {
@@ -675,6 +854,38 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         await recorder?.whenSettled(sessionId)
         recorder?.()
         if (standalone) {
+          if (replayFirst) expect(requests.some(row => row.questions.work)).toBe(false)
+          const sent = adapter.requests[1]!.messages
+          const status = sent.filter(m => m.source?.kind === 'continuum-work')
+          if (scenario === 'replay-empty-candidates') {
+            expect(requests).toEqual([])
+            expect(recalled).toBeUndefined()
+            expect(status).toHaveLength(1)
+            expect(JSON.stringify(status)).toContain('No matching evidence')
+            expect(JSON.stringify(status)).toContain('history_search')
+            expect(JSON.stringify(status)).not.toContain('unavailable')
+            return
+          }
+          if (scenario === 'replay-down') {
+            expect(requests).toHaveLength(1)
+            expect(recalled).toBeUndefined()
+            expect(status).toHaveLength(1)
+            expect(JSON.stringify(status)).toContain('Automatic recall was unavailable')
+            expect(JSON.stringify(status)).toContain('history_search')
+            expect(JSON.stringify(status)).toContain('partial list')
+            expect(JSON.stringify(status)).toContain('personal advice')
+            expect(JSON.stringify(status)).not.toContain('private upstream detail')
+            const dispatch = agent.session.snapshotEvents().findLast(e => e.type === 'llm/dispatch')
+            if (!dispatch) throw new Error('Missing dispatch for fallback guidance')
+            expect((await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })).messages).toEqual(sent)
+            return
+          }
+          expect(status).toEqual([])
+          if (scenario === 'replay-private') {
+            expect(requests).toEqual([])
+            expect(recalled).toBeUndefined()
+            return
+          }
           expect(requests[0]?.questions).toHaveProperty('n0_0')
           expect(JSON.stringify(recalled?.content)).toContain('36 passed')
           expect(adapter.requests).toHaveLength(2)
@@ -696,16 +907,38 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
           expect(JSON.stringify(final)).toContain('40 tiles')
           expect(JSON.stringify(results[0]?.content)).not.toContain('cursor=')
           if (scenario === 'page') {
+            expect(JSON.stringify(recalled?.content)).toContain('Goal 1: verify membership')
+            expect(JSON.stringify(results[0]?.content)).toContain('Goal 1: verify membership')
             expect(pageReads.map(read => read.error)).toEqual([false, true])
             expect(pageReads[0]?.content).toEqual(results[0]?.content)
           }
           expect(requests.filter(request => request.questions.m0)).toHaveLength(1)
           return
         }
+        if (older) {
+          expect(adapter.requests).toHaveLength(9)
+          const seen = (index: number) => JSON.stringify(adapter.requests[index]?.messages)
+          expect(seen(6)).toContain('36 passed')
+          expect(seen(6)).toContain('40 tiles')
+          const inputs = requests.filter(row => row.questions.work).map(row => JSON.stringify(row.state))
+          expect(inputs.some(text => text.includes('36 passed'))).toBe(true)
+          expect(inputs.some(text => text.includes('40 tiles'))).toBe(true)
+          expect(seen(8).includes('36 passed')).toBe(scenario === 'older-keep')
+          expect(seen(8).includes('40 tiles')).toBe(scenario === 'older-keep')
+          const last = agent.session.snapshotEvents().findLast(event => event.type === 'llm/dispatch')
+          if (!last) throw new Error('No final dispatch')
+          expect((await buildRequestView(ctx, { sessionId, dispatchSeq: last.seq })).messages).toEqual(adapter.requests[8]?.messages)
+          return
+        }
         const initial = JSON.stringify(recalled?.content)
         expect(initial).toContain('36 passed')
         expect(initial).not.toContain('40 tiles')
         expect(initial).toContain('Check the baseline')
+        if (scenario === 'first-delivery') {
+          expect(initial).toContain('history_search')
+          expect(initial).toContain('history_read')
+          expect(initial).toContain('baseline, unit or denominator')
+        }
         expect(Object.values(requests[1]!.questions).some(q => q.instructions?.includes('36 passed') && q.instructions.includes('40 tiles'))).toBe(true)
         const final = adapter.requests[2]!.messages.map((message) => {
           if (message.id === undefined) throw new Error('History preview requires a durable message ID')
@@ -715,6 +948,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         expect(JSON.stringify(tool?.content)).toContain('40 tiles')
         expect(JSON.stringify(tool?.content)).toContain('compare with previous excerpt')
         expect(JSON.stringify(tool?.content)).not.toContain('Check the baseline')
+        expect(JSON.stringify(tool?.content)).not.toContain('baseline, unit or denominator')
         expect(final.some(message => message.id === recalled?.id)).toBe(true)
         if (carry) {
           expect(adapter.requests).toHaveLength(4)

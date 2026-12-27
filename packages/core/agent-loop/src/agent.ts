@@ -541,6 +541,7 @@ export class ReactLoopAgent implements Agent {
       .filter(section => !renderedNames.has(section.name))
       .map(section => ({ name: section.name, reason: 'empty' }))
     let firstAttempt = true
+    let partialRetries = 0
     while (true) {
       const { config, preparedCall, rewrites } = await this.prepareRequest(turn, step, signal)
       const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
@@ -644,11 +645,15 @@ export class ReactLoopAgent implements Agent {
               turn, step, stream: live.stream, prefixEnd: requestPrefixEnd,
             }).seq,
           )
-          // A timed-out or broken stream may already have delivered output.
-          // Keep that attempt without restarting generation from the beginning.
           signal.throwIfAborted()
           if (live.hasGeneratedOutput && (finish.failure.code === 'TIMEOUT' || finish.failure.code === 'TRANSPORT')) {
-            throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+            // The attempt is log-only. Tools are dispatched only after a successful message below.
+            const policy = preparedCall?.retryPolicy
+            if (finish.kind !== 'error' || policy?.mode !== 'normal' || !policy.retryableCodes.includes(finish.failure.code)
+              || partialRetries >= Math.min(this.loopCtx.agentLoop.config.partialStreamRetries, policy.maxRetries)) {
+              throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+            }
+            partialRetries++
           }
           const action = await this.dispatch.waterfall(
             'agent/request-error', {

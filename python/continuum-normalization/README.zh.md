@@ -12,4 +12,6 @@ hybrid 召回使用 `continuum.indexDocument` 推导单条记录的窗口长度�
 
 调用 `continuum.rankStored` 时，可以同时提供 `selector.scopeFingerprint` 和 `snapshotVersion`。排序进程在同一事务内核对有效记录版本、来源和标签。它先按授权范围选出文档，再对指纹所需的记录排序或查找元数据，避免扫描无关会话。其他范围写入导致用户版本前进时，结果仍保留本次读取开始时的版本号。范围指纹不符或请求版本超前时返回 `-32041`。不传指纹时，指定的版本号仍须完全相等。输入无效、窗口超限、响应过大均返回 `-32602`，`data.reason` 分别为 `invalid-input`、`window-budget`、`response-frame-budget`。输入帧过大或不完整时，进程关闭通信流。
 
+核对混合检索结果时，向 [build_arm_trace](tools/continuum_trace.py) 提供同一 `recallId` 的 SQLite 明细、同一会话的有序事件和对应请求视图。先看 `missingEvidence` 是否包含 `max-posting-rows`，即索引命中行数超限。仅当 `delivery` 为 `records` 时，才按 `installed` 中的标识统计本次实际送入的记忆。空提示（`empty`）、跳过、失败和无法核实要分别统计，之前送入并保留下来的消息不算本次新注入。
+
 源码测试位于 [tests](tests/)。本包需要 Python 3.11 或更新版本，使用 [pyproject.toml](pyproject.toml) 声明的分词依赖。排序进程不会把输入文本写到诊断输出。

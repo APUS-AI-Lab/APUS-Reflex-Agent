@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { applyEntryPatches, entryListSchema } from '../../vendor/include/lib/index.js'
 import { interpolate } from '../../vendor/loader/lib/index.js'
@@ -38,6 +39,71 @@ test('the enabled SDK pairs evidence planning with working memory without changi
   assert.equal(chat('jev').maxConcurrentPerSession, undefined)
 })
 
+test('the isolated slow-stream pair covers 64K at 10 tokens/s and keeps a finite idle limit', () => {
+  const env = parseEnv(readFileSync(new URL('../long-stream.env.example', import.meta.url), 'utf8'))
+  const diff = readFileSync(new URL('../smg-long-stream.patch', import.meta.url), 'utf8')
+  const gatewaySeconds = Number(/^\+  --request-timeout-secs (\d+) /m.exec(diff)?.[1])
+  assert.equal(gatewaySeconds, 7200)
+  assert.ok(gatewaySeconds >= 65536 / 10 + 300)
+  for (const name of ['evaluation', 'evaluation-cjoff']) {
+    const gateway = assemble([patch(name)], env)('llm-pi-ai').providers.gateway
+    assert.equal(gateway.streamIdleTimeoutMs, 300_000)
+    assert.equal(gateway.timeoutMs, (gatewaySeconds + 600) * 1000)
+  }
+})
+
+test('both evaluation arms keep the idle deadline independent of the overall request limit', () => {
+  for (const name of ['evaluation', 'evaluation-cjoff']) {
+    const gateway = env => assemble([patch(name)], env)('llm-pi-ai').providers.gateway
+    assert.equal(gateway({}).timeoutMs, 2_400_000)
+    assert.equal(gateway({}).streamIdleTimeoutMs, 300_000)
+    const slow = gateway({ LLM_REQUEST_TIMEOUT_MS: '7800000', LLM_STREAM_IDLE_TIMEOUT_MS: '240000' })
+    assert.equal(slow.timeoutMs, 7_800_000)
+    assert.equal(slow.streamIdleTimeoutMs, 240_000)
+  }
+})
+
+test('a slower work decision can finish without extending provider or model deadlines', () => {
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const original = assemble(layers)
+    const extended = assemble(layers, { CONTINUUM_JEV_WORK_MAX_WAIT_MS: '12000' })
+    const before = original('continuum-jev')
+    assert.equal(before.workDecision.maxWaitMs, 4000)
+    assert.deepEqual(extended('continuum-jev'), {
+      ...before, workDecision: { ...before.workDecision, maxWaitMs: 12000 },
+    })
+    for (const id of ['jev', 'llm-pi-ai', 'continuum-memory']) assert.deepEqual(extended(id), original(id))
+  }
+})
+
+test('a larger index read keeps the original evidence filters and request limits', () => {
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const original = assemble(layers)('continuum-memory')
+    const config = assemble(layers, { CONTINUUM_MEMORY_MAX_POSTING_ROWS: '32768' })('continuum-memory')
+    assert.equal(original.maxPostingRows ?? 1000, 1000)
+    assert.deepEqual(config, { ...original, maxPostingRows: 32768 })
+    assert.equal(config.evidenceCoverageMode, 'active')
+    assert.equal(config.sharing, 'session')
+  }
+})
+
+test('the long-task preset counts only active recall time and bounds the whole turn', () => {
+  const env = parseEnv(readFileSync(new URL('../long-task.env.example', import.meta.url), 'utf8'))
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const original = assemble(layers)
+    const candidate = assemble(layers, env)
+    const selector = original('continuum-jev')
+    assert.equal(selector.recallClock, 'elapsed')
+    assert.equal(selector.maxRecallQuestions, undefined)
+    assert.deepEqual(candidate('continuum-jev'), {
+      ...selector, workDecision: { ...selector.workDecision, maxWaitMs: 12000 },
+      recallClock: 'active-time', maxRecallQuestions: 4096,
+    })
+    assert.deepEqual(candidate('continuum-memory'), { ...original('continuum-memory'), maxPostingRows: 32768 })
+    for (const id of ['jev', 'llm-pi-ai', 'continuum-normalization']) assert.deepEqual(candidate(id), original(id))
+  }
+})
+
 test('the v7 layer bounds each instance and keeps the evaluation session isolated', () => {
   const base = patch('evaluation')
   const v7 = patch('longmemeval-v7')
@@ -51,7 +117,8 @@ test('the v7 layer bounds each instance and keeps the evaluation session isolate
   assert.equal(memory.conflict.presentation, true)
   const standard = assemble([base])
   for (const key of ['workContext', 'evidencePlan', 'evidenceCoverageMode']) {
-    assert.deepEqual(memory[key], standard('continuum-memory')[key])
+    const original = standard('continuum-memory')[key]
+    assert.deepEqual(memory[key], key === 'evidencePlan' ? { ...original, supplementalCues: false, verifyPremises: true } : original)
   }
   const rank = config('continuum-normalization')
   assert.deepEqual([rank.workerCount, rank.reservedQueryWorkers, rank.maxPendingRequests], [40, 8, 192])
@@ -70,4 +137,52 @@ test('the v7 layer bounds each instance and keeps the evaluation session isolate
   assert.equal(limited('jev').maxConcurrentRequests, 6)
   assert.equal(limited('continuum-memory').enabled, false)
   assert.equal(limited('continuum-jev').mode, 'off')
+})
+
+test('only the explicit long-run overlay paces reads, carries work and reserves delivery time', () => {
+  const settings = parseEnv(readFileSync(new URL('../long-task-progress.env.example', import.meta.url), 'utf8'))
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const standard = assemble(layers)
+    const candidate = assemble(layers, settings)
+    assert.equal(standard('continuum-jev').recallPacing, undefined)
+    assert.notEqual(standard('continuum-memory').workContext.longTaskEvidence, true)
+    assert.deepEqual(candidate('continuum-jev').recallPacing, { initialMs: 45000, refillMs: 600, minimumMs: 12000 })
+    assert.equal(candidate('continuum-memory').workContext.longTaskEvidence, true)
+    assert.equal(candidate('jev').timeoutMs, 45000)
+    assert.deepEqual(candidate('system3').processSupervision.longTask, { budgetMs: 10800000, reserveMs: 1800000 })
+  }
+})
+
+test('task work and paired replay do not require long-task pacing or a larger provider budget', () => {
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const base = assemble(layers)
+    const enabled = assemble(layers, { CONTINUUM_WORK_CHAIN: '1', CONTINUUM_JEV_COMPACT_BATCH_ROWS: '2' })
+    assert.equal(enabled('continuum-memory').workContext.longTaskEvidence, true)
+    assert.equal(enabled('continuum-jev').compactBatchRows, 2)
+    assert.equal(enabled('continuum-jev').recallPacing, undefined)
+    assert.deepEqual(enabled('jev'), base('jev'))
+    assert.deepEqual(enabled('system3'), base('system3'))
+    const single = assemble(layers, { CONTINUUM_WORK_CHAIN: '0', CONTINUUM_JEV_COMPACT_BATCH_ROWS: '1', APUS_LONG_TASK: '1' })
+    assert.equal(single('continuum-memory').workContext.longTaskEvidence, false)
+    assert.equal(single('continuum-jev').compactBatchRows, 1)
+    assert.ok(single('continuum-jev').recallPacing)
+  }
+  assert.equal(assemble([patch('evaluation'), patch('longmemeval-v7')])('continuum-jev').compactBatchRows, 1)
+})
+
+test('the replay profile keeps single-row writes unless explicitly opted into batching', () => {
+  const replay = env => assemble([patch('evaluation'), patch('longmemeval-v7')], env)
+  const split = replay({ CONTINUUM_JEV_NATIVE_WRITE_FACETS: '0' })
+  assert.equal(replay({})('continuum-jev').nativeWriteFacets, false)
+  assert.equal(replay({ CONTINUUM_JEV_NATIVE_WRITE_FACETS: '1' })('continuum-jev').nativeWriteFacets, true)
+  assert.equal(replay({ CONTINUUM_SUPPLEMENTAL_CUES: '1' })('continuum-memory').evidencePlan.supplementalCues, true)
+  assert.equal(replay({ CONTINUUM_VERIFY_PREMISES: '0' })('continuum-memory').evidencePlan.verifyPremises, false)
+  assert.equal(replay({})('continuum-memory').evidencePlan.pointBudget, 16)
+  assert.equal(replay({})('continuum-memory').evidencePlan.maxRetainedRefs, 200)
+  assert.equal(replay({})('continuum-jev').recallTimeoutMs, 360000)
+  assert.equal(replay({})('continuum-jev').relevanceConcurrency, 2)
+  assert.equal(split('continuum-jev').nativeWriteFacets, false)
+  assert.equal(assemble([patch('evaluation')])('continuum-jev').nativeWriteFacets, undefined)
+  assert.deepEqual(replay({})('jev'), split('jev'))
+  assert.equal(replay({})('jev').questionsPerRequest, 4)
 })

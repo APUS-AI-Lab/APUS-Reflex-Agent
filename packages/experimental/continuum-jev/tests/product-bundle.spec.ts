@@ -428,7 +428,8 @@ it('keeps explicit Web mode and admission overrides', async () => {
   expect(ctx.continuumMemory.state()).toEqual({ enabled: true, mode: 'shadow', reason: 'ready' })
 })
 
-it('loads evaluation Continuum defaults through the product Loader', async () => {
+it.each([[undefined, 2], ['1', 1]] as const)('loads evaluation defaults through the Loader (%s)', async (setting, expected) => {
+  vi.stubEnv('CONTINUUM_JEV_RELEVANCE_CONCURRENCY', setting)
   vi.stubEnv('JEV_ENDPOINT', 'http://127.0.0.1:1')
   vi.stubEnv('JEV_MODEL', 'evaluation-fixture')
   vi.stubEnv('CONTINUUM_MEMORY_USER_PARTITION', 'product-evaluation-fixture')
@@ -451,7 +452,7 @@ it('loads evaluation Continuum defaults through the product Loader', async () =>
   expect(effectiveConfig(entries.find(entry => entry.options.id === 'continuum-jev'))).toMatchObject({
     mode: 'active',
     selection: 'rank',
-    relevanceConcurrency: 1,
+    relevanceConcurrency: expected,
     privacyPolicy: {
       mode: 'cloud-approved',
       cloudApproval: true,

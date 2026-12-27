@@ -7,10 +7,10 @@ import LlmRuntime, { createUserMessage, LlmError, ToolCallId } from '@deepseek-a
 import type { LlmFailure, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { MockAdapter, textResponse } from './mock-adapter.ts'
+import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { MockAdapter, textResponse, toolCallResponse } from './mock-adapter.ts'
 
-async function harness(adapter: MockAdapter): Promise<Context> {
+async function harness(adapter: MockAdapter, partialStreamRetries?: number): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -18,7 +18,7 @@ async function harness(adapter: MockAdapter): Promise<Context> {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, { agents: [], ...partialStreamRetries === undefined ? {} : { partialStreamRetries } })
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
@@ -148,6 +148,68 @@ describe('agent/request-error', () => {
     expect(events.some(event => event.type === 'tool/call')).toBe(false)
     expect(events.find(event => event.type === 'turn/end')).toMatchObject({
       data: { reason: { kind: 'error', error: { code: 'TRANSPORT' } } },
+    })
+  })
+
+  it('recovers an interrupted generation without committing partial output or dispatching unfinished calls', async () => {
+    const adapter = new MockAdapter([toolCallResponse('once', 'echo', {}), [
+      { type: 'block-start', index: 0, blockType: 'reasoning' },
+      { type: 'reasoning-delta', index: 0, text: 'not a completed message' },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'deadline' } } },
+    ], [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'tool-call-delta', index: 0, id: ToolCallId('pending'), name: 'echo', argumentsDelta: '{' },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'disconnected' } } },
+    ], textResponse('recovered')])
+    const ctx = await harness(adapter, 2)
+    let executions = 0
+    ctx.tools.register(defineContentToolFixture({
+      name: 'echo', description: 'Record the completed step', parameters: {},
+      async execute() {
+        executions++
+        return [{ type: 'text', text: 'done' }]
+      },
+    }))
+    const agent = await ctx.agentLoop.create(SessionId('recover-partial'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/request-error', async () => ({ kind: 'retry' as const }))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+
+    expect(adapter.requests).toHaveLength(4)
+    expect(adapter.requests[3]?.messages).toEqual(adapter.requests[1]?.messages)
+    expect(executions).toBe(1)
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(e => e.type === 'assistant/attempt')).toHaveLength(2)
+    expect(events.filter(e => e.type === 'assistant/message')).toHaveLength(2)
+    expect(events.filter(e => e.type === 'user/message')).toHaveLength(1)
+    expect(events.filter(e => e.type === 'tool/call')).toHaveLength(1)
+    expect(events.find(e => e.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+  })
+
+  it.each([1, 2])('stops at the configured partial retry limit of %i', async (limit) => {
+    const failed: StreamChunk[] = [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'incomplete' },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'deadline' } } },
+    ]
+    const adapter = new MockAdapter([failed, failed, failed, textResponse('over budget')])
+    const ctx = await harness(adapter, limit)
+    const agent = await ctx.agentLoop.create(SessionId('partial-limit'), { provider: 'mock', model: 'mock' })
+    let recoveries = 0
+    ctx.on('agent/request-error', async () => {
+      recoveries++
+      return { kind: 'retry' }
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+
+    expect(recoveries).toBe(limit)
+    expect(adapter.requests).toHaveLength(limit + 1)
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(e => e.type === 'assistant/attempt')).toHaveLength(limit + 1)
+    expect(events.some(e => e.type === 'assistant/message')).toBe(false)
+    expect(events.find(e => e.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'error', error: { code: 'TIMEOUT' } } },
     })
   })
 

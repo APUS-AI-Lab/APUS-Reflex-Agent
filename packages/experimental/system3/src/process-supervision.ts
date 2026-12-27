@@ -1,4 +1,5 @@
 /** Deterministic process supervision: stall rules and acceptance-evidence checks over the live agent loop. */
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -10,6 +11,8 @@ import type { PostToolDecision, ToolExecution, ToolExecutionResult } from '@deep
 export interface System3ProcessSupervisionConfig {
   /** `observe` records notices only; `advise` also tells the main model what to do next. */
   readonly mode: 'observe' | 'advise'
+  /** Optional dedicated evaluation budget and time to reserve for checks and delivery. */
+  readonly longTask?: false | { readonly budgetMs: number; readonly reserveMs: number }
   /** Occurrences of the same tool failure in one turn that raise `repeated-error`. */
   readonly repeatedError: number
   /** Failed tool calls in one turn that raise `failed-attempts`. */
@@ -86,7 +89,34 @@ function isSearchCommand(command: string): boolean {
     && /^(?:grep|rg)\b/u.test(last) && !last.includes('||') && !last.includes(';')
 }
 
+// Recognize only ordinary read commands. Unrecognized shell operations invalidate earlier evidence.
+function readOnlyShell(command: string): boolean {
+  // This is only a supervision hint, never a permission decision. Unknown syntax resets the comparison.
+  if (/[`$\n]|\\\n/u.test(command)) return false
+  const plain = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/gu, 'quoted')
+  if (/['"<>\\()]|\|\||(^|[^&])&([^&]|$)/u.test(plain)) return false
+  const parts = plain.split(/&&|;|\|/u).map(s => s.trim())
+  return parts.every((part, index) => {
+    if (index < parts.length - 1 && /^cd\s+\S+$/u.test(part)) return true
+    if (/\s--(?:pre|output|ext-diff|textconv)(?:=|\s|$)/u.test(part)) return false
+    if (/^sed\s+-n\s+/u.test(part)) return !/\s-(?:-[^\s]*in-place|\w*i)/u.test(part)
+    return /^(?:cat|head|tail|rg|grep|ls|wc|pwd|nl|cut|git\s+(?:status|diff|log|show))(?:\s|$)/u.test(part)
+  })
+}
+
+function readKey(exec: ToolExecution, shell: boolean): string {
+  const args = exec.arguments
+  const identity = shell && args && typeof args === 'object' && !Array.isArray(args)
+    ? Object.entries(args).filter(([name]) => name !== 'description').sort(([a], [b]) => a.localeCompare(b))
+    : args
+  return createHash('sha256').update(JSON.stringify([exec.name, identity])).digest('hex')
+}
+
 interface TurnState {
+  readonly reads: Map<string, { digest: string; step: number; count: number }>
+  step: number
+  readSteps: number
+  lastReadStep?: number
   readonly failures: Map<string, number>
   failed: number
   streak: number
@@ -113,6 +143,19 @@ export function supervisionAdvice(rule: Exclude<System3ProcessRule, 'delegate-fa
       return `[System3 过程监督] 最近 ${String(count)} 次工具调用没有成功的修改、委派、验证或信息读取。请重新评估方法、换一种策略，或向用户说明卡在哪里。`
     case 'missing-evidence':
       return '[System3 过程监督] 本轮修改了文件或完成了委派，但还没有运行通过的测试或构建来验证。请先运行项目的验证命令，再向用户报告结果；如果无法验证，请明确说明原因。'
+  }
+}
+
+function evaluationAdvice(rule: 'repeated-error' | 'failed-attempts' | 'no-progress', subject: string | undefined, count: number): string {
+  switch (rule) {
+    case 'repeated-error':
+      return `[System3 过程监督] \`${subject ?? ''}\` 已出现 ${String(count)} 次相同错误。先查明原因，不要原样重试。在授权范围内换一种做法。`
+    case 'failed-attempts':
+      return `[System3 过程监督] 已有 ${String(count)} 次工具调用失败。保留已完成的工作，检查错误，在现有权限和预算内换一种方法继续。`
+        + '结束前核对交付要求并验证结果。无人提供确认；需要额外授权时停止相关操作，说明阻塞，不得绕过限制。'
+    case 'no-progress':
+      if (subject === 'repeated-read') return `[System3 过程监督] 已有 ${String(count)} 个步骤得到相同的查阅结果。复用已有证据，找出尚未满足的要求，改用能推进实施或验证的操作。`
+      return `[System3 过程监督] 最近 ${String(count)} 次工具调用没有可确认的进展。核对已有结果与未完成的要求，改用能验证下一步的方法。`
   }
 }
 
@@ -163,15 +206,24 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
       throw new Error(`processSupervision ${key} is not a valid regular expression: ${config[key]}`, { cause: error })
     }
   }
+  const timing = config.longTask
+  if (timing && (!Number.isSafeInteger(timing.budgetMs) || !Number.isSafeInteger(timing.reserveMs)
+    || timing.reserveMs < 1 || timing.budgetMs <= timing.reserveMs)) throw new Error('longTask requires 0 < reserveMs < budgetMs')
   const verify = compile('verifyPattern', 'iu')
   const failure = compile('failurePattern', 'u')
   const advise = config.mode === 'advise'
   const turns = new WeakMap<Agent, TurnState>()
+  const starts = new WeakMap<Agent['session'], { turn: number; at: number }>()
+  if (timing) ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start') starts.set(session, { turn: event.data.turn, at: event.time })
+    if (event.type === 'turn/end') starts.delete(session)
+  })
   const runs = new Map<string, number>()
   const stateOf = (agent: Agent): TurnState => {
     let state = turns.get(agent)
     if (state === undefined) {
-      state = { failures: new Map(), failed: 0, streak: 0, modified: false, verified: false, nudged: false, fired: new Set() }
+      state = { reads: new Map(), step: 0, readSteps: 0, failures: new Map(), failed: 0, streak: 0,
+        modified: false, verified: false, nudged: false, fired: new Set() }
       turns.set(agent, state)
     }
     return state
@@ -180,8 +232,16 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
     agent.session.append('system3/process-notice', {
       version: 1, rule, count, advised, ...subject === undefined ? {} : { subject } })
   }
-  const advice = (rule: Exclude<System3ProcessRule, 'delegate-failures'>, subject: string | undefined, count: number): UserMessage =>
-    createUserMessage({ content: [{ type: 'text', text: supervisionAdvice(rule, subject, count) }], source: { kind: 'system3-supervision', rule } })
+  const unattended = (agent: Agent) => {
+    const runs = ctx.get('sessionRunContext') as { of(session: Agent['session']): { triggerKind: string } | undefined } | undefined
+    return runs?.of(agent.session)?.triggerKind === 'evaluation'
+  }
+  const advice = (rule: Exclude<System3ProcessRule, 'delegate-failures'>, subject: string | undefined, count: number,
+    evaluation = false): UserMessage => {
+    const text = evaluation && rule !== 'missing-evidence'
+      ? evaluationAdvice(rule, subject, count) : supervisionAdvice(rule, subject, count)
+    return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'system3-supervision', rule } })
+  }
 
   // Each rule fires once per turn and key, so one finding produces one notice.
   const observe = (exec: ToolExecution, result: Readonly<ToolExecutionResult>): UserMessage[] => {
@@ -202,7 +262,7 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
       if (state.fired.has(key)) return
       state.fired.add(key)
       record(agent, rule, count, subject, advise)
-      if (advise) found.push(advice(rule, subject, count))
+      if (advise) found.push(advice(rule, subject, count, unattended(agent)))
     }
     if (failed) {
       const kind = result.isError ? result.error.info?.code ?? '' : masked ? 'output' : `exit ${String(exit)}`
@@ -212,6 +272,9 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
       if (repeats >= config.repeatedError) fire('repeated-error', repeats, exec.name)
       state.failed += 1
       if (state.failed >= config.failedAttempts) fire('failed-attempts', state.failed)
+    } else if (state.failed && unattended(agent)) {
+      // Keep the separate per-error history: an unrelated success does not make a repeated failure new.
+      state.failed = 0
     }
     const edited = !failed && config.editTools.includes(exec.name)
     const delegated = !failed && config.delegationTools.includes(exec.name)
@@ -219,6 +282,32 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
     const verified = !failed && shell && verify.test(command)
     if (edited || delegated) { state.modified = true; state.verified = false }
     if (verified) state.verified = true
+    if (config.longTask && unattended(agent)) {
+      const reading = shell ? readOnlyShell(command) : informed
+      if (edited || delegated || !reading) {
+        state.reads.clear()
+        state.readSteps = 0
+        delete state.lastReadStep
+      } else if (!failed && (!shell || exit === 0 || searchNoMatch)) {
+        if (state.lastReadStep !== state.step) {
+          state.readSteps++
+          state.lastReadStep = state.step
+        }
+        const key = readKey(exec, shell)
+        const digest = createHash('sha256').update(JSON.stringify([exit, result.content])).digest('hex')
+        const prior = state.reads.get(key)
+        const count = prior?.digest === digest ? prior.count + Number(prior.step !== state.step) : 1
+        state.reads.delete(key)
+        if (state.reads.size >= config.stalledSteps * 4) {
+          const oldest = state.reads.keys().next()
+          if (!oldest.done) state.reads.delete(oldest.value)
+        }
+        state.reads.set(key, { digest, count, step: state.step })
+        if (count >= 2 && state.readSteps >= config.stalledSteps) fire('no-progress', count, 'repeated-read')
+        state.streak = 0
+        return found
+      }
+    }
     if (edited || delegated || verified || informed) state.streak = 0
     else {
       state.streak += 1
@@ -250,9 +339,27 @@ export function installSystem3ProcessSupervision(ctx: Context, config: System3Pr
   })
 
   // A person's new message starts fresh supervision; System3's own advice does not.
-  ctx.on('agent/pre-step', ({ agent, messages }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, step, turn }, next) => {
     if (messages.some(message => message.source.kind === 'user')) turns.delete(agent)
-    return next()
+    const decision = await next()
+    if (!timing || !unattended(agent) || decision.kind === 'reject') return decision
+    const state = stateOf(agent)
+    state.step = step
+    const start = starts.get(agent.session)
+    if (start?.turn !== turn) return decision
+    const left = timing.budgetMs - (Date.now() - start.at)
+    if (left > timing.reserveMs) return decision
+    const final = left <= timing.reserveMs / 3
+    const subject = final ? 'delivery-final' : 'delivery-check'
+    if (state.fired.has(subject)) return decision
+    state.fired.add(subject)
+    record(agent, 'missing-evidence', 1, subject, advise)
+    if (!advise) return decision
+    const estimate = left > 0 ? `剩余约 ${String(Math.ceil(left / 60000))} 分钟` : '预计已到时限'
+    const action = final ? '立即核对交付状态，按要求交付已验证成果，如实说明未完成项。' : '停止重复调查，优先完成必要修改和针对性验证，预留交付时间。'
+    const message = createUserMessage({ content: [{ type: 'text', text: `[System3 过程监督] ${estimate}。${action}不得超越原有权限和时限。` }],
+      source: { kind: 'system3-supervision', rule: 'missing-evidence' } })
+    return { ...decision, messages: [...decision.messages, message] }
   })
 
   ctx.on('subagent/activity', function (info: SubagentActivityInfo) {

@@ -111,8 +111,26 @@ def _resolve(record_id: str, refs: Mapping[str, Mapping[str, Any]]) -> str:
     return candidates[0] if len(candidates) == 1 else record_id
 
 
+def _earlier_messages(events: Iterable[Mapping[str, Any]], recall: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """Match a prior injection to its original message in the same ordered Session log."""
+    announced = set()
+    carried = {}
+    for event in events:
+        data = event.get('data') or {}
+        if event.get('type') == 'continuum/memory-recall-decision':
+            if data is recall:
+                break
+            if (data.get('outcome') == 'injected' and data.get('resultMessageId')
+                    and data.get('recallId') and data['recallId'] != recall.get('recallId')
+                    and (data['turn'], data['step']) < (recall['turn'], recall['step'])):
+                announced.add(data['resultMessageId'])
+        elif event.get('type') == 'user/message' and data.get('id') in announced:
+            carried[data['id']] = data
+    return carried
+
+
 def _view_record_ids(request_view: Mapping[str, Any], recall: Mapping[str, Any] | None,
-                     injected: Mapping[str, Any] | None) -> list[str]:
+                     injected: Mapping[str, Any] | None, history: Iterable[Mapping[str, Any]]) -> list[str]:
     messages = [message for message in request_view.get('messages') or []
                 if (message.get('source') or {}).get('kind') == 'continuum-memory']
     if recall is not None:
@@ -121,8 +139,17 @@ def _view_record_ids(request_view: Mapping[str, Any], recall: Mapping[str, Any] 
         result_id = recall.get('resultMessageId')
         if recall.get('outcome') == 'injected' and result_id is not None:
             messages = [message for message in messages if message.get('id') == result_id]
+            if len(messages) > 1:
+                raise ValueError('duplicate result message in request-view')
+            if messages:
+                records = messages[0]['source'].get('recordIds')
+                if not isinstance(records, list) or not all(isinstance(x, str) and x for x in records):
+                    raise ValueError('request-view memory message requires explicit recordIds')
         if recall.get('outcome') != 'injected' and messages:
-            raise ValueError('a failed or skipped recall appears in request-view')
+            carried = _earlier_messages(history, recall)
+            if any(message.get('id') == result_id or carried.get(message.get('id')) != message for message in messages):
+                raise ValueError('a failed or skipped recall appears in request-view')
+            return []
         if recall.get('outcome') == 'injected' and not messages:
             raise ValueError('the injected recall message is absent from request-view')
     ids = [str(record_id) for message in messages for record_id in (message.get('source') or {}).get('recordIds') or []]
@@ -224,7 +251,8 @@ def build_arm_trace(events: Iterable[Mapping[str, Any]], *, recall_id: str | Non
     @param request_view - the loop request returned by ``session/request-view``.
     @returns P6 fields plus identity, route, K1/K2 and unverifiable evidence.
     """
-    events, retrieval = _recall_events(_with_derived(events, derived_trace, recall_id), recall_id)
+    history = list(events)
+    events, retrieval = _recall_events(_with_derived(history, derived_trace, recall_id), recall_id)
     facts = retrieval.get('retrievalFacts') or {}
     scored_event = _last(events, 'continuum/memory-scored')
     budgeted_events = [event.get('data') or {} for event in events if event.get('type') == 'continuum/memory-budgeted']
@@ -320,7 +348,7 @@ def build_arm_trace(events: Iterable[Mapping[str, Any]], *, recall_id: str | Non
 
     installed: list[str] | None = None
     if request_view is not None:
-        view_ids = _view_record_ids(request_view, recall, injected)
+        view_ids = _view_record_ids(request_view, recall, injected, history)
         installed = [_resolve(record_id, refs) for record_id in view_ids]
         if judged is None:
             unverifiable.append('installed')
@@ -355,7 +383,15 @@ def build_arm_trace(events: Iterable[Mapping[str, Any]], *, recall_id: str | Non
               and not any(route in (refs.get(key, {}).get('routeContributions') or {}) for route in DIRECT_ROUTES)]
     unsettled = [key for key, reason in excluded.items() if reason == 'unsettled']
     gate_excluded = [key for key, reason in excluded.items() if reason in GATE_EXCLUSIONS]
+    delivery = 'unverifiable'
+    if recall is not None and recall.get('outcome') in ('skipped', 'failed'):
+        delivery = recall['outcome']
+    elif (recall is not None and recall.get('outcome') == 'injected' and recall.get('resultMessageId')
+          and request_view is not None and installed is not None):
+        delivery = 'records' if installed else 'empty'
     trace: dict[str, Any] = {
+        'delivery': delivery,
+        'missingEvidence': (facts.get('coverage') or {}).get('missingEvidence'),
         'candidates': candidates,
         'windowScored': window,
         'afterGate': after_gate,

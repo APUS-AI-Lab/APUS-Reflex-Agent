@@ -316,6 +316,10 @@ export default class System3 extends Service implements System3Service {
     })]).default(false),
     processSupervision: z.union([z.const(false), z.object({
       mode: z.union([z.const('observe'), z.const('advise')]).required(),
+      longTask: z.union([z.const(false), z.object({
+        budgetMs: z.number().step(1).min(1).required(),
+        reserveMs: z.number().step(1).min(1).required(),
+      })]).default(false),
       repeatedError: z.number().step(1).min(1).required(),
       failedAttempts: z.number().step(1).min(1).required(),
       stalledSteps: z.number().step(1).min(1).required(),

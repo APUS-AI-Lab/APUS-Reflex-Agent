@@ -2,6 +2,7 @@
 import { indexedBody, memorySearchTerms } from './memory-index.ts'
 import type { MemoryRecord } from './records.ts'
 import { memoryDomain } from './sharing.ts'
+import { knownThrough, verifiedStatementDate } from './conflict-cutoff.ts'
 
 const functionWords = new Set(`about after am an and are as at be been before by can did do does for from had has have how
   in is it me my of on or please should that the this to was were what when where which who why with would you your`.split(/\s+/u))
@@ -117,7 +118,12 @@ export function evidenceSpan(hit: EvidenceHit): { start: number; end: number } |
   return best
 }
 
-function sourceGroup(record: MemoryRecord, role: 'user' | 'assistant' = 'user'): string | undefined {
+/** Bind a quote to one verified conversation segment, not a relevance judgement.
+ * @param record - Authorized original with a single matching time reference.
+ * @param role - Required original speaker.
+ * @returns Local grouping key, or undefined for an unbound source.
+ */
+export function sourceGroup(record: MemoryRecord, role: 'user' | 'assistant' = 'user'): string | undefined {
   const ref = record.sourceRefs[0]
   const [entry] = record.sourceTimes ?? []
   if (record.kind !== 'fact' || record.sourceRefs.length !== 1 || record.sourceTimes?.length !== 1
@@ -324,6 +330,46 @@ const pastAction = new RegExp(
   String.raw`read|ran|sent|flew|drove|ate|born)\b|已经|了|曾经|过|收到|参加|完成`,
   'iu',
 )
+
+/** Supplement a time-bounded collection with first-hand reports tied to their own day.
+ * @param query - Original question, including its calendar header.
+ * @returns A clause locator for new nominations only. Never filter a normal hit by its statement date.
+ */
+export function datedEventCue(query: string) {
+  const day = /^(?:current (?:date|time)|当前日期|当前时间)\s*[:：]\s*(\d{4}[-/]\d{2}[-/]\d{2})/iu.exec(query)?.[1]
+  const anchor = day && knownThrough(`as of ${day}`)
+  const period = /\b(past|last|previous) (week|month|year)\b|过去一([周月年])|上(周|个月|月)/iu.exec(searchSubject(query))
+  if (!anchor || !period) return undefined
+  const rolling = period[1]?.toLowerCase() === 'past' || !!period[3]
+  const unit = period[2]?.toLowerCase() ?? period[3] ?? period[4]
+  const end = new Date(`${anchor}T00:00:00Z`)
+  const week = unit === 'week' || unit === '周'
+  const year = unit === 'year' || unit === '年'
+  if (!rolling) {
+    if (week) end.setUTCDate(end.getUTCDate() - (end.getUTCDay() + 6) % 7)
+    else end.setUTCMonth(year ? 0 : end.getUTCMonth(), 1)
+  }
+  const start = new Date(end)
+  if (week) start.setUTCDate(start.getUTCDate() - 7)
+  else {
+    const month = start.getUTCMonth() - (year ? 12 : 1)
+    start.setUTCMonth(month + 1, 0)
+    start.setUTCDate(Math.min(end.getUTCDate(), start.getUTCDate()))
+  }
+  const from = start.toISOString().slice(0, 10)
+  const until = end.toISOString().slice(0, 10)
+  return (record: MemoryRecord) => {
+    if (!sourceGroup(record)) return undefined
+    const date = verifiedStatementDate(record, record.sourceRefs[0])?.slice(0, 10)
+    if (!date || date < from || date > until || (!rolling && date === until)) return undefined
+    for (const part of record.content.matchAll(/[^.!?。！？\n]+[.!?。！？]?/gu)) {
+      if (proposed.test(part[0]) || unsupported.test(part[0]) || !pastAction.test(part[0])) continue
+      const cue = /\b(?:today|just)\b|今天|刚刚/iu.exec(part[0])
+      if (cue && /\b(?:I|we)\b|我/iu.test(part[0])) return { start: part.index, end: part.index + part[0].length }
+    }
+    return undefined
+  }
+}
 
 // Reward a stated event in its own clause. A question or a plan may still provide context,
 // but must not occupy every slot before evidence from another conversation can be read.

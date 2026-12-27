@@ -1495,6 +1495,63 @@ describe('hybrid create indexing', () => {
     expect(afterDeactivate.corpus.filter(row => row.order === 2).map(row => [row.documentCount, row.totalLength])).toEqual([[0, 0]])
   })
 
+  it('does not publish a buffered user label after the replay grant changes', async () => {
+    const h = await harness(Promise.resolve(), false, 'user-message', true, {
+      sessionId: 'prefix-invalidation', executionAdmission: 'verified', sharing: 'session', windowSlots: 2,
+    })
+    const { session } = h.agent
+    const gate = Promise.withResolvers<undefined>()
+    const boundary = session.append('turn/start', { turn: 1 })
+    const classify = vi.spyOn(TestAdmitter.prototype, 'classifyStoredMessage').mockImplementationOnce(async (_agent, row) => {
+      await gate.promise
+      return { id: row.id, tags: ['preference'], taxonomy: { version: 'taxonomy-1', sha256: 'a'.repeat(64) } }
+    })
+    const run = h.service.admitReplayedHistory(h.agent, { replayId: 'prefix', afterSeq: boundary.seq, concurrency: 2 }, async () => {
+      for (let i = 0; i < 3; i++) sourceMessage(h.agent)
+    })
+    try {
+      await vi.waitFor(() => { expect(classify).toHaveBeenCalledTimes(2) })
+      h.service.controller(h.agent).invalidate()
+    } finally {
+      gate.resolve(undefined)
+      await expect(run).rejects.toThrow('Replay admission changed')
+      await h.service.whenSettled(h.agent)
+    }
+    expect(classify).toHaveBeenCalledTimes(2)
+    expect(session.snapshotEvents().some(event => event.type === 'continuum/memory-index'
+      && event.data.entry.tags.includes('preference'))).toBe(false)
+  })
+
+  it('replenishes a settled replay prefix while a later user is still pending', async () => {
+    const h = await harness(Promise.resolve(), false, 'user-message', true, {
+      sessionId: 'prefix-replay', executionAdmission: 'verified', sharing: 'session', windowSlots: 2,
+    })
+    const { session } = h.agent
+    const gate = Promise.withResolvers<undefined>()
+    const boundary = session.append('turn/start', { turn: 1 })
+    const order: string[] = []
+    const classify = vi.spyOn(TestAdmitter.prototype, 'classifyStoredMessage').mockImplementation(async (_agent, row) => {
+      order.push(row.id)
+      if (order.length === 2) await gate.promise
+      return { id: row.id, tags: ['preference'], taxonomy: { version: 'taxonomy-1', sha256: 'a'.repeat(64) } }
+    })
+    const tagged = () => session.snapshotEvents().flatMap(event => event.type === 'continuum/memory-index'
+      && event.data.entry.tags.includes('preference') ? [String(event.data.entry.id)] : [])
+    const run = h.service.admitReplayedHistory(h.agent, { replayId: 'prefix', afterSeq: boundary.seq, concurrency: 2 }, async () => {
+      for (let i = 0; i < 4; i++) sourceMessage(h.agent)
+    })
+    try {
+      await vi.waitFor(() => { expect(classify).toHaveBeenCalledTimes(3) })
+      expect(tagged()).toEqual(order.slice(0, 1))
+    } finally {
+      gate.resolve(undefined)
+      await run
+      await h.service.whenSettled(h.agent)
+    }
+    expect(order).toHaveLength(4)
+    expect(tagged()).toEqual(order)
+  })
+
   it('admits the next window while the prior index is blocked, then settles both in order', async () => {
     const gate = Promise.withResolvers<undefined>()
     const h = await harness(gate.promise, false, 'user-message', true, {

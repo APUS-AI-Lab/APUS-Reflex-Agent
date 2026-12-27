@@ -1,5 +1,5 @@
 /** Session facts needed to verify memory records and their original messages. */
-import { SessionLogOffset, type Session, type SessionEvent, type SessionId, type SessionSeq } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage, SessionLogOffset, type Session, type SessionEvent, type SessionId, type SessionSeq } from '@deepseek-ai/dsh-session'
 import { foldMemoryRecordEvents, type MemoryIndexEntry } from './persistence.ts'
 import { MemoryRecordStore } from './records.ts'
 
@@ -22,6 +22,7 @@ interface Step {
 class MemorySources {
   private readonly changes: SessionEvent[] = []
   private opened: Step | undefined
+  readonly readable = new Set<number>()
   readonly users = new Map<SessionSeq, SessionEvent<'user/message'>>()
   readonly positions = new Map<SessionSeq, { time: number; opened?: Step }>()
   replay = false
@@ -33,6 +34,8 @@ class MemorySources {
     if (event.type === 'step/start') this.opened = { turn: event.data.turn, step: event.data.step }
     if (event.type === 'step/end') this.opened = undefined
     if (event.type === 'user/message') this.users.set(event.seq, event)
+    const message = deriveEventMessage(event)
+    if (message && message.role !== 'system' && message.role !== 'developer') this.readable.add(event.seq)
     if (isIndexableSourceEvent(event)) {
       this.positions.set(event.seq, { time: event.time, ...(this.opened && { opened: this.opened }) })
     }

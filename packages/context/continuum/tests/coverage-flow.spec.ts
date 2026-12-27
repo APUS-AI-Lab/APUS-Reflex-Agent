@@ -33,7 +33,8 @@ function fixture(mode: 'active' | 'shadow' | 'off', bytes = 1200, maxEvidencePas
     ...(vote ? { maxPool: 17, maxRerankCandidates: 17, maxCandidates: 17, workContext, workAllowed: () => true,
       recallBudgets: { maxSourceReads: { min: 2, base: 4, max: 16 } } } : {}),
   }
-  const history = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: 1 })
+  const history = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: 1,
+    ...(evidencePlan?.verifyPremises ? { historyAllowed: () => true, historyRetainRange: { min: 1, max: 2048 } } : {}) })
   function add(id: string, content: string, scope = 'own') {
     const event = session.append('user/message', human(content), { surfaceOp: 'append' })
     const record = store.create({ id: MemoryId(id), scope, content, kind: 'fact', sourceRefs: [{ sessionId: session.id, eventSeq: event.seq }] })
@@ -74,7 +75,7 @@ function fixture(mode: 'active' | 'shadow' | 'off', bytes = 1200, maxEvidencePas
       .filter(m => m.source.kind === 'continuum-memory').map(m => JSON.stringify(m.content)).join('')
     return { text: project(), project }
   }
-  return { add, run, checks, batches, controller, selector, session, store, labels, facets }
+  return { add, run, checks, batches, controller, selector, session, store, labels, facets, history, workContext }
 }
 
 it('nominates a distant constraint in an already matched record without duplicating its first span', async () => {
@@ -702,4 +703,428 @@ it('keeps a disputed sole quote with an explicit warning', async () => {
   expect(h.batches[0]).toContain('unbound')
   expect(text).toContain('June')
   expect(text).toContain('Attribution unconfirmed')
+})
+
+it('keeps guidance about event identity, updates and precision alongside a direct time answer', async () => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('schedule', 'The latest shuttle estimate is about 20 minutes.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const result = await h.run('When did the shuttle estimate change?')
+  expect(result.text).toContain('about 20 minutes')
+  expect(result.text).toContain('event date')
+  expect(result.text).toContain('approximate')
+})
+
+it.each([
+  ['collection', 'How many workshops did I attend?', 'distinct events', 'existing resources'],
+  ['time', 'How long after enrollment did I attend?', 'both endpoints', 'distinct events'],
+  ['preference', 'Which workshop would fit my needs?', 'existing resources', 'both endpoints'],
+  ['fact', 'What role did I have at the workshop?', 'requested role', 'distinct events'],
+] as const)('checks %s evidence without changing the selected quotes or unrelated advice', async (purpose, query, include, exclude) => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('course', 'I attended the workshop on Monday as an observer.')
+  h.selector.direct = async (_, text) => [{ text, purposes: [purpose] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ['course'], baselineIds: ['course'],
+    evaluation: { ...thresholdEvidence(['course']), annotations: [{ target: 0, kind: 'direct', ids: ['course'] }] } })
+  const { text } = await h.run(query)
+  expect(text).toContain('I attended the workshop on Monday as an observer.')
+  expect(text).toContain(include)
+  expect(text).not.toContain(exclude)
+})
+
+it.each(['active', 'shadow'] as const)('combines a collection with time and premise routes only in active mode (%s)', async (mode) => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode, scanRefs: 1 })
+  h.add('anchor', 'Orchid survey attendance was reported.')
+  h.add('noise', 'An unrelated introduction.')
+  h.add('date', 'The deadline changed on Friday.')
+  h.add('base', 'The initial reading was forty.')
+  h.add('secret', 'Private reading.', 'other')
+  h.labels.set('date', ['change', 'state'])
+  h.labels.set('base', ['result'])
+  h.labels.set('secret', ['result'])
+  h.selector.direct = async (_, text) => [{ text, purposes: ['collection', 'time', 'compare'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const calls: string[][] = []
+  h.selector.select = async (_, input) => {
+    calls.push(input.candidates.map(c => c.id))
+    return { mode: 'active', outcome: 'jev', selectedIds: ['anchor'], baselineIds: ['anchor'], evaluation: thresholdEvidence(['anchor']) }
+  }
+  const out = await h.run('Orchid survey attendance')
+  expect(calls).toEqual([mode === 'active' ? ['anchor', 'date', 'base'] : ['anchor', 'noise', 'date', 'base']])
+  expect(out.text).toContain('Orchid survey')
+  expect(out.text).not.toContain('initial reading')
+})
+
+it.each(['unknown', 'direct', 'paired'] as const)('tests operand coverage instead of counting numeric tokens (%s)', async (state) => {
+  const h = fixture('off', 4096, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('target', 'The plan changed in 2032. It covers 4 sites, 2 teams and a goal of 90 units.')
+  h.add('current', 'The team has produced 50 units.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['compare', 'collection'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = state === 'paired' ? ['target', 'current'] : ['target']
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), annotations: [
+      { target: 0, kind: state === 'paired' ? 'compare' : state === 'direct' ? 'direct' : 'undetermined', ids },
+    ] } })
+  const { text } = await h.run('What is the gap between output and the plan?')
+  expect(text.includes('both sides of the comparison')).toBe(state === 'unknown')
+  expect(text).toContain('90 units')
+  expect(text).not.toContain('40 units')
+})
+
+it.each(['one', 'both', 'direct', 'shadow', 'denied'] as const)('only asks for the missing numerical premise: %s', async (kind) => {
+  const h = fixture('off', 4096, 2, 4, undefined, undefined, { mode: kind === 'shadow' ? 'shadow' : 'active' })
+  h.add('limit', 'The reading requirement is 40 hours.')
+  h.add('progress', 'I have logged 25 hours.')
+  const ids = kind === 'both' ? ['limit', 'progress'] : ['limit']
+  h.selector.direct = async (_, text) => [{ text, purposes: ['compare'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), annotations: ids.map(id => ({ target: 0, ids: [id],
+      kind: kind === 'direct' ? 'direct' : 'undetermined' })) } })
+  const query = 'How many more hours do I still need to meet the reading requirement?'
+  const { text } = await h.run(kind === 'denied' ? 'Do not use my history. ' + query : query)
+  if (kind !== 'denied') expect(text).toContain('40 hours')
+  expect(text.includes('target and current amount')).toBe(kind === 'one')
+  expect(text.match(/history_search/gu) ?? []).toHaveLength(kind === 'one' ? 1 : 0)
+  expect(text.includes('25 hours')).toBe(kind === 'both')
+  expect(text).not.toContain('15 hours')
+})
+
+it.each(['paired', 'partial', 'unjudged'] as const)('does not turn a comparison into a shortfall (%s)', async (kind) => {
+  const h = fixture('off', 4096, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('a', 'The first train ran at 50 km/h.')
+  h.add('b', 'The second train ran at 60 km/h.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['compare'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = kind === 'partial' ? ['a'] : ['a', 'b']
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), annotations: kind === 'unjudged' ? [] : [
+      { target: 0, kind: kind === 'paired' ? 'compare' : 'supplement', ids },
+    ] } })
+  const { text } = await h.run('Which train ran faster?')
+  expect(text).toContain('50 km/h')
+  expect(text.includes('60 km/h')).toBe(kind !== 'partial')
+  expect(text).not.toContain('target minus')
+  expect(text.includes('history_search')).toBe(kind === 'partial')
+})
+
+it.each(['condition', 'counter', 'matched', 'direct'] as const)('checks a disputed or unbound role only when visible: %s', async (kind) => {
+  const h = fixture('off', 4096, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('event', 'I participated in the workshop.')
+  h.add('role', 'The coordinator was a guest.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['fact'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = ['event', 'role']
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), annotations: [
+      { target: 0, kind: 'direct', ids: ['event'] },
+      { target: 0, kind: kind === 'matched' ? 'condition' : kind, ids: ['role'] },
+      ...(kind === 'matched' ? [{ target: 0, kind: 'matches', ids }] : []),
+    ] } })
+  const { text } = await h.run('Was I the workshop coordinator?')
+  expect(text).toContain('participated')
+  expect(text).toContain('guest')
+  expect(text.includes('history_search')).toBe(kind === 'condition' || kind === 'counter')
+  expect(text.includes('contradicted premise')).toBe(kind === 'counter')
+  expect(text.includes('unbound condition')).toBe(kind === 'condition')
+})
+
+it.each(['partial', 'complete', 'unbound', 'shadow'] as const)('routes follow-up from delivered evidence only (%s)', async (state) => {
+  const h = fixture('off', 8192, 2, 4, undefined, undefined, { mode: state === 'shadow' ? 'shadow' : 'active' })
+  h.add('a', 'Orchid shipments rose by six units.')
+  h.add('b', 'Orchid shipments started at twenty units.')
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.direct = async (_, text) => [{ text, purposes: ['compare', 'time'] }]
+  h.selector.select = async () => {
+    const ids = state === 'complete' ? ['a', 'b'] : ['a']
+    return { mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+      evaluation: { ...thresholdEvidence(ids), annotations: [
+        { target: 0, kind: 'supplement', ids: ['a'] },
+        ...state === 'partial' ? [] : ['compare', 'interval'].map(kind => ({ target: 0, kind, ids: ['a', 'b'] })),
+      ] } }
+  }
+  const { text } = await h.run('Compare Orchid shipments over time')
+  expect(text).toContain('six units')
+  expect(text.includes('twenty units')).toBe(state === 'complete')
+  expect(text.includes('history_search')).toBe(state === 'partial' || state === 'unbound')
+  if (state === 'partial') {
+    expect(text).toContain('baseline')
+    expect(text).toContain('endpoint')
+    expect(text).toContain('history_read')
+  }
+})
+
+it.each([[1, 4, 0], [2, 0, 0], [2, 1, 1]])('shares one supplement allowance (%i passes, %i reads)', async (passes, reads, extras) => {
+  const h = fixture('off', 2400, passes, reads, undefined, undefined, { mode: 'active', scanRefs: 1 })
+  h.add('a', 'Orchid attendance')
+  h.add('b', 'The session moved.')
+  h.add('c', 'A second organizer participated.')
+  h.labels.set('b', ['change'])
+  h.labels.set('c', ['relationship'])
+  h.selector.direct = async (_, text) => [{ text, purposes: ['collection', 'time', 'fact'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const offered: string[][] = []
+  const select = h.selector.select.bind(h.selector)
+  h.selector.select = async (agent, input, signal) => {
+    offered.push(input.candidates.map(row => row.id))
+    return select(agent, input, signal)
+  }
+  await h.run('Orchid attendance')
+  expect(offered).toEqual([extras ? ['a', 'b'] : ['a']])
+  expect(h.batches).toEqual(offered)
+})
+
+it.each([true, false])('consolidates overlapping advice goals and handles empty selection (keep: %s)', async (keep) => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('a', 'I already use a folding stand for the camera.')
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.direct = async (_, text) => [text, 'camera'].map(t => ({ text: t, purposes: ['interaction', 'preference'] }))
+  const ids = keep ? ['a'] : []
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ['a'],
+    evaluation: { ...thresholdEvidence(ids), annotations: keep ? [{ target: 0, kind: 'undetermined', ids }] : [] } })
+  const { text } = await h.run('Any ideas on how I can position my camera?')
+  expect(text.includes('folding stand')).toBe(keep)
+  expect(text).not.toContain('speaker and response')
+  expect(text.match(/history_search/gu) ?? []).toHaveLength(keep ? 0 : 1)
+  expect(text).toContain(keep ? 'existing resources' : 'history_read')
+})
+
+it('asks for a missing operand even when all ranked candidates were dropped', async () => {
+  const h = fixture('off', 1000, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('a', 'The workshop goal was tentative.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['compare', 'collection'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: [], baselineIds: ['a'], evaluation: thresholdEvidence([]) })
+  const { text } = await h.run('How much more do I need for the workshop?')
+  expect(text).toContain('baseline')
+  expect(text).toContain('history_read')
+  expect(text).not.toContain('tentative')
+  expect(text.match(/history_search/gu)).toHaveLength(1)
+})
+
+it.each([[2, 1, true], [1, 1, false], [2, 0, false]] as const)(
+  'finds a missing duration outside the scan prefix without changing the leading source (passes %i, reads %i)', async (passes, reads, allowed) => {
+    const h = fixture('active', 2600, passes, reads, undefined, undefined, { mode: 'active', scanRefs: 1 })
+    function source(id: string, content: string, segment: number, index: number) {
+      const event = h.session.append('user/message', human(content), { surfaceOp: 'append' })
+      const ref = { sessionId: h.session.id, eventSeq: event.seq }
+      h.controller.observe(h.store.create({ id: MemoryId(id), scope: 'own', kind: 'fact', content, sourceRefs: [ref],
+        sourceTimes: [{ source: ref, role: 'user', sourceSessionIndex: segment, messageIndex: index, rawMessageIndex: index,
+          statementTime: null }] }))
+    }
+    source('place', 'I travelled through Bergen.', 1, 0)
+    source('foreign', 'It was a 9-day trip.', 2, 2)
+    source('elapsed', 'It was a 6-day trip.', 1, 2)
+    h.selector.direct = async (_, text) => [{ text, purposes: ['time', 'collection'] }]
+    h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+    const { text } = await h.run('How many days did I spend in Bergen?')
+    expect(h.batches).toEqual([allowed ? ['place', 'elapsed'] : ['place']])
+    expect(text.includes('6-day')).toBe(allowed)
+    expect(text).not.toContain('9-day')
+  })
+
+it.each([true, false])('orders only verified visible statements, not events or unverified values (%s)', async (valid) => {
+  const h = fixture('off', 2600, 2, 4, undefined, undefined, { mode: 'active' })
+  for (const [id, content, date] of [['later', 'Trail length is now about forty miles.', '2031-04-11'],
+    ['earlier', 'Trail length was 36 miles.', '2031-04-03']] as const) {
+    const ref = { sessionId: h.session.id, eventSeq: h.session.append('user/message', human(content), { surfaceOp: 'append' }).seq }
+    h.controller.observe(h.store.create({ id: MemoryId(id), kind: 'fact', scope: 'own', content, sourceRefs: [ref],
+      sourceTimes: [{ source: ref, role: 'user', sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0,
+        statementTime: { raw: valid || id === 'later' ? date : '2031-04-02', value: date, precision: 'day',
+          granularity: 'session', zone: 'unspecified' } }] }))
+  }
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time', 'compare'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ['later', 'earlier'], baselineIds: ['later', 'earlier'],
+    evaluation: thresholdEvidence(['later', 'earlier']) })
+  const { text } = await h.run('How did the trail length change?')
+  expect(text.includes('2031-04-03 (#2) → 2031-04-11 (#1)')).toBe(valid)
+  expect(text).toContain('latest estimate')
+  expect(text).toContain('target minus the current amount')
+  expect(text).toContain('both endpoints')
+  expect(text).toContain('36 miles')
+})
+
+it('nominates an observed event inside the requested window even without a literal category match', async () => {
+  const h = fixture('active', 2700, 2, 1, undefined, undefined, { mode: 'active', scanRefs: 1 })
+  h.add('start', 'Orchid records were reviewed.')
+  function add(id: string, content: string, date: string) {
+    const event = h.session.append('user/message', human(content), { surfaceOp: 'append' })
+    const source = { sessionId: h.session.id, eventSeq: event.seq }
+    h.controller.observe(h.store.create({ id: MemoryId(id), scope: 'own', content, kind: 'fact', sourceRefs: [source],
+      sourceTimes: [{ source, role: 'user', sourceSessionIndex: event.seq, messageIndex: 0, rawMessageIndex: 0,
+        statementTime: { raw: date, value: date, precision: 'day', granularity: 'session', zone: 'unspecified' } }] }))
+  }
+  add('old', 'I finished a weaving competition today.', '2030-01-05')
+  add('plan', 'I plan to attend a seminar soon.', '2030-03-09')
+  add('observed', 'I completed a ceramics intensive today.', '2030-03-08')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time', 'collection'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const seen: string[][] = []
+  h.selector.select = async (_, input) => {
+    seen.push(input.candidates.map(row => row.id))
+    return { mode: 'active', outcome: 'jev', selectedIds: ['start'], baselineIds: ['start'], evaluation: thresholdEvidence(['start']) }
+  }
+  const { text } = await h.run('Current Date: 2030/04/01\nQuestion: Put Orchid activities in order for the past month.')
+  expect(seen).toEqual([['start', 'observed']])
+  expect(text).not.toContain('ceramics')
+})
+
+it.each(['pending', 'matched', 'shadow'] as const)('keeps collection scope separate from pair arithmetic (%s)', async (state) => {
+  const h = fixture('off', 8192, 2, 4, undefined, undefined, { mode: state === 'shadow' ? 'shadow' : 'active' })
+  h.add('a', 'I completed the studio course on Friday.')
+  h.add('b', 'I also attended a studio session.')
+  h.add('private', 'A private studio visit.', 'other')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time', 'collection'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = ['b', 'a']
+  const pending = state !== 'matched'
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), collections: [{ target: 0, inspected: 2, complete: true,
+      matched: pending ? ['a'] : ids, pending: pending ? ['b', 'private'] : [] }],
+    annotations: [{ target: 0, kind: 'add', ids: ['a', 'b'] }, { target: 0, kind: 'average', ids: ['a', 'b'] },
+      ...(pending ? [{ target: 0, kind: 'membership-unresolved', ids: [] }] : [])] } })
+  const { text } = await h.run('How many studio sessions did I attend this month?')
+  expect(text).toContain('completed the studio course')
+  expect(text).toContain('also attended a studio session')
+  expect(text).not.toContain('private')
+  expect(text.includes('Goal 1: add with excerpt 1')).toBe(state !== 'pending')
+  expect(text.includes('Goal 1: average with excerpt 1')).toBe(state === 'shadow')
+  expect(text.includes('Goal 1: verify membership')).toBe(state === 'pending')
+  if (state === 'pending') {
+    expect(text).not.toContain('latest estimate')
+    expect(text).toContain('verify membership and event date')
+    expect(text.indexOf('verify membership')).toBeLessThan(text.indexOf('also attended'))
+    expect(text.match(/verify membership/gu)).toHaveLength(1)
+  }
+})
+
+it.each([460, 4096])('keeps membership local to each goal without displacing quotes (%i bytes)', async (bytes) => {
+  const h = fixture('off', bytes, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('a', 'Studio session: 35 minutes.')
+  h.add('b', 'Studio session: 45 minutes.')
+  h.selector.direct = async () => [
+    { text: 'How many studio sessions this week?', purposes: ['time', 'collection'] },
+    { text: 'Average studio session duration?', purposes: ['collection'] },
+  ]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = ['a', 'b']
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), collections: [
+      { target: 0, inspected: 2, complete: true, matched: ['a'], pending: ['b'] },
+      { target: 1, inspected: 2, complete: true, matched: ids, pending: [] },
+    ], annotations: [{ target: 0, kind: 'add', ids }, { target: 1, kind: 'average', ids }] } })
+  const { text } = await h.run('How many studio sessions this week? Average studio session duration?')
+  expect(text).toContain('35 minutes')
+  expect(text).toContain('45 minutes')
+  expect(text).not.toContain('Goal 1: add')
+  expect(text).not.toContain('Goal 2: verify membership')
+  if (bytes === 4096) {
+    expect(text).toContain('Goal 1: verify membership')
+    expect(text).toContain('Goal 2: average with excerpt 2')
+  }
+})
+
+it.each(['current', 'exact'] as const)('uses the requested precision without proposing a sum or interval (%s)', async (purpose) => {
+  const h = fixture('off', 4000, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('a', 'My current balance is about 64 credits.')
+  h.add('b', 'My balance was 50 credits before the update.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time', purpose] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const { text } = await h.run('What is my balance?')
+  expect(text).toContain(purpose === 'current' ? 'latest applicable report' : 'last confirmed value')
+  expect(text).toContain('64 credits')
+  expect(text).toContain('50 credits')
+  expect(text).not.toContain('both endpoints')
+  expect(text).not.toContain('counting unit')
+})
+
+it('keeps the original bounded collection scan and source-first presentation without supplemental cues', async () => {
+  const h = fixture('off', 4096, 2, 4, undefined, undefined, { mode: 'active', scanRefs: 1, supplementalCues: false })
+  h.add('anchor', 'Orchid survey attendance was reported.')
+  h.add('noise', 'An unrelated introduction.')
+  h.add('date', 'The deadline changed on Friday.')
+  h.labels.set('date', ['change', 'state'])
+  h.selector.direct = async (_, text) => [{ text, purposes: ['collection', 'time', 'compare'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const calls: string[][] = []
+  h.selector.select = async (_, input) => {
+    calls.push(input.candidates.map(c => c.id))
+    return { mode: 'active', outcome: 'jev', selectedIds: ['anchor'], baselineIds: ['anchor'], evaluation: thresholdEvidence(['anchor']) }
+  }
+  const out = await h.run('Orchid survey attendance')
+  expect(calls).toEqual([['anchor']])
+  expect(out.text).toContain('Orchid survey attendance was reported.')
+  expect(out.text).toContain('Use today only if the question is relative to now')
+  expect(out.text).not.toContain('If still needed')
+  expect(out.text).not.toContain('target minus')
+})
+
+it.each(['empty', 'direct', 'denied', 'control'] as const)('checks a missed resource without undoing a rejection (%s)', async (kind) => {
+  const plan = { mode: 'active' as const, supplementalCues: false, verifyPremises: kind !== 'control' }
+  const h = fixture('active', 3000, 2, 4, undefined, undefined, plan)
+  h.add('resource', 'My hiking jacket already has a detachable lining.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['preference'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = kind === 'direct' ? ['resource'] : []
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ['resource'],
+    evaluation: { ...thresholdEvidence(ids), annotations: ids.length ? [{ target: 0, kind: 'direct', ids }] : [] } })
+  const { text } = await h.run(kind === 'denied' ? 'Do not use history. Any tips?' : 'Any tips for hiking in wet weather?')
+  expect(text.includes('detachable lining')).toBe(kind === 'direct')
+  expect(text.includes('assistant suggestion')).toBe(kind === 'empty')
+  expect(text.includes('history_read')).toBe(kind === 'empty')
+})
+
+it('marks a disputed contribution without dropping either source or letting a combined total count twice', async () => {
+  const h = fixture('active', 4000, 2, 4, undefined, undefined, { mode: 'active', supplementalCues: false, verifyPremises: true })
+  h.add('a', 'I sold 18 units in May.')
+  h.add('b', 'The team sold 100 units in May.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['collection'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const ids = ['a', 'b']
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids,
+    evaluation: { ...thresholdEvidence(ids), collections: [{ target: 0, inspected: 2, complete: true, matched: ['a'], pending: ['b'] }],
+      annotations: [{ target: 0, kind: 'add', ids }] } })
+  const { text } = await h.run('How many units did I sell in total?')
+  expect(text).toContain('18 units')
+  expect(text).toContain('100 units')
+  expect(text).not.toContain('add with excerpt')
+  expect(text).toContain('verify membership')
+  expect(text).toContain('personal share')
+})
+
+it.each(['user', 'assistant', 'background'] as const)('nominates only live first-hand evidence after actual selection (%s)', async (role) => {
+  const h = fixture('active', 3000, 2, 4, undefined, () => ({}), { mode: 'active', supplementalCues: false, verifyPremises: true })
+  const content = 'The train left on Tuesday.'
+  const event = h.session.append('user/message', human(content), { surfaceOp: 'append' })
+  const source = { sessionId: h.session.id, eventSeq: event.seq }
+  h.controller.observe(h.store.create({ id: MemoryId('train'), kind: 'fact', content, scope: 'own', sourceRefs: [source],
+    sourceTimes: [{ source, role: role === 'assistant' ? 'assistant' : 'user', sourceSessionIndex: 0, messageIndex: 0,
+      rawMessageIndex: 0, statementTime: null }] }))
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ['train'], baselineIds: ['train'],
+    evaluation: { ...thresholdEvidence(['train']), annotations: [
+      { target: 0, kind: role === 'background' ? 'background' : 'supplement', ids: ['train'] },
+    ] } })
+  expect((await h.run('How long between the train departure and arrival?')).text).toContain(content)
+  const { session, history, workContext } = h
+  for (let step = 1; step <= 6; step++) {
+    const point = { turn: 1, step }
+    session.append('step/start', point)
+    history.project(session, session.deriveMessages(), point)
+    const prefixEnd = session.snapshotEvents().at(-1)!.seq
+    const call = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+    const message = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text: 'Searching.' }] })
+    const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+    session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: call.seq, settlementSeq: reply.seq })
+    session.append('step/end', point)
+  }
+  const point = { turn: 1, step: 7 }
+  const groups = history.olderEvidence(session, session.deriveMessages(), point, workContext)
+  history.bindWork(session, { ...point, groups, current: () => true, budgetChoice: 'increase' })
+  expect(history.project(session, session.deriveMessages(), point).some(row => row.source.kind === 'continuum-memory')).toBe(role === 'user')
 })

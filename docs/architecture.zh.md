@@ -128,7 +128,7 @@ turn/end
 
 会话日志是模型所见上下文的来源。`deriveMessages()` 从中投影出模型历史。每个 `assistant/message` 都嵌入产生其组装内容的精确紧凑带时间 stream；`assistant/attempt` 保留已到达 settlement 的失败、重试、取消与 stream error attempt，且不添加模型历史。fork、恢复、transcript（文本记录）、遥测与持久化都从这些持久 settlement 派生，实时 UI 增量则来自 `agent/assistant-stream`；如果进程在 settlement 前硬中断，则不会留下持久 attempt stream（见[决策](../.agents/notes/implemented/architecture/2026-09-01-v2-embedded-assistant-streams.zh.md)）。
 
-模型已输出内容后发生超时或传输故障时，循环会记录这次未完成的尝试并结束当前轮，不会从头生成；见[失败与取消](../packages/core/agent-loop/README.zh.md#failure-and-cancellation)。
+模型开始输出后遇到超时或传输故障，循环只把这次尝试写入日志，默认结束当前轮。运行配置可允许在提供方的常规重试预算内，最多重试当前模型请求两次；见[失败与取消](../packages/core/agent-loop/README.zh.md#failure-and-cancellation)。
 
 AgentLoop 可通过可选的 `ctx.requestHistory` 服务为单次请求选择历史视图；未挂载时直接使用 `deriveMessages()`。`NativeRequestHistory` 是原样透传提供方。提供方保留既有事件与消息对象，可以追加仅日志的投影证据，通过 `allowsSummaryCompaction()` 告知自动压力／溢出恢复是否兼容摘要替换，并通过 `assertRequestFits()` 在 dispatch 前校验完整请求。
 

@@ -5,6 +5,7 @@
   config:
     endpoint: !!js 'process.env.JEV_ENDPOINT?.trim()'
     model: !!js 'process.env.JEV_MODEL?.trim()'
+    timeoutMs: !!js 'process.env.APUS_LONG_TASK === "1" ? Number(process.env.APUS_LONG_JEV_TIMEOUT_MS ?? 45000) : undefined'
     apiKeyEnv: JEV_API_KEY
     protocol: !!js 'process.env.JEV_PROTOCOL?.trim() || "openjev"'
     questionsPerRequest: 4
@@ -34,6 +35,7 @@
     mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
     admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "user-message"'
     candidatePool: hybrid
+    maxPostingRows: !!js 'Number(process.env.CONTINUUM_MEMORY_MAX_POSTING_ROWS ?? 1000)'
     userPartition: !!js 'process.env.CONTINUUM_MEMORY_USER_PARTITION?.trim()'
     indexPath: !!js 'process.env.CONTINUUM_MEMORY_INDEX_PATH?.trim()'
     conflict: { presentation: true }
@@ -43,6 +45,8 @@
     evidenceCoverageMode: active
     evidencePlan:
       mode: active
+      verifyPremises: !!js 'process.env.CONTINUUM_VERIFY_PREMISES !== "0"'
+      supplementalCues: !!js 'process.env.CONTINUUM_SUPPLEMENTAL_CUES === "1"'
       scanRefs: 200
       pointBudget: 16
       maxRetainedRefs: 200
@@ -53,6 +57,7 @@
       maxBytes: 16384
       maxAgeMs: 86400000
       advice: true
+      longTaskEvidence: !!js 'process.env.CONTINUUM_WORK_CHAIN === undefined ? (process.env.APUS_LONG_TASK === "1" ? true : undefined) : process.env.CONTINUUM_WORK_CHAIN === "1"'
       recallBudgetRanges: true
       historyRetainRange: { min: 4096, max: 16384 }
     maxEvidencePasses: 2
@@ -74,9 +79,10 @@
     workDecision:
       mode: active
       maxQuestions: 128
-      maxWaitMs: 4000
+      maxWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_WORK_MAX_WAIT_MS ?? 4000)'
       logOdds: 2
       ruleVersion: work-v1
+    recallPacing: !!js 'process.env.APUS_LONG_TASK === "1" ? ({ initialMs: 45000, refillMs: 600, minimumMs: 12000 }) : undefined'
     recallClock: !!js 'process.env.CONTINUUM_JEV_RECALL_CLOCK ?? "elapsed"'
     maxRecallQuestions: !!js 'process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS === undefined ? undefined : Number(process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS)'
     batchTagScoring: true
@@ -85,6 +91,8 @@
     batchTagConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_BATCH_TAG_CONCURRENCY ?? 4)'
     relevanceConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RELEVANCE_CONCURRENCY ?? 2)'
     compactNativeTags: true
+    nativeWriteFacets: !!js 'process.env.CONTINUUM_JEV_NATIVE_WRITE_FACETS === "1"'
+    compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
     tagsPath: !!js 'process.env.CONTINUUM_MEMORY_TAGS_PATH || "/workspace/packages/experimental/continuum-jev/config/l1-memory-tags-interface-children.json"'
     evidenceSelection: true
     protectLexicalRecall: true

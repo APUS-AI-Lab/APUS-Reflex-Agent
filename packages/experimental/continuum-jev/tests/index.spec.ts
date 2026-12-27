@@ -39,15 +39,28 @@ function fake(probabilities = [0.1, 0.9]): ContinuumJev & { calls: JevRequest[] 
   }
 }
 
-async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768, failFirst = false) {
+async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768,
+  failFirst: boolean | 'local' | 'provider' = false,
+  limits: Pick<ContinuumJevConfig, 'recallTimeoutMs' | 'maxRecallQuestions' | 'recallPacing'> & { recallClock?: 'active-time' } = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
   const session = ctx.sessions.create(SessionId('step-budget'))
   const provider = fake()
   const responses: Record<string, string> = { maxTotalBytes: 'increase', maxRefs: 'decrease' }
-  provider.decide = async (request) => {
+  provider.decide = async (request, signal) => {
     provider.calls.push(request)
+    if (failFirst === 'local' && !request.questions.work) return fake([0.95, 0.1]).decide(request)
+    if (failFirst === 'local' && request.questions.work) {
+      return new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(signal.reason instanceof Error ? signal.reason : new Error('Interrupted work'))
+        }, { once: true })
+      })
+    }
+    if (failFirst === 'provider' && request.questions.work) {
+      return { kind: 'unknown', spec: provider.resolve(request), failure: { code: 'timeout', message: 'Service timeout' } }
+    }
     if (failFirst && provider.calls.length === 1) throw new Error('Service unavailable')
     const answers = Object.fromEntries(Object.entries(request.questions).map(([name, question]) => {
       if (question.type !== 'choice') throw new Error('Expected a choice question')
@@ -70,7 +83,8 @@ async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = '
     read: async (offset: number, length: number) => ({ events: session.snapshotEvents().slice(offset, offset + length) }),
     [Symbol.asyncDispose]: async () => {},
   }) } as never)
-  await ctx.plugin(ContinuumJevPlugin, { ...activeConfig, maxQueryChars: 80, maxRequestBytes,
+  await ctx.plugin(ContinuumJevPlugin, { ...activeConfig, ...limits, maxQueryChars: 80, maxRequestBytes,
+    ...(typeof failFirst === 'string' ? { timeoutMs: 5000, evidenceSelection: true } : {}),
     workDecision: { mode, maxQuestions, maxWaitMs: 3000, ruleVersion: 'scope-test', logOdds: 1 } })
   const selector = ctx.get('continuumMemorySelector')!
   const agent = { session } as Agent
@@ -89,7 +103,7 @@ async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = '
       ...(extra.history ? { historyBudget: { min: 4096, base: 8192, max: 16384 } } : {}),
     }, signal)
   }
-  return { provider, responses, auth, signal, selector, agent, used, ask }
+  return { ctx, provider, responses, auth, signal, selector, agent, used, ask }
 }
 
 describe('bounded recall decisions', () => {
@@ -123,6 +137,78 @@ describe('bounded recall decisions', () => {
     h.responses.maxRefs = 'increase'
     expect((await h.ask({ maxRefs: range }))?.recallChoices).toEqual({ maxRefs: 'increase' })
     expect(h.provider.calls).toHaveLength(3)
+  })
+
+  it('resumes paced work on fresh evidence only after the step ends without refunding a timeout', async () => {
+    const h = await budgetFixture(2, 'active', 32768, 'local', {
+      recallTimeoutMs: 30000, recallClock: 'active-time', maxRecallQuestions: 128,
+      recallPacing: { initialMs: 10000, refillMs: 3000, minimumMs: 1000 },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = h.ask({})
+      await vi.advanceTimersByTimeAsync(3001)
+      expect(await first).toBeUndefined()
+      const decide = vi.spyOn(h.ctx.get('jev')!, 'decide').mockImplementation(async request => ({
+        kind: 'unknown', spec: h.provider.resolve(request), failure: { code: 'transport', message: 'offline' },
+      }))
+      expect(await h.ask({}, { repeat: true })).toBeUndefined()
+      h.agent.session.append('step/end', { turn: 1, step: 1 })
+      expect(await h.ask({}, { repeat: true })).toBeUndefined()
+      expect(decide).not.toHaveBeenCalled()
+      await h.ask({})
+      expect(decide).toHaveBeenCalledTimes(1)
+      h.agent.session.append('step/end', { turn: 1, step: 2 })
+      await h.ask({})
+      expect(decide).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['local', 'provider'] as const)('isolates only a local work deadline from recall (%s)', async (failure) => {
+    const h = await budgetFixture(12, 'active', 32768, failure)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const work = h.ask({})
+      await vi.advanceTimersByTimeAsync(3001)
+      expect(await work).toBeUndefined()
+      expect(await h.ask({})).toBeUndefined()
+      expect(h.provider.calls).toHaveLength(1)
+      if (!h.selector.direct) throw new Error('Missing direction classifier')
+      const targets = await h.selector.direct(h.agent, h.auth.query, 'check', h.auth.current, h.signal)
+      const result = await h.selector.select(h.agent, input, h.signal)
+      if (failure === 'provider') {
+        expect(targets).toBeUndefined()
+        expect(result.failure).toBe('question-budget')
+        expect(h.provider.calls).toHaveLength(1)
+      } else {
+        expect(targets?.length).toBeGreaterThan(0)
+        expect(h.provider.calls[1]?.questions).toHaveProperty('d0_fact')
+        expect(h.provider.calls[2]?.questions).toHaveProperty('m0')
+        expect(result.outcome).toBe('jev')
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['stopped', 'deadline', 'question-budget'] as const)('identifies a blocked recall without sending the query: %s', async (reason) => {
+    const h = await budgetFixture(12, 'active', 32768, reason === 'stopped' ? 'provider' : 'local',
+      { recallTimeoutMs: 30000, maxRecallQuestions: 1 })
+    if (!h.selector.direct) throw new Error('Missing direction classifier')
+    const direct = () => h.selector.direct?.(h.agent, h.auth.query, 'probe', h.auth.current, h.signal)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const log = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      if (reason === 'stopped') await h.ask({})
+      vi.stubEnv('DSH_HISTORY_DIAGNOSTICS', '0')
+      expect(await direct()).toBeUndefined()
+      expect(log.mock.calls.some(([line]) => String(line).includes('DSH_MEMORY_QUERY'))).toBe(false)
+      if (reason === 'deadline') clock.mockReturnValue(30001)
+      vi.stubEnv('DSH_HISTORY_DIAGNOSTICS', '1')
+      expect(await direct()).toBeUndefined()
+      expect(h.provider.calls).toHaveLength(reason === 'stopped' ? 1 : 0)
+      const output = log.mock.calls.map(([line]) => String(line)).find(line => line.startsWith('DSH_MEMORY_QUERY '))
+      expect(output).toContain(`"reason":"${reason}"`)
+      expect(output).not.toContain(h.auth.query)
+    } finally { vi.unstubAllEnvs(); clock.mockRestore(); log.mockRestore() }
   })
 
   it('rejects a missing option without retrying work, and releases the stop on a new turn', async () => {
@@ -234,7 +320,7 @@ describe('Continuum coverage-preserving relevance', () => {
     const jev = fake()
     await selectContinuumMemory(jev, { ...activeConfig, selection: 'rank', evidenceSelection: true, maxQueryChars: 80 },
       { query, targets: goals, candidates: [first] })
-    expect(jev.calls[0]?.state).toMatchObject({ query: expect.stringContaining('exclude archived units?') })
+    expect(jev.calls[0]?.state).toHaveProperty('query', expect.stringContaining('exclude archived units?'))
   })
 
   it('omits auxiliary quotes before sacrificing an otherwise affordable keep decision', async () => {
@@ -310,6 +396,99 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(provider.calls[0]?.questions.m1).toBeDefined()
   })
 
+  it('asks about partial evidence and distinguishes changed facts, precision and personal constraints before a keep vote', async () => {
+    const query = 'What changed in my monthly costs, and which option would you recommend?'
+    const targets = [{ text: query, purposes: ['time', 'compare', 'preference'] }]
+    const provider = fake()
+    await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      evidencePlan: true, query, targets, candidates: [
+        { ...first, role: 'user', excerpt: 'My old rate was 42 units.' },
+        { ...second, role: 'user', excerpt: 'It is now about 50 units.' },
+      ],
+    })
+    const question = provider.calls[0]?.questions.m0
+    expect(question?.instructions).toContain('earlier value')
+    expect(question?.instructions).toContain('need not answer the whole question')
+    expect(question).toHaveProperty('criteria.keep', expect.stringContaining('existing resource'))
+    expect(question).toHaveProperty('criteria.drop', expect.stringContaining('no independent contribution'))
+  })
+
+  it.each([true, false])('pairs an update and its distant premise within one nominated point (plan: %s)', async (evidencePlan) => {
+    const provider = fake()
+    const query = 'Compare the current readings with the original values.'
+    const candidates: MemorySelectionCandidate[] = [
+      { ...first, role: 'user', excerpt: 'It increased by six.', date: '2031-03-12', pointRanks: [{ point: 1, rank: 1 }] },
+      { ...second, excerpt: 'A different task.', pointRanks: [{ point: 2, rank: 1 }] },
+      { ...second, id: MemoryId('noise'), excerpt: 'A new notebook.' },
+      { ...second, id: MemoryId('origin'), role: 'user', excerpt: 'Initially forty units.', date: '2031-01-01',
+        pointRanks: [{ point: 1, rank: 2 }] },
+      { ...second, id: MemoryId('other'), role: 'user', excerpt: 'Unrelated item.', date: '2031-04-01',
+        pointRanks: [{ point: 2, rank: 2 }] },
+    ]
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets: [{ text: query, purposes: ['time', 'compare'] }], candidates, evidencePlan })
+    const instructions = provider.calls[0]?.questions.m0?.instructions ?? ''
+    expect(instructions.includes('Initially forty units.')).toBe(evidencePlan)
+    expect(instructions).not.toContain('Unrelated item.')
+    expect(instructions.match(/Initially forty units/gu) ?? []).toHaveLength(evidencePlan ? 1 : 0)
+    expect(provider.calls.flatMap(call => Object.keys(call.questions))).toEqual(['m0', 'm1', 'm2', 'm3', 'm4'])
+    expect(result.selectedIds).toEqual([])
+  })
+
+  it('uses an original conversation neighbour even when ranked far apart and no subquery was nominated', async () => {
+    const provider = fake()
+    const query = 'How long did the climbing course last?'
+    const candidates = [
+      { ...first, role: 'user' as const, excerpt: 'I attended the climbing course.', origin: { group: 'same', position: 4 } },
+      { ...second, excerpt: 'An unrelated lecture.' },
+      { ...second, id: MemoryId('other'), role: 'user' as const, excerpt: 'It took nine days.', origin: { group: 'other', position: 6 } },
+      { ...second, id: MemoryId('duration'), role: 'user' as const, excerpt: 'It lasted six days.', origin: { group: 'same', position: 6 } },
+    ]
+    await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets: [{ text: query, purposes: ['time'] }], candidates, evidencePlan: true })
+    const prompt = provider.calls[0]?.questions.m0?.instructions
+    expect(prompt).toContain('It lasted six days.')
+    expect(prompt).not.toContain('nine days')
+    expect(JSON.stringify(provider.calls)).not.toContain('"group":"same"')
+  })
+
+  it.each(['default', 'keep', 'drop', 'certain', 'budget', 'foreign', 'failure'] as const)(
+    'checks one uncertain personal premise with new context only when eligible (%s)', async (scenario) => {
+      const provider = fake()
+      const query = 'Would an evening course fit my schedule?'
+      const candidates = [
+        { ...first, role: 'user' as const, excerpt: 'I often work late.', origin: { group: 'own', position: 0 } },
+        { ...second, excerpt: 'A public notice.' },
+        { ...second, id: MemoryId('detour'), excerpt: 'A generic timetable.' },
+        { ...second, id: MemoryId('context'), role: 'user' as const, excerpt: 'My shift ends after sunset.',
+          origin: { group: scenario === 'foreign' ? 'another' : 'own', position: 2 } },
+      ]
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const check = provider.calls.length > 1
+        if (check && scenario === 'failure') throw new Error('unavailable')
+        const answers = Object.fromEntries(Object.keys(request.questions).map((key) => {
+          const keep = check ? (scenario === 'keep' ? 0.92 : 0.1) : key === 'm0' && scenario !== 'certain' ? 0.48 : 0.01
+          return [key, { type: 'choice' as const, choice: keep > 0.5 ? 'keep' : 'drop', confidence: Math.max(keep, 1 - keep),
+            probabilities: { keep, drop: 1 - keep } }]
+        }))
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+        maxRecallQuestions: scenario === 'budget' ? 4 : 5 },
+      { query, targets: [{ text: query, purposes: ['preference'] }], candidates, ...(scenario === 'default' ? {} : { reviewUncertain: true }), evidencePlan: true })
+      expect(result.selectedIds).toEqual(scenario === 'keep' ? ['a'] : [])
+      const review = ['keep', 'drop', 'failure'].includes(scenario)
+      expect(provider.calls).toHaveLength(review ? 2 : 1)
+      expect(provider.calls[0]?.questions.m0?.instructions).not.toContain('after sunset')
+      if (review) {
+        expect(JSON.stringify(provider.calls[1])).toContain('after sunset')
+        expect(Object.keys(provider.calls[1]!.questions)).toHaveLength(1)
+      }
+      if (scenario === 'failure') expect(result.failure).toBeDefined()
+      if (scenario === 'keep') expect(result.evaluation.questionBindings).toContainEqual({ key: 'review_m0', stage: 'relevance', candidateId: 'a' })
+    })
+
   it('does not attach an unrelated neighbor to a fact-only keep/drop question', async () => {
     const query = 'Which batch had a valid calibration?'
     const provider = fake()
@@ -379,6 +558,27 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(await selector.direct?.(agent, query, 'points', () => true, signal, scope, 12)).toBeDefined()
     expect(Object.keys(provider.calls.at(-1)!.questions)).toContain('n0_0')
     expect(Object.keys(provider.calls.at(-1)!.questions).length).toBeLessThanOrEqual(12)
+  })
+
+  it('asks which necessary comparison input a kept source supports before decoding uncertain votes', async () => {
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers = Object.fromEntries(Object.keys(request.questions).map(key => [key, key === 'm0'
+        ? { type: 'choice' as const, choice: 'keep', confidence: 0.95, probabilities: { keep: 0.95, drop: 0.05 } }
+        : { type: 'noul' as const, noul: 0.5 }]))
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const query = 'How many more hours do I need?'
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      query, targets: [{ text: query, purposes: ['compare'] }], evidencePlan: true,
+      candidates: [{ ...first, excerpt: 'The requirement is thirty hours.', role: 'user' }],
+    })
+    expect(result.selectedIds).toEqual(['a'])
+    expect(result.evaluation.annotations).toContainEqual({ target: 0, ids: ['a'], kind: 'undetermined' })
+    expect(provider.calls.flatMap(call => Object.keys(call.questions))).toHaveLength(6)
+    expect(provider.calls[1]?.questions.q0_supplement0?.instructions).toContain('one operand')
+    expect(provider.calls[1]?.questions.q0_direct0?.instructions).toContain('both operands')
   })
 
   it('uses a cross-batch premise and a bound earlier observation before deciding what to keep', async () => {
@@ -1343,6 +1543,129 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(latestContinuumMemoryDecision(session.snapshotEvents())).toEqual(event.data)
     expect(event.data.evaluation?.response).toEqual(result.evaluation.response)
     expect(provider.calls).toHaveLength(1)
+  })
+
+  it.each(['direction', 'ranking', 'classification', 'transport'] as const)(
+    'keeps a failed %s isolated without replaying the request or bypassing service refusal', async (stage) => {
+      const h = await budgetFixture(12, 'active', 32768, 'local', {
+        recallTimeoutMs: 30000, recallClock: 'active-time', maxRecallQuestions: 128,
+        recallPacing: { initialMs: 10000, refillMs: 3000, minimumMs: 1000 },
+      })
+      const decide = vi.spyOn(h.ctx.get('jev')!, 'decide').mockImplementation(async (request) => {
+        const spec = h.provider.resolve(request)
+        if (stage === 'classification' && request.questions.m0) return fake([0.95, 0.1]).decide(request)
+        return { kind: 'unknown', spec, failure: { code: stage === 'transport' ? 'transport' : 'timeout', message: 'fixture' } }
+      })
+      const begin = () => h.selector.beginRecall!(h.agent, 1)
+      const direct = () => h.selector.direct!(h.agent, h.auth.query, 'next', h.auth.current, h.signal)
+      const close = begin()
+      if (stage === 'ranking' || stage === 'classification') {
+        const result = await h.selector.select(h.agent, { ...input, targets: [{ text: input.query, purposes: ['fact'] }] }, h.signal)
+        if (stage === 'classification') {
+          expect(result.selectedIds).toEqual(['a'])
+          expect(result.evaluation?.classification).toMatchObject({ kind: 'fallback', reason: 'provider-error' })
+        } else expect(result.failure).toBe('timeout')
+      } else expect(await direct()).toBeUndefined()
+      const count = decide.mock.calls.length
+      expect(await direct()).toBeUndefined()
+      expect(decide).toHaveBeenCalledTimes(count)
+      close()
+      h.agent.session.append('step/end', { turn: 1, step: 1 })
+      decide.mockRestore()
+      const finish = begin()
+      const next = await direct()
+      if (stage === 'transport') expect(next).toBeUndefined()
+      else expect(next?.length).toBeGreaterThan(0)
+      finish()
+    },
+  )
+
+  it('does not postpone an affordable short read before the first exhausted interval', async () => {
+    const h = await budgetFixture(12, 'active', 32768, 'local', {
+      recallTimeoutMs: 360000, recallClock: 'active-time', maxRecallQuestions: 4096,
+      recallPacing: { initialMs: 45000, refillMs: 600, minimumMs: 12000 },
+    })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    try {
+      const first = h.selector.beginRecall!(h.agent, 1)
+      clock.mockReturnValue(30000)
+      expect(first()).toBe(15000)
+      h.agent.session.append('step/end', { turn: 1, step: 1 })
+      const second = h.selector.beginRecall!(h.agent, 1)
+      expect(await h.selector.direct!(h.agent, h.auth.query, 'second', h.auth.current, h.signal)).toBeDefined()
+      second()
+    } finally { clock.mockRestore() }
+  })
+
+  it('saves enough credit after starvation and still permits short reads after recovery', async () => {
+    const h = await budgetFixture(12, 'active', 32768, 'local', {
+      recallTimeoutMs: 360000, recallClock: 'active-time', maxRecallQuestions: 4096,
+      recallPacing: { initialMs: 45000, refillMs: 600, minimumMs: 12000 },
+    })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const read = () => h.selector.beginRecall!(h.agent, 1)
+    const step = (n: number) => h.agent.session.append('step/end', { turn: 1, step: n })
+    const direct = () => h.selector.direct!(h.agent, h.auth.query, 'sample', h.auth.current, h.signal)
+    try {
+      const first = read()
+      clock.mockReturnValue(45000)
+      expect(first()).toBe(0)
+      for (let n = 1; n <= 20; n++) step(n)
+      const early = read()
+      expect(await direct()).toBeUndefined()
+      expect(h.provider.calls).toHaveLength(0)
+      expect(early()).toBe(12000)
+      for (let n = 21; n <= 75; n++) step(n)
+      const full = read()
+      expect(await direct()).toBeDefined()
+      clock.mockReturnValue(75000)
+      expect(full()).toBe(15000)
+      step(76)
+      const low = read()
+      expect(await direct()).toBeUndefined()
+      low()
+      for (let n = 77; n <= 105; n++) step(n)
+      const next = read()
+      expect(await direct()).toBeDefined()
+      clock.mockReturnValue(76000)
+      expect(next()).toBe(32000)
+      step(106)
+      const short = read()
+      expect(await direct()).toBeDefined()
+      short()
+    } finally { clock.mockRestore() }
+  })
+
+  it('paces active reads across completed steps without granting another turn budget', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ContinuumJevPlugin, { ...activeConfig, recallTimeoutMs: 100, recallClock: 'active-time',
+      maxRecallQuestions: 64, recallPacing: { initialMs: 40, refillMs: 20, minimumMs: 20 } })
+    const session = ctx.sessions.create(SessionId('paced'))
+    const agent = { session } as Agent
+    const selector = ctx.get('continuumMemorySelector')!
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const read = () => selector.beginRecall!(agent, 1)
+    const step = (n: number) => session.append('step/end', { turn: 1, step: n })
+    try {
+      session.append('turn/start', { turn: 1 })
+      const finish = read()
+      clock.mockReturnValue(40)
+      expect(finish()).toBe(0)
+      expect(read()()).toBe(0)
+      step(1)
+      expect(read()()).toBe(20)
+      step(1)
+      expect(read()()).toBe(20)
+      for (let n = 2; n <= 500; n++) step(n)
+      expect(read()()).toBe(60)
+      const last = read()
+      clock.mockReturnValue(100)
+      expect(last()).toBe(0)
+      step(501)
+      expect(read()()).toBe(0)
+    } finally { clock.mockRestore() }
   })
 
   it.each([30000, 180000])('charges only the union of read intervals against %i ms', async (recallTimeoutMs) => {

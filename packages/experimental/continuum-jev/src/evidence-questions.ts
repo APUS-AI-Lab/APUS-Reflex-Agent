@@ -124,8 +124,23 @@ export function boundedGoal(text: string, limit: number): string {
   return `${text.slice(0, head)}…[omitted ${head}:${tail}]…${text.slice(tail)}`
 }
 
+// A snapshot is one reported attribute, not the number of statements that mention it.
+function snapshotPurpose(text: string): 'current' | 'exact' | undefined {
+  const aggregate = /\b(?:all|total|combined|each|across|average|sum|how often|how long|since|between|change[ds]?|compared|versus)\b/iu
+  if (asksForInterval(text) || aggregate.test(text)
+    || /合计|总共|一共|累计|分别|各自|所有|平均|多久|几次|多少次|变化|相比|期间/iu.test(text)) return undefined
+  if (/\b(?:last|latest|most recent) (?:confirmed|verified|exact|recorded exact)\b|(?:最后一次|最近|最新).{0,6}(?:确认|核实|精确)/iu.test(text)) {
+    return 'exact'
+  }
+  const now = /\b(?:now|currently|at present|current|latest)\b|当前|现在|目前|最新/iu.test(text)
+  const attribute = /\b(?:do (?:I|we|you) have|does \w+ have|what(?:'s| is| was) (?:my|our|the|its)|my current)\b/iu.test(text)
+    || /(?:现在|目前|当前|最新).{0,18}(?:是|有|多少|几)/iu.test(text)
+  if (now && attribute && !/\b(?:last|past|during|per|did|should|will|would|need)\b|上周|上月|过去|应该|需要/iu.test(text)) return 'current'
+  return undefined
+}
+
 /** Suggest extra checks, never a decision to keep a source or assume a fact. */
-function purposeCues(text: string): string[] {
+function purposeCues(text: string, planned: boolean): string[] {
   const kind = evidenceKind(text)
   const cues = new Set<string>()
   if (kind === 'preference' || /\b(?:what would you (?:do|choose)|help me choose|best for me)\b|适合我|帮我选/iu.test(text)) cues.add('preference')
@@ -134,6 +149,22 @@ function purposeCues(text: string): string[] {
     || /\b(?:before|after|since|until|earliest|latest|as of)\b|此前|之后|截至|最早|最晚/iu.test(text)) cues.add('time')
   if (kind === 'count' || /\b(?:list all|how often|total|altogether|combined|across all)\b|列出全部|合计|总共|总数/iu.test(text)
     || (kind === 'measurement' && /\b(?:across|all|each|combined)\b|全部|各个|所有/iu.test(text))) cues.add('collection')
+  if (planned) {
+    // Infer requirements, never a missing value, identity or search phrase.
+    if (/\b(?:ideas? (?:on |for )?how I|good idea (?:for me )?to|would (?:it|this|that) (?:suit|help) me)\b|我适不适合|我该不该/iu.test(text)) {
+      cues.add('preference')
+    }
+    if (/\b(?:how (?:much|many)\b.*\b(?:more|left|remaining|need to|save)|shortfall|remainder)\b|还(?:需|差|剩)|尚缺/iu.test(text)) {
+      cues.add('compare')
+    }
+    if (/\b(?:days?|weeks?|months?|years?) ago\b|\b(?:last|previous|past) (?:week|month|year)\b|[天周月年]前|上(?:周|个月|月)/iu.test(text)) {
+      cues.add('time')
+    }
+    if (/\b(?:in (?:chronological )?order|order of|earliest to latest|latest to earliest)\b|按.{0,6}顺序|先后顺序/iu.test(text)) {
+      cues.add('time')
+      cues.add('collection')
+    }
+  }
   return [...cues]
 }
 
@@ -205,9 +236,12 @@ function chooseSpans(spans: readonly QuerySpan[], count: number, length: number)
  * @param original - Original user question, including any visible alternatives.
  * @param limit - Maximum number of source code units, excluding the omission marker.
  * @param questionBudget - Remaining direction decisions; omitted for legacy goal-only behavior.
+ * @param supplementalCues - Infer additional purposes beyond the base direction rules.
+ * @param verifyPremises - Resolve a conflicting time and collection vote for an explicit snapshot.
  * @returns Questions and a decoder preserving original goals and their source wording.
  */
-export function directionQuestions(original: string, limit = original.length, questionBudget = 0) {
+export function directionQuestions(original: string, limit = original.length, questionBudget = 0, supplementalCues = true,
+  verifyPremises = false) {
   const query = boundedGoal(original, limit)
   const incomplete = query !== original
   const body = query.replace(/^\s*(?:current (?:date|time)|当前(?:日期|时间))\s*[:：][^\n]*\n/iu, '')
@@ -270,7 +304,15 @@ export function directionQuestions(original: string, limit = original.length, qu
             || /^(?:scratch that\b|replace (?:that|the previous)\b|改问|换成|取消上一|撤回上一)/iu.test(next))) return []
         activeGoals.add(i)
         const kinds = Object.keys(purposes).filter(kind => kind !== 'withdrawn' && positive.has(`d${i}_${kind}`))
-        const inferred = [...(kinds.length ? [] : ['fact']), ...purposeCues(text).filter(kind => !kinds.includes(kind))]
+        const baseCues = purposeCues(text, supplementalCues && questionBudget > 0)
+        const ambiguous = verifyPremises && kinds.includes('time') && (kinds.includes('collection') || baseCues.includes('collection'))
+          && !kinds.some(kind => ['quote', 'interaction', 'preference'].includes(kind))
+        const snapshot = (supplementalCues || ambiguous) && questionBudget > 0 && !incomplete && !kinds.includes('compare')
+          ? snapshotPurpose(text) : undefined
+        const aggregate = kinds.indexOf('collection')
+        if (snapshot && aggregate !== -1) kinds.splice(aggregate, 1)
+        const cues = snapshot ? ['time', snapshot] : baseCues
+        const inferred = [...(kinds.length ? [] : ['fact']), ...cues.filter(kind => !kinds.includes(kind))]
         return [{ text, purposes: [...kinds, ...inferred], ...(inferred.length ? { inferredPurposes: inferred } : {}),
           ...(incomplete ? { incomplete: true } : {}) }]
       })
@@ -502,10 +544,11 @@ export function jointQuestions(rows: readonly MemorySelectionCandidate[], target
  * @param targets - Current goals, in the order the user supplied them.
  * @param fresh - Number of new quotes. Previously visible ones only participate in new relations.
  * @param checkDelivery - In active rank mode, check whether one new quote would mislead without another.
+ * @param supplementalCues - Specialize role prompts for inferred evidence needs.
  * @returns Fixed classification questions and a decoder for their positive responses.
  */
 export function evidenceQuestions(rows: readonly MemorySelectionCandidate[], targets: readonly MemoryTarget[], fresh = rows.length,
-  checkDelivery = false) {
+  checkDelivery = false, supplementalCues = true) {
   const entries: { key: string; annotation: MemoryAnnotation }[] = []
   const questions: Record<string, ReturnType<typeof question>> = {}
   for (const [target, goal] of targets.entries()) {
@@ -518,8 +561,23 @@ export function evidenceQuestions(rows: readonly MemorySelectionCandidate[], tar
         return question(`Goal: «${goal.text}». ${rule} ${sources}`)
       } })
     }
-    for (const [i] of rows.slice(0, fresh).entries()) for (const [kind, rule] of Object.entries(roles)) add(kind, rule, [i])
+    // Use the existing votes to distinguish a complete answer from one necessary input.
+    const snapshot = goal.purposes.includes('current') || goal.purposes.includes('exact')
+    const required = !supplementalCues || !checkDelivery || snapshot ? undefined
+      : goal.purposes.includes('compare') ? ['both operands with compatible units', 'one operand']
+        : goal.purposes.includes('time') && asksForInterval(goal.text) ? ['both event endpoints', 'one event endpoint']
+          : goal.purposes.includes('collection') ? ['the complete set for the requested owner and period', 'one qualifying member']
+            : undefined
+    for (const [i] of rows.slice(0, fresh).entries()) for (const [kind, rule] of Object.entries(roles)) {
+      const test = snapshot && kind === 'direct' ? (goal.purposes.includes('exact')
+        ? 'Reports a confirmed value for this attribute, not an estimate.'
+        : 'Reports the applicable value of this attribute. A qualified estimate may be the latest report, not a live measurement.')
+        : required && kind === 'direct' ? `Establishes the answer or ${required[0]} for the requested subject. Not an unconfirmed estimate.`
+          : required && kind === 'supplement' ? `Establishes ${required[1]} but not the complete answer for this subject.` : rule
+      add(kind, test, [i])
+    }
     const kinds = new Set(goal.purposes.flatMap(purpose => byPurpose[purpose] ?? []))
+    if (snapshot) kinds.delete('interval')
     for (const [a, b] of evidencePairs(rows, [goal])) {
       if (a >= fresh && b >= fresh) continue
       // Earlier evidence must be bound to a known revision and source, not merely a position.

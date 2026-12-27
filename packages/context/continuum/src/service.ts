@@ -253,6 +253,8 @@ export const ContinuumConfigFields = {
   evidenceRecall: z.boolean().default(false),
   evidencePlan: z.union([z.const(undefined), z.object({
     mode: z.union([z.const('off'), z.const('shadow'), z.const('active')]).default('off'),
+    verifyPremises: z.union([z.const(undefined), z.boolean()]),
+    supplementalCues: z.union([z.const(undefined), z.boolean()]),
     scanRefs: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
     maxRetainedRefs: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
     pageRows: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
@@ -328,6 +330,7 @@ export const ContinuumConfigFields = {
     maxBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
     maxAgeMs: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
     advice: z.boolean().default(false),
+    longTaskEvidence: z.union([z.const(undefined), z.boolean()]),
     recallBudgetRanges: z.union([z.const(undefined), z.const(true), z.dict(z.object({
       min: z.number().step(1).min(1).required(),
       base: z.union([z.const(undefined), z.number().step(1).min(1)]),
@@ -1165,7 +1168,8 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       readonly maxHistoryLookupSteps: number
       readonly maxStalledLookups: number
     }>() : undefined
-    const lookupProgress = recallBudgets ? new WeakMap<Session, { readonly steps: number; readonly stalled: number }>() : undefined
+    const lookupProgress = recallBudgets || (scoped && plan?.mode === 'active')
+      ? new WeakMap<Session, { readonly steps: number; readonly stalled: number }>() : undefined
     if (work && work.mode !== 'off') {
       ctx.inject(['sessionProjections'], (scope) => {
         // Keep references up to the ceiling. The current step trims its own view, not the backing projection.
@@ -1177,7 +1181,9 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       const state = this.state()
       return state.enabled && state.mode === 'active'
     }, recallBudgets?.maxHistoryLookupSteps?.base ?? config.maxHistoryLookupSteps ?? 16,
-    recallBudgets?.maxStalledLookups?.base ?? config.maxStalledLookups ?? 3, lookupStepLimits, lookupProgress) : undefined
+    recallBudgets?.maxStalledLookups?.base ?? config.maxStalledLookups ?? 3,
+    lookupStepLimits, lookupProgress, plan?.mode === 'active', () => this.permitted('readback') && this.permitted('recall'),
+    plan?.supplementalCues) : undefined
     if (ctx.get('requestHistory') === undefined) new ContinuumRequestHistory(ctx, this, {
       answerNotice, historyRetainRange: range,
       evidenceRecall, evidencePlan: config.evidencePlan, historyAllowed: () => this.permitted('readback') && this.permitted('recall'),
@@ -1738,9 +1744,20 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
   ): Promise<void> {
     sample?.('user_messages_start', 0, sources.length)
     const users = writes.userSources
-    for (let offset = 0; offset < users.length; offset += limit) {
-      const pending: { event: SessionEvent<'user/message'>; writeId: string }[] = []
-      for (const event of users.slice(offset, offset + limit)) {
+    const current = scope?.concurrency !== undefined && users.length ? this.controller(agent).captureAdmissionGeneration() : undefined
+    const admitter = this.ctx.get('continuumMemoryAdmitter')
+    const checkGrant = () => {
+      signal.throwIfAborted()
+      if (current && (!current() || !this.permitted('index') || !sameService(this.ctx.get('continuumMemoryAdmitter'), admitter))) {
+        throw new Error('Replay admission changed before the user batch could be confirmed')
+      }
+    }
+    // Reserve a whole paired request at once. A completed suffix cannot pass an unsettled prefix.
+    const width = scope?.concurrency === undefined ? limit : Math.min(limit, Math.max(1, this.replayBatchSize()))
+    const slots = Math.max(1, Math.floor(limit / width))
+    const pending: Promise<() => void>[] = []
+    const start = async (offset: number) => {
+      const group = users.slice(offset, offset + width).flatMap((event) => {
         const prior = writes.userMessages.get(event.seq)
         const writeId = prior?.writeId ?? replayWriteId(scope, event.seq) ?? randomUUID()
         try {
@@ -1749,26 +1766,43 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
           } else {
             this.admitUserMessage(session, event, writeId, writes)
           }
-          pending.push({ event, writeId })
+          return [{ event, writeId }]
         } catch (error: unknown) {
           this.ctx.logger.warn(`continuum replay admission failed: ${String(error)}`)
+          return []
         }
-      }
-      const judged = await Promise.all(pending.map(({ event, writeId }) =>
+      })
+      const judged = await Promise.allSettled(group.map(({ event, writeId }) =>
         this.judgeReplayedUser(agent, event, writeId, writes, signal, sources)))
-      for (const [index, result] of judged.entries()) {
-        if (result === undefined) continue
-        const item = pending[index]
-        if (item === undefined) continue
-        const { event, writeId } = item
-        this.commitReplayedUserTags(agent, event, writeId, result, writes)
+      return () => {
+        checkGrant()
+        for (const [index, item] of group.entries()) {
+          const result = judged[index]
+          if (result?.status === 'rejected') throw result.reason
+          if (result?.value && this.permitted('index') && this.permitted('sendToJev')) {
+            this.commitReplayedUserTags(agent, item.event, item.writeId, result.value, writes)
+          }
+        }
+        sample?.('user_messages_progress', Math.min(offset + width, users.length), users.length)
       }
-      if (sample !== undefined) sample('user_messages_progress', Math.min(offset + limit, users.length), users.length)
+    }
+    try {
+      for (let offset = 0; offset < users.length; offset += width) {
+        if (pending.length === slots) {
+          const commit = await pending.shift()
+          commit?.()
+        }
+        checkGrant()
+        pending.push(start(offset))
+      }
+      for (const result of pending) (await result)()
+    } finally {
+      await Promise.allSettled(pending)
     }
     sample?.('user_messages_end', users.length, users.length)
   }
 
-  /** Judge one replayed user without publishing its label before the whole window settles. */
+  /** Judge one replayed user without publishing its label ahead of earlier sources. */
   private async judgeReplayedUser(
     agent: Agent,
     event: SessionEvent<'user/message'>,
