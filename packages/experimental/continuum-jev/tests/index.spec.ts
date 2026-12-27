@@ -39,15 +39,27 @@ function fake(probabilities = [0.1, 0.9]): ContinuumJev & { calls: JevRequest[] 
   }
 }
 
-async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768, failFirst = false) {
+async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768,
+  failFirst: boolean | 'local' | 'provider' = false) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
   const session = ctx.sessions.create(SessionId('step-budget'))
   const provider = fake()
   const responses: Record<string, string> = { maxTotalBytes: 'increase', maxRefs: 'decrease' }
-  provider.decide = async (request) => {
+  provider.decide = async (request, signal) => {
     provider.calls.push(request)
+    if (failFirst === 'local' && !request.questions.work) return fake([0.95, 0.1]).decide(request)
+    if (failFirst === 'local' && request.questions.work) {
+      return new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(signal.reason instanceof Error ? signal.reason : new Error('Interrupted work'))
+        }, { once: true })
+      })
+    }
+    if (failFirst === 'provider' && request.questions.work) {
+      return { kind: 'unknown', spec: provider.resolve(request), failure: { code: 'timeout', message: 'Service timeout' } }
+    }
     if (failFirst && provider.calls.length === 1) throw new Error('Service unavailable')
     const answers = Object.fromEntries(Object.entries(request.questions).map(([name, question]) => {
       if (question.type !== 'choice') throw new Error('Expected a choice question')
@@ -71,6 +83,7 @@ async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = '
     [Symbol.asyncDispose]: async () => {},
   }) } as never)
   await ctx.plugin(ContinuumJevPlugin, { ...activeConfig, maxQueryChars: 80, maxRequestBytes,
+    ...(typeof failFirst === 'string' ? { timeoutMs: 5000, evidenceSelection: true } : {}),
     workDecision: { mode, maxQuestions, maxWaitMs: 3000, ruleVersion: 'scope-test', logOdds: 1 } })
   const selector = ctx.get('continuumMemorySelector')!
   const agent = { session } as Agent
@@ -123,6 +136,31 @@ describe('bounded recall decisions', () => {
     h.responses.maxRefs = 'increase'
     expect((await h.ask({ maxRefs: range }))?.recallChoices).toEqual({ maxRefs: 'increase' })
     expect(h.provider.calls).toHaveLength(3)
+  })
+
+  it.each(['local', 'provider'] as const)('isolates only a local work deadline from recall (%s)', async (failure) => {
+    const h = await budgetFixture(12, 'active', 32768, failure)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const work = h.ask({})
+      await vi.advanceTimersByTimeAsync(3001)
+      expect(await work).toBeUndefined()
+      expect(await h.ask({})).toBeUndefined()
+      expect(h.provider.calls).toHaveLength(1)
+      if (!h.selector.direct) throw new Error('Missing direction classifier')
+      const targets = await h.selector.direct(h.agent, h.auth.query, 'check', h.auth.current, h.signal)
+      const result = await h.selector.select(h.agent, input, h.signal)
+      if (failure === 'provider') {
+        expect(targets).toBeUndefined()
+        expect(result.failure).toBe('question-budget')
+        expect(h.provider.calls).toHaveLength(1)
+      } else {
+        expect(targets?.length).toBeGreaterThan(0)
+        expect(h.provider.calls[1]?.questions).toHaveProperty('d0_fact')
+        expect(h.provider.calls[2]?.questions).toHaveProperty('m0')
+        expect(result.outcome).toBe('jev')
+      }
+    } finally { vi.useRealTimers() }
   })
 
   it('rejects a missing option without retrying work, and releases the stop on a new turn', async () => {
@@ -234,7 +272,7 @@ describe('Continuum coverage-preserving relevance', () => {
     const jev = fake()
     await selectContinuumMemory(jev, { ...activeConfig, selection: 'rank', evidenceSelection: true, maxQueryChars: 80 },
       { query, targets: goals, candidates: [first] })
-    expect(jev.calls[0]?.state).toMatchObject({ query: expect.stringContaining('exclude archived units?') })
+    expect(jev.calls[0]?.state).toHaveProperty('query', expect.stringContaining('exclude archived units?'))
   })
 
   it('omits auxiliary quotes before sacrificing an otherwise affordable keep decision', async () => {
@@ -308,6 +346,23 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(question).toHaveProperty('criteria.keep', expect.stringContaining('any necessary fact or condition'))
     expect(question).toHaveProperty('criteria.drop', expect.stringContaining('no contribution from this candidate'))
     expect(provider.calls[0]?.questions.m1).toBeDefined()
+  })
+
+  it('asks about partial evidence and distinguishes changed facts, precision and personal constraints before a keep vote', async () => {
+    const query = 'What changed in my monthly costs, and which option would you recommend?'
+    const targets = [{ text: query, purposes: ['time', 'compare', 'preference'] }]
+    const provider = fake()
+    await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      evidencePlan: true, query, targets, candidates: [
+        { ...first, role: 'user', excerpt: 'My old rate was 42 units.' },
+        { ...second, role: 'user', excerpt: 'It is now about 50 units.' },
+      ],
+    })
+    const question = provider.calls[0]?.questions.m0
+    expect(question?.instructions).toContain('earlier value')
+    expect(question?.instructions).toContain('need not answer the whole question')
+    expect(question).toHaveProperty('criteria.keep', expect.stringContaining('existing resource'))
+    expect(question).toHaveProperty('criteria.drop', expect.stringContaining('no independent contribution'))
   })
 
   it('does not attach an unrelated neighbor to a fact-only keep/drop question', async () => {

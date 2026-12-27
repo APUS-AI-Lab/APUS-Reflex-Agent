@@ -404,6 +404,84 @@ export class ContinuumRequestHistory extends RequestHistory {
     return this.select(session, messages, position, true, capture)
   }
 
+  private lookupGroups(session: Session, messages: readonly Message[], events: readonly SessionEvent[], inputIndex: number, turn: number) {
+    const checks = this.lookupGrants.get(session)
+    const groups: { messages: Message[]; step: number }[] = []
+    const native = new Map<string, SessionEvent<'assistant/message' | 'tool/result'>>()
+    const calls = new Map<ToolCallId, SessionEvent<'tool/call'>['data']>()
+    for (const event of events) {
+      if (event.type === 'tool/call' && event.data.turn === turn) calls.set(event.data.callId, event.data)
+      if ((event.type === 'assistant/message' || event.type === 'tool/result') && event.data.turn === turn) {
+        native.set(event.data.message.id, event)
+      }
+    }
+    for (let start = inputIndex + 1; start < messages.length; start++) {
+      const call = messages[start]
+      if (call?.role !== 'assistant') continue
+      const prior = native.get(call.id)
+      if (prior?.type !== 'assistant/message' || !isDeepStrictEqual(call, prior.data.message)) continue
+      const ids = toolCallIds(call)
+      if (!ids.length || !call.content.every((block) => {
+        if (block.type !== 'tool-call') return block.type === 'text' || block.type === 'reasoning'
+        if (block.name === 'memory_search') return checks?.get(block.id)?.current() === true
+        const original = calls.get(block.id)
+        return isLookup(block.name) && this.config.historyAllowed?.() === true && original?.step === prior.data.step
+          && original.name === block.name && original.arguments === block.arguments
+      })) continue
+      const group = messages.slice(start, start + 1 + ids.length)
+      if (!isCompleteToolGroup(group) || !lookupEvidence(group)) continue
+      if (group.slice(1).every((message) => {
+        const original = native.get(message.id)
+        if (message.role !== 'tool') return false
+        const expected = checks?.get(message.toolCallId)?.result
+        if (expected !== undefined && (message.content.length !== 1 || message.content[0]?.type !== 'text'
+          || message.content[0].text !== expected)) return false
+        return original?.type === 'tool/result' && original.data.step === prior.data.step
+          && isDeepStrictEqual(message, original.data.message)
+      })) {
+        groups.push({ messages: group, step: prior.data.step })
+      }
+      start += group.length - 1
+    }
+    return groups
+  }
+
+  /** Offer previously dispatched evidence only after its five mandatory rounds.
+   * @param session - Owner of the dispatch history and temporary read grants.
+   * @param messages - Current native message surface, never an earlier rendered prompt.
+   * @param position - Step preparing a work judgement.
+   * @returns Intact groups from the current question, newest first, with live read checks.
+   */
+  olderEvidence(session: Session, messages: readonly Message[], position: { turn: number; step: number }): WorkGroup[] {
+    if (this.config.evidencePlan?.mode !== 'active' || position.step <= 6 || !this.config.historyAllowed?.()) return []
+    const input = messages.findLastIndex(row => row.source.kind === 'user' && row.role === 'user')
+    if (input < 0) return []
+    // oxlint-disable-next-line typescript/no-deprecated
+    const events = session.snapshotEvents()
+    const rounds = this.rounds.get(session)?.read(session.id, events, session.inheritedEventCount)
+    if (!rounds || rounds.length <= 5) return []
+    const optional = new Set(rounds.slice(0, -5).flat())
+    const groups: WorkGroup[] = []
+    const history = this.historicalRecalls.get(session)
+    for (const row of messages.slice(input + 1)) {
+      if (row.source.kind !== 'continuum-memory' || !optional.has(row.id)) continue
+      const grant = history?.get(row.id)
+      if (!grant?.current() || grant.required.some(id => !messages.some(m => m.id === id && m.source.kind === 'user'))) continue
+      const original = events.findLast(event => event.type === 'user/message' && event.data.id === row.id)
+      if (original?.type === 'user/message' && isDeepStrictEqual(original.data, row)) {
+        groups.push({ ids: [row.id], priority: 1, readEvidence: grant.current })
+      }
+    }
+    const checks = this.lookupGrants.get(session)
+    for (const { messages: group } of this.lookupGroups(session, messages, events, input, position.turn)) {
+      if (!group.slice(1).every(row => optional.has(row.id))) continue
+      const grants = group.flatMap(row => row.role === 'tool' ? checks?.get(row.toolCallId) ?? [] : [])
+      groups.push({ ids: group.map(row => row.id), priority: 1,
+        readEvidence: () => this.config.historyAllowed?.() === true && grants.every(grant => grant.current()) })
+    }
+    return groups.reverse()
+  }
+
   private select(
     session: Session,
     messages: readonly Message[],
@@ -512,6 +590,15 @@ export class ContinuumRequestHistory extends RequestHistory {
           }
         }
         const surface = new Map<string, Message>(messages.map(message => [message.id, message]))
+        for (const group of live?.groups ?? []) {
+          if (!group.readEvidence?.() || !group.retainEvidence) continue
+          const originals = group.ids.map(id => surface.get(id))
+          if (!originals.every((m): m is Message => !!m && tracker.includes(m.id))) continue
+          const cost = originals.reduce((sum, m) => sum + (this.meter?.estimateMessage(m) ?? estimateMessage(m)), 0)
+          if (cost > optionalTokens) continue
+          optionalTokens -= cost
+          for (const id of group.ids) recentIds.add(id)
+        }
         for (const round of rounds.slice(0, -5).reverse()) {
           if (!round.some(id => selected.has(id))) continue
           const originals = round.map(id => surface.get(id))
@@ -543,42 +630,16 @@ export class ContinuumRequestHistory extends RequestHistory {
         mandatory.add(message.id)
       }
     }
-    if (latestRecall !== undefined && (restricted === undefined || restricted.recall === latestRecall)) mandatory.add(latestRecall)
+    // Revalidating the last recall does not make an inherited quote new again.
+    if (latestRecall !== undefined && (restricted ? restricted.recall === latestRecall : !tracker?.owns(latestRecall))) {
+      mandatory.add(latestRecall)
+    }
 
     const protectedLookup = new Set<string>()
     if (historyAllowed && position.step > 1) {
-      const native = new Map<string, SessionEvent<'assistant/message' | 'tool/result'>>()
-      const calls = new Map<ToolCallId, SessionEvent<'tool/call'>['data']>()
-      for (const event of events) {
-        if (event.type === 'tool/call' && event.data.turn === position.turn) calls.set(event.data.callId, event.data)
-        if ((event.type === 'assistant/message' || event.type === 'tool/result') && event.data.turn === position.turn) {
-          native.set(event.data.message.id, event)
-        }
-      }
-      for (let start = inputIndex + 1; start < messages.length; start++) {
-        const call = messages[start]
-        if (call?.role !== 'assistant') continue
-        const prior = native.get(call.id)
-        if (prior?.type !== 'assistant/message' || !isDeepStrictEqual(call, prior.data.message)) continue
-        const ids = toolCallIds(call)
-        if (!ids.length || !call.content.every((block) => {
-          if (block.type !== 'tool-call') return block.type === 'text'
-          if (block.name === 'memory_search') return checks?.get(block.id)?.current() === true
-          const original = calls.get(block.id)
-          return isLookup(block.name) && this.config.historyAllowed?.() === true && original?.step === prior.data.step
-            && original.name === block.name && original.arguments === block.arguments
-        })) continue
-        const group = messages.slice(start, start + 1 + ids.length)
-        if (prior.data.step !== position.step - 1 && !group.slice(1).some(row => recentIds.has(row.id))) continue
-        if (!isCompleteToolGroup(group) || !lookupEvidence(group)) continue
-        if (group.slice(1).every((message) => {
-          const original = native.get(message.id)
-          return original?.type === 'tool/result' && original.data.step === prior.data.step
-            && isDeepStrictEqual(message, original.data.message)
-        })) {
-          for (const message of group) protectedLookup.add(message.id)
-        }
-        start += group.length - 1
+      for (const { messages: group, step } of this.lookupGroups(session, messages, events, inputIndex, position.turn)) {
+        if (step !== position.step - 1 && !group.slice(1).some(row => recentIds.has(row.id))) continue
+        for (const message of group) protectedLookup.add(message.id)
       }
     }
     const recent = new Set(protectedLookup)

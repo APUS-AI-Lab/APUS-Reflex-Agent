@@ -703,3 +703,32 @@ it('keeps a disputed sole quote with an explicit warning', async () => {
   expect(text).toContain('June')
   expect(text).toContain('Attribution unconfirmed')
 })
+
+it('keeps guidance about event identity, updates and precision alongside a direct time answer', async () => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('schedule', 'The latest shuttle estimate is about 20 minutes.')
+  h.selector.direct = async (_, text) => [{ text, purposes: ['time'] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  const result = await h.run('When did the shuttle estimate change?')
+  expect(result.text).toContain('about 20 minutes')
+  expect(result.text).toContain('event date')
+  expect(result.text).toContain('approximate')
+})
+
+it.each([
+  ['collection', 'How many workshops did I attend?', 'distinct events', 'existing resources'],
+  ['time', 'How long after enrollment did I attend?', 'both endpoints', 'distinct events'],
+  ['preference', 'Which workshop would fit my needs?', 'existing resources', 'both endpoints'],
+  ['fact', 'What role did I have at the workshop?', 'requested role', 'distinct events'],
+] as const)('checks %s evidence without changing the selected quotes or unrelated advice', async (purpose, query, include, exclude) => {
+  const h = fixture('off', 2400, 2, 4, undefined, undefined, { mode: 'active' })
+  h.add('course', 'I attended the workshop on Monday as an observer.')
+  h.selector.direct = async (_, text) => [{ text, purposes: [purpose] }]
+  h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 })
+  h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ['course'], baselineIds: ['course'],
+    evaluation: { ...thresholdEvidence(['course']), annotations: [{ target: 0, kind: 'direct', ids: ['course'] }] } })
+  const { text } = await h.run(query)
+  expect(text).toContain('I attended the workshop on Monday as an observer.')
+  expect(text).toContain(include)
+  expect(text).not.toContain(exclude)
+})

@@ -92,6 +92,8 @@ export interface WorkGroup {
   readonly recurring?: boolean
   readonly repeatedLookup?: boolean
   readonly resultCandidate?: boolean
+  readonly readEvidence?: () => boolean
+  readonly retainEvidence?: boolean
   readonly requires?: readonly string[]
 }
 
@@ -268,7 +270,7 @@ export function prepareWork(state: WorkState, messages: readonly Message[], sett
   }) }
 }
 
-/** Keep the whole quoted group or skip it. Never pass reasoning blocks or a history lookup back for classification.
+/** Keep the whole quoted group or skip it. Exclude reasoning and unverified lookups from work classification.
  * @param plan - Eligible original groups.
  * @param messages - Current message surface.
  * @param maxBytes - Combined UTF-8 candidate limit.
@@ -278,6 +280,7 @@ export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes:
   const byId = new Map<string, Message>(messages.map(message => [message.id, message]))
   const rows: { ids: readonly string[]; text: string }[] = []
   for (const group of plan.groups) {
+    if (group.readEvidence && !group.readEvidence()) continue
     const quotes: string[] = []
     const ids = new Set<string>()
     let skip = false
@@ -289,7 +292,8 @@ export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes:
       for (const block of message.content) {
         if (block.type === 'text') parts.push(block.text)
         if (block.type === 'tool-call') {
-          if (ids.has(block.id) || ['memory_search', 'history_search', 'history_read', 'search_shared_history', 'reflex_memory'].includes(block.name)) skip = true
+          const lookup = ['memory_search', 'history_search', 'history_read', 'search_shared_history', 'reflex_memory'].includes(block.name)
+          if (ids.has(block.id) || (lookup && !group.readEvidence)) skip = true
           ids.add(block.id)
           parts.push(block.name)
         }
@@ -339,7 +343,8 @@ export function applyWorkAnswers(plan: WorkPlan, evidence: WorkEvidence, advice:
     const disputed = priority === 0 || tags.includes('needsUpdate')
     const verified = group.resultCandidate && !disputed && tags.includes('result') && tags.includes('verified')
     const rank = verified ? -1 : disputed && group.priority < 0 ? 0 : Math.min(priority, group.priority)
-    return { ...group, priority: rank,
+    const retainEvidence = tags.some(t => ['counter', 'condition', 'gap', 'requirement', 'result', 'finding'].includes(t))
+    return { ...group, priority: rank, ...(group.readEvidence ? { retainEvidence } : {}),
       ...(correction ? { requires: [...group.requires ?? [], correction] } : {}) }
   })
   if (!advice || !gaps.size) return { plan: { ...plan, groups, evidence } }

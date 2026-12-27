@@ -606,6 +606,41 @@ describe('Continuum request history', () => {
     expect(history.project(session, native, next)).toEqual([input])
   })
 
+  it('keeps parallel native lookups with a reasoning block but refuses altered or incomplete groups', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('parallel-lookups'))
+    let granted = true
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 1, evidenceRecall: true, evidencePlan: { mode: 'active' }, historyAllowed: () => granted,
+    })
+    const question = user('Compare the original statements.')
+    const pair = workPair('native-1', 'history_read', { event: 9 }, 'First source')
+    const other = workPair('native-2', 'history_search', { query: 'original' }, 'Second source')
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [
+      { type: 'reasoning', text: 'fixture' }, ...pair[0].content, ...other[0].content,
+    ] })
+    const step = { turn: 1, step: 1 }
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', question, { surfaceOp: 'append' })
+    session.append('step/start', step)
+    session.append('assistant/message', { ...step, message: call, stream: [] }, { surfaceOp: 'append' })
+    for (const block of call.content) {
+      if (block.type === 'tool-call') {
+        session.append('tool/call', { ...step, callId: block.id, name: block.name, arguments: block.arguments })
+      }
+    }
+    for (const result of [other[1], pair[1]]) session.append('tool/result', { ...step, message: result }, { surfaceOp: 'append' })
+    const native = session.deriveMessages()
+    const next = { turn: 1, step: 2 }
+    expect(history.project(session, native, next)).toEqual([question, call, other[1], pair[1]])
+    expect(history.preview(session, native.slice(0, -1), next)).toEqual([question])
+    expect(history.preview(session, [question, call, other[1], { ...pair[1], content: other[1].content }], next)).toEqual([question])
+    granted = false
+    expect(history.preview(session, native, next)).toEqual([question])
+  })
+
   it('does not recover unverified imported messages from the token tail after history use is forbidden', async () => {
     const ctx = new Context()
     contexts.push(ctx)

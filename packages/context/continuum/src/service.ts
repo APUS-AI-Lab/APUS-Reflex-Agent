@@ -1165,7 +1165,8 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       readonly maxHistoryLookupSteps: number
       readonly maxStalledLookups: number
     }>() : undefined
-    const lookupProgress = recallBudgets ? new WeakMap<Session, { readonly steps: number; readonly stalled: number }>() : undefined
+    const lookupProgress = recallBudgets || (scoped && plan?.mode === 'active')
+      ? new WeakMap<Session, { readonly steps: number; readonly stalled: number }>() : undefined
     if (work && work.mode !== 'off') {
       ctx.inject(['sessionProjections'], (scope) => {
         // Keep references up to the ceiling. The current step trims its own view, not the backing projection.
@@ -1177,7 +1178,8 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       const state = this.state()
       return state.enabled && state.mode === 'active'
     }, recallBudgets?.maxHistoryLookupSteps?.base ?? config.maxHistoryLookupSteps ?? 16,
-    recallBudgets?.maxStalledLookups?.base ?? config.maxStalledLookups ?? 3, lookupStepLimits, lookupProgress) : undefined
+    recallBudgets?.maxStalledLookups?.base ?? config.maxStalledLookups ?? 3,
+    lookupStepLimits, lookupProgress, plan?.mode === 'active', () => this.permitted('readback') && this.permitted('recall')) : undefined
     if (ctx.get('requestHistory') === undefined) new ContinuumRequestHistory(ctx, this, {
       answerNotice, historyRetainRange: range,
       evidenceRecall, evidencePlan: config.evidencePlan, historyAllowed: () => this.permitted('readback') && this.permitted('recall'),

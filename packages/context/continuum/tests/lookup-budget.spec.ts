@@ -13,7 +13,7 @@ import { installLookupBudget, LookupProgress } from '../src/lookup-budget.ts'
 type StepLimits = { maxHistoryLookupSteps: number; maxStalledLookups: number }
 
 async function answer(script: StreamChunk[][], replay: 'granted' | 'denied' | 'none' = 'granted',
-  grants?: readonly StepLimits[], results: readonly string[] = [], tool = 'history_search') {
+  grants?: readonly StepLimits[], results: readonly string[] = [], tool = 'history_search', planned = false) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
@@ -42,7 +42,7 @@ async function answer(script: StreamChunk[][], replay: 'granted' | 'denied' | 'n
       if (state) observed.push({ ...state })
       return decision
     })
-  } else installLookupBudget(ctx, () => true, 1, 1)
+  } else installLookupBudget(ctx, () => true, 1, 1, undefined, undefined, planned)
   const adapter = new MockAdapter(script)
   ctx.llm.registerAdapter(['recording'], adapter)
   const agent = await ctx.agentLoop.create(SessionId('final-answer'), { provider: 'recording', model: 'recording' })
@@ -188,4 +188,22 @@ it('can recover once even when the lookup limit already removed tools', async ()
   ])
   expect(requests).toHaveLength(3)
   expect(requests[2]?.tools ?? []).toHaveLength(0)
+})
+
+it('asks for one final direct response if an active replay recovery itself returned reasoning only', async () => {
+  const blank: StreamChunk[] = [
+    { type: 'block-start', blockType: 'reasoning', index: 0 },
+    { type: 'reasoning-delta', index: 0, text: 'fixture' },
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'fixture' } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+  const run = (last: StreamChunk[]) => answer([search(1), blank, blank, last], 'granted', undefined, [], 'history_search', true)
+  const done = await run(textResponse('A visible answer.'))
+  expect(done.requests).toHaveLength(4)
+  expect(done.requests[3]?.tools ?? []).toHaveLength(0)
+  expect(done.calls).toBe(1)
+  expect(done.events.filter(event => event.type === 'turn/start')).toHaveLength(1)
+  expect(done.events.findLast(event => event.type === 'assistant/message')?.data.message.content)
+    .toEqual([{ type: 'text', text: 'A visible answer.' }])
+  expect((await run(blank)).requests).toHaveLength(4)
 })

@@ -1,5 +1,6 @@
 /** Bound archive exploration during the first answer after a native replay. No source text is retained. */
 import { createHash } from 'node:crypto'
+import { historyDisabled } from './round-history.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, lastAssistantStreamChunk, type ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -124,8 +125,10 @@ class LookupWindow {
   gained = false
   final = false
   delivered = false
-  emptyStop: { turn: number; step: number } | undefined
-  recovery?: { turn: number; step: number; id: string }
+  unavailable?: number
+  gapNotice?: string
+  emptyStop: { turn: number; step: number; reasoning: boolean } | undefined
+  recovery?: { turn: number; step: number; id: string; last: boolean }
 
   constructor(readonly boundary: number, readonly canRecover: boolean) {}
 
@@ -134,7 +137,7 @@ class LookupWindow {
       const { interrupted, message, stream } = event.data
       this.emptyStop = !interrupted && lastAssistantStreamChunk(stream, 'finish')?.reason.kind === 'stop'
         && message.content.every(block => block.type === 'reasoning' || (block.type === 'text' && !block.text.trim()))
-        ? { turn: event.data.turn, step: event.data.step } : undefined
+        ? { turn: event.data.turn, step: event.data.step, reasoning: message.content.some(block => block.type === 'reasoning') } : undefined
     } else if (event.type === 'tool/call' && lookups.has(event.data.name)) {
       this.pending.set(event.data.callId, event.data.name)
     } else if (event.type === 'tool/result') {
@@ -162,12 +165,15 @@ class LookupWindow {
  * @param misses - Consecutive steps without new history text or a classified memory contribution.
  * @param limits - Current per-session ceilings, not additional steps to grant.
  * @param progress - Settled lookup steps and the consecutive steps without new evidence.
+ * @param planned - Allow a final direct answer after a reasoning-only recovery in active evidence mode.
+ * @param canRead - Recheck local history permission before suggesting a source lookup.
  * @returns The one steering message that must survive history projection for its scheduled step.
  */
 export function installLookupBudget(
   ctx: Context, enabled: () => boolean, rounds: number, misses: number,
   limits?: WeakMap<Session, { readonly maxHistoryLookupSteps: number; readonly maxStalledLookups: number }>,
   progress?: WeakMap<Session, { readonly steps: number; readonly stalled: number }>,
+  planned = false, canRead: () => boolean = () => false,
 ): (session: Session, turn: number, step: number) => string | undefined {
   const replay = new WeakMap<Session, LookupWindow>()
   const windows = new WeakMap<Session, LookupWindow>()
@@ -205,6 +211,8 @@ export function installLookupBudget(
     }
     const window = windows.get(session)
     if (!window) return
+    if (planned && window.canRecover && event.type === 'continuum/memory-recall-decision'
+      && event.data.step === 1 && event.data.reason === 'unavailable') window.unavailable = event.data.turn
     window.observe(event)
     if (event.type === 'step/end') progress?.set(session, { steps: window.rounds, stalled: window.misses })
   })
@@ -214,14 +222,18 @@ export function installLookupBudget(
   })
   ctx.on('agent/turn-stopping', ({ agent, turn, signal }) => {
     const window = windows.get(agent.session)
-    if (!window?.canRecover || window.emptyStop?.turn !== turn || window.recovery || !enabled() || signal.aborted
+    if (!window?.canRecover || window.emptyStop?.turn !== turn || window.recovery?.last || !enabled() || signal.aborted
       || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return
-    // Continue the same turn once, even if its tool-free answer used the last lookup step.
+    const previous = window.recovery
+    if (previous && (!planned || !window.emptyStop.reasoning || window.emptyStop.step !== previous.step)) return
+    const text = previous
+      ? 'Give the user a brief, visible final answer now. If evidence is insufficient, state what cannot be determined. Do not call tools.'
+      : 'Write the answer to the current question as plain text without calling tools.'
     const notice = createUserMessage({
       source: { kind: 'continuum-work', form: 'notice', summary: 'Missing visible answer' },
-      content: [{ type: 'text', text: 'Write the answer to the current question as plain text without calling tools.' }],
+      content: [{ type: 'text', text }],
     })
-    window.recovery = { turn, step: window.emptyStop.step + 1, id: notice.id }
+    window.recovery = { turn, step: window.emptyStop.step + 1, id: notice.id, last: previous !== undefined }
     window.delivered = false
     agent.steer(notice)
   })
@@ -247,9 +259,24 @@ export function installLookupBudget(
     }
     return next()
   })
-  ctx.on('agent/pre-step', async ({ agent }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
     const window = windows.get(agent.session)
     if (window?.recovery && !enabled()) return { kind: 'reject' as const, reason: 'Replay answering is no longer active.' }
+    if (window?.canRecover && planned && step === 1 && !window.final && !window.recovery) {
+      const decision = await next()
+      const user = messages.findLast(m => m.source.kind === 'user')
+      if (decision.kind !== 'enter' || signal.aborted || !user || windows.get(agent.session) !== window
+        || window.unavailable !== turn || !enabled() || !canRead()
+        || historyDisabled(user.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))) return decision
+      const notice = createUserMessage({ source: { kind: 'continuum-work', form: 'notice', summary: 'Incomplete history' },
+        content: [{ type: 'text', text: 'Automatic recall was unavailable. The visible history may be incomplete. '
+          + 'If the answer depends on missing personal facts, use history_search and history_read in this session when permitted. '
+          + 'For a total, check other names and related activities before treating a partial list as complete. '
+          + 'For personal advice, check prior choices and resources. Match roles and dates to the exact question. '
+          + 'Do not retry an unavailable service. Stop once the evidence suffices or searches add nothing.' }] })
+      window.gapNotice = notice.id
+      return { ...decision, messages: [...decision.messages, notice] }
+    }
     if (!window?.final || !enabled()) return next()
     if (window.delivered) return { kind: 'reject' as const, reason: 'The final answer request returned another tool call.' }
     const decision = await next()
@@ -261,7 +288,9 @@ export function installLookupBudget(
     reset(agent.session)
   })
   return (session, turn, step) => {
-    const notice = windows.get(session)?.recovery
+    const window = windows.get(session)
+    if (step === 1 && window?.unavailable === turn && enabled() && canRead()) return window.gapNotice
+    const notice = window?.recovery
     return notice && notice.turn === turn && notice.step === step && enabled() ? notice.id : undefined
   }
 }

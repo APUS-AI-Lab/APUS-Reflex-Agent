@@ -192,7 +192,7 @@ it.each([
   }
 })
 
-it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
+it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
   const unbound = scenario === 'unbound'
   const lesson = scenario.startsWith('lesson')
   const work = scenario.startsWith('work')
@@ -204,11 +204,13 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
   const partial = scenario === 'incomplete-labels'
   const correction = scenario === 'ratio-correction'
   const paging = scenario === 'page' || scenario === 'page-limited' || scenario === 'page-revoked' || scenario === 'page-filter'
+  const replayFirst = scenario.startsWith('replay-')
+  const older = scenario === 'older-keep' || scenario === 'older-drop'
   const carry = scenario === 'carry-recall'
   const timedRank = scenario.startsWith('rank-')
   const reordered = scenario === 'rank-reordered'
-  const delivery = scenario === 'first-delivery' || carry || timedRank
-  const standalone = scenario === 'plan-only'
+  const delivery = older || scenario === 'first-delivery' || scenario === 'reasoning-lookup' || carry || timedRank
+  const standalone = scenario === 'plan-only' || replayFirst
   const ratio = scenario === 'ratio' || correction || delivery || paging || standalone
   const purpose = scenario === 'purpose' || exhausted || partial || ratio
   const coverage = scenario === 'coverage' || unbound
@@ -235,6 +237,21 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       if (ctx === undefined) throw new Error('profile not started')
       await using handle = await ctx.sessionPersistence.open(sessionId, 'read')
       const stored = await handle.read()
+      if ((older || replayFirst) && input.questions.work?.type === 'choice') {
+        expect(JSON.stringify(input.state)).not.toContain('synthetic marker')
+        const groups = (input.state as { groups: string[] }).groups
+        const weights = Object.keys(input.questions.work.criteria).map((key) => {
+          const i = Number(/^g(\d+)_/u.exec(key)?.[1])
+          const useful = scenario === 'older-keep' && /36 passed|40 tiles/u.test(groups[i] ?? '')
+          return [key, useful && key.endsWith('_finding') && !key.includes('_not_') ? 20 : 1] as const
+        })
+        const total = weights.reduce((sum, [, w]) => sum + w, 0)
+        const winner = weights.toSorted((a, b) => b[1] - a[1])[0]!
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify({ model: 'fixture-model', answers: { work: { type: 'choice', choice: winner[0],
+          confidence: winner[1] / total, probabilities: Object.fromEntries(weights.map(([k, w]) => [k, w / total])) } } }))
+        return
+      }
       if (work) {
         const preview = stored.events.findLast(event => event.type === 'continuum/history-projection')
         expect(preview?.data).toMatchObject({ work: { phase: 'prepared', ruleVersion: 'work-test' } })
@@ -286,7 +303,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         await releaseHttp.promise
       }
       response.setHeader('content-type', 'application/json')
-      if (scenario === 'http-error') {
+      if (scenario === 'http-error' || scenario === 'replay-down') {
         response.statusCode = 502
         response.end(JSON.stringify({ message: 'private upstream detail' }))
         return
@@ -346,7 +363,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       } },
       { id: 'continuum-jev', name: 'cordis:relevance', config: {
         mode: 'active', selection: scenario === 'evidence' || coverage || ratio ? 'rank' : 'threshold', evidenceSelection: scenario === 'evidence' || coverage || purpose,
-        ...(work ? { workDecision: { mode: 'active', maxQuestions: ten ? 12 : scenario === 'work-limited' ? 1 : 2,
+        ...(work || older || replayFirst ? { workDecision: { mode: 'active', maxQuestions: older ? 16 : ten ? 12 : scenario === 'work-limited' ? 1 : 2,
           maxWaitMs: 4000, ruleVersion: 'work-test', logOdds: 2 } } : {}),
         ...(exhausted || scenario === 'page-limited' ? { maxRecallQuestions: 17 } : {}),
         ...(reordered ? { relevanceConcurrency: 2 } : {}),
@@ -363,7 +380,9 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         ...(coverage ? { evidenceCoverageMode: 'active' } : {}),
         ...(standalone ? { evidencePlan: { mode: 'active', pointBudget: 12 } } : purpose ? { evidenceRecall: true, sharing: 'session' } : {}),
         ...(paging ? { evidencePlan: { mode: 'active', maxRetainedRefs: 4, pageRows: 1 } } : {}),
-        ...(delivery ? { evidencePlan: { mode: 'active' }, historyRetainTokens: 1 } : {}),
+        ...(delivery ? { evidencePlan: { mode: 'active' }, historyRetainTokens: older ? 8192 : 1 } : {}),
+        ...(replayFirst ? { sharing: 'session' } : {}),
+        ...(older || replayFirst ? { workContext: { mode: 'active', maxRefs: 128, maxBytes: 16384, maxAgeMs: 60000, advice: false } } : {}),
         enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'], maxCandidates: 8, maxExcerptBytes: 200, maxTotalBytes: 2048,
       } },
     ]))
@@ -459,7 +478,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       name: 'check_status', description: 'Check the current operation.', parameters: {},
       async execute() { return [{ type: 'text', text: 'Confirmation still pending' }] },
     }))
-    if (carry) {
+    if (carry || older) {
       ctx.tools.register(defineContentToolFixture({ name: 'check_status', description: 'Check status.', parameters: {},
         async execute() { return [{ type: 'text', text: 'Inspection complete.' }] },
       }))
@@ -502,8 +521,15 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         expirePage?.()
         return toolCallResponse('page-2', 'memory_search', { query: 'What percentage passed the Kiln inspection?', cursor, limit: 1,
           ...(scenario === 'page-filter' ? { source: 'assistant' } : {}) })
-      }] : purpose && !standalone ? [toolCallResponse('memory-1', 'memory_search', { query: ratio ? 'Kiln inspection base' : 'release PIN only', limit: 1 })] : []),
+      }] : older || scenario === 'reasoning-lookup' ? [[
+        { type: 'block-start' as const, index: 0, blockType: 'reasoning' as const },
+        { type: 'reasoning-delta' as const, index: 0, text: 'synthetic marker' },
+        { type: 'block-end' as const, index: 0, block: { type: 'reasoning' as const, text: 'synthetic marker' } },
+        ...toolCallResponse('memory-1', 'memory_search', { query: 'Kiln inspection base', limit: 1 })
+          .map(chunk => 'index' in chunk ? { ...chunk, index: 1 } : chunk),
+      ]] : purpose && !standalone ? [toolCallResponse('memory-1', 'memory_search', { query: ratio ? 'Kiln inspection base' : 'release PIN only', limit: 1 })] : []),
       ...(carry ? [toolCallResponse('poll', 'check_status', {})] : []),
+      ...(older ? Array.from({ length: 6 }, (_, i) => toolCallResponse(`status-${i}`, 'check_status', {})) : []),
       textResponse(ratio ? 'Reviewed' : 'PIN 7319; Friday')])
     ctx.llm.registerAdapter(['recording'], adapter)
     const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
@@ -595,6 +621,13 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         current: () => scenario !== 'lesson-expired',
       }))
     }
+    if (replayFirst) {
+      agent.session.append('debug/history-replay', { version: 1, replayId: 'replay', fingerprint: 'fixture', receipt: {
+        replayId: 'replay', canPrompt: true, historyMode: 'continuum-active', sessionId,
+        replayedMessages: 2, replayedTurns: 1, admittedRecords: 2, deduplicatedRecords: 0,
+        rejectedCandidates: 0, failedCandidates: 0, uncoveredSources: 0, sourcePersistence: 'durable', indexPersistence: 'durable',
+      } })
+    }
     const originalOpen = ctx.sessionPersistence.open.bind(ctx.sessionPersistence)
     const open = ['missing', 'mismatch', 'read-error'].includes(scenario) ? vi.spyOn(ctx.sessionPersistence, 'open').mockImplementation(async (...args) => {
       if (args[1] !== 'read') return originalOpen(...args)
@@ -626,7 +659,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         for (const rows of [native, clipped]) previews.push(history.preview(session, rows, event.data).map(message => message.id))
       })
     }
-    const query = ratio ? 'What percentage passed the Kiln inspection?'
+    const query = scenario === 'replay-private' ? 'Do not use history. Give a definition.' : ratio ? 'What percentage passed the Kiln inspection?'
       : unbound ? 'How long have I lived in my apartment in Brighton?' : 'What are the release PIN and date?'
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: query }] }))
     if (pendingInvalidation) {
@@ -675,6 +708,29 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         await recorder?.whenSettled(sessionId)
         recorder?.()
         if (standalone) {
+          if (replayFirst) expect(requests.some(row => row.questions.work)).toBe(false)
+          const sent = adapter.requests[1]!.messages
+          const status = sent.filter(m => m.source?.kind === 'continuum-work')
+          if (scenario === 'replay-down') {
+            expect(requests).toHaveLength(1)
+            expect(recalled).toBeUndefined()
+            expect(status).toHaveLength(1)
+            expect(JSON.stringify(status)).toContain('Automatic recall was unavailable')
+            expect(JSON.stringify(status)).toContain('history_search')
+            expect(JSON.stringify(status)).toContain('partial list')
+            expect(JSON.stringify(status)).toContain('personal advice')
+            expect(JSON.stringify(status)).not.toContain('private upstream detail')
+            const dispatch = agent.session.snapshotEvents().findLast(e => e.type === 'llm/dispatch')
+            if (!dispatch) throw new Error('Missing dispatch for fallback guidance')
+            expect((await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })).messages).toEqual(sent)
+            return
+          }
+          expect(status).toEqual([])
+          if (scenario === 'replay-private') {
+            expect(requests).toEqual([])
+            expect(recalled).toBeUndefined()
+            return
+          }
           expect(requests[0]?.questions).toHaveProperty('n0_0')
           expect(JSON.stringify(recalled?.content)).toContain('36 passed')
           expect(adapter.requests).toHaveLength(2)
@@ -700,6 +756,21 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
             expect(pageReads[0]?.content).toEqual(results[0]?.content)
           }
           expect(requests.filter(request => request.questions.m0)).toHaveLength(1)
+          return
+        }
+        if (older) {
+          expect(adapter.requests).toHaveLength(9)
+          const seen = (index: number) => JSON.stringify(adapter.requests[index]?.messages)
+          expect(seen(6)).toContain('36 passed')
+          expect(seen(6)).toContain('40 tiles')
+          const inputs = requests.filter(row => row.questions.work).map(row => JSON.stringify(row.state))
+          expect(inputs.some(text => text.includes('36 passed'))).toBe(true)
+          expect(inputs.some(text => text.includes('40 tiles'))).toBe(true)
+          expect(seen(8).includes('36 passed')).toBe(scenario === 'older-keep')
+          expect(seen(8).includes('40 tiles')).toBe(scenario === 'older-keep')
+          const last = agent.session.snapshotEvents().findLast(event => event.type === 'llm/dispatch')
+          if (!last) throw new Error('No final dispatch')
+          expect((await buildRequestView(ctx, { sessionId, dispatchSeq: last.seq })).messages).toEqual(adapter.requests[8]?.messages)
           return
         }
         const initial = JSON.stringify(recalled?.content)

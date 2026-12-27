@@ -1,5 +1,5 @@
 import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
-import { EvidencePass, evidenceChecks, evidenceOf } from './coverage.ts'
+import { EvidencePass, answerChecks, evidenceChecks, evidenceOf } from './coverage.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -551,7 +551,7 @@ export function installContinuumMemoryContext(
 
 type RecallHistory = RequestHistory & Partial<Pick<ContinuumRequestHistory,
   'preview' | 'historyBudget' | 'prepareWorkBatch' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
-  | 'replacesPriorRecall' | 'delivered' | 'recentSource'>>
+  | 'replacesPriorRecall' | 'delivered' | 'recentSource' | 'olderEvidence'>>
 
 /**
  * Install the lifecycle-aware consumer. The controller owns switch state,
@@ -821,19 +821,28 @@ export function installContinuumMemoryControllerContext(
       if (!state) throw new Error('Work selection requires Session projections')
       const current = () => active && !signal.aborted && config.workAllowed?.(agent) === true
       const native = agent.session.deriveMessages()
-      const plan = { ...prepareWork(state, native, work, position, current), shadow: work.mode === 'shadow' }
+      const prepared = prepareWork(state, native, work, position, current)
+      const older = work.mode === 'active' ? history.olderEvidence?.(session, native, position) ?? [] : []
+      const replaced = new Set(older.map(group => group.ids[0]))
+      const plan = { ...prepared, shadow: work.mode === 'shadow',
+        groups: older.length ? [...older, ...prepared.groups.filter(group => !replaced.has(group.ids[0]))] : prepared.groups }
       history.bindWork(agent.session, plan)
       preparedWork = plan
       const selector = selectorOf()
       const controller = controllerOf(agent)
       const ticket = controller?.beginRead(principalOf(agent))
       if (controller && ticket && selector?.judgeWork && history.prepareWorkBatch && plan.groups.length) {
-        const valid = readGuard(controller, ticket, () => current() && sameService(selector, selectorOf())
-          && controller === controllerOf(agent), principalOf, agent)
-        const rows = workRows(plan, native, work.maxBytes - Buffer.byteLength(query.text))
+        const valid = readGuard(controller, ticket, () => current() && older.every(group => group.readEvidence?.())
+          && sameService(selector, selectorOf()) && controller === controllerOf(agent), principalOf, agent)
+        // Imported messages remain available for retrieval and the native tail, not new work to judge before recall.
+        const progress = config.lookupProgress?.get(session)
+        const liveIds = progress && config.evidencePlan?.mode === 'active' && !plan.shadow
+          ? new Set(state.refs.filter(ref => ref.turn === turn).map(ref => ref.id)) : undefined
+        const candidates = liveIds
+          ? { ...plan, groups: plan.groups.filter(g => g.readEvidence || g.ids.every(id => liveIds.has(id))) } : plan
+        const rows = workRows(candidates, native, work.maxBytes - Buffer.byteLength(query.text))
         const ranges = !plan.shadow && message && ticket.principal.scopes.length && controller.state().mode === 'active'
           && selector.runtimeConfiguration?.().mode === 'active' ? config.recallBudgets : undefined
-        const progress = config.lookupProgress?.get(session)
         const usage = ranges && usageFor(session, turn)
         let historyBudget = plan.shadow ? undefined : history.historyBudget
         const optional: Partial<Record<RecallBudgetKey, NonNullable<RecallBudgets[RecallBudgetKey]>>> = {}
@@ -1704,7 +1713,12 @@ export function installContinuumMemoryControllerContext(
             if (previousPositions.has(id) && premises.every(other => positions.has(other))) bound.add(id)
           }
           const premises = priorRows.filter(row => previousPositions.has(row.id) && bound.has(row.id))
-          for (const check of evidenceChecks(earlier?.targets ?? targets, annotations, [...delivered, ...premises])) {
+          const checks = evidenceChecks(earlier?.targets ?? targets, annotations, [...delivered, ...premises])
+          if (plan && delivered.length) {
+            checks.push('Match each fact to its subject and event date. Distinguish a correction from a separate event. '
+              + 'Keep approximate values approximate; do not infer an action from a suggestion or silence.')
+          }
+          for (const check of checks) {
             if (Buffer.byteLength(text) + Buffer.byteLength(check) + 1 <= size) text = `${check}\n${text}`
           }
         }
@@ -1715,6 +1729,12 @@ export function installContinuumMemoryControllerContext(
             ...(survey ? ['Check missing sources, dates and duplicates with history_search before giving a total. State any remaining gap.'] : []),
           ].join(' ')
           if (advice && Buffer.byteLength(text) + Buffer.byteLength(advice) + 1 <= size) text = `${advice}\n${text}`
+        }
+        if (plan && targets && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow'
+          && annotated.workingSet.candidates.length) {
+          for (const check of answerChecks(earlier?.targets ?? targets)) {
+            if (Buffer.byteLength(text) + Buffer.byteLength(check) + 1 <= size) text = `${check}\n${text}`
+          }
         }
         bounded = { workingSet: { ...annotated.workingSet, text, bytes: Buffer.byteLength(text) },
           dropped: [...bounded.dropped, ...[...excluded].map(id => ({ id, reason: 'byte-budget' as const }))] }

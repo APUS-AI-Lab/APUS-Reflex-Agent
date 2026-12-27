@@ -53,6 +53,31 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
   return [...notes]
 }
 
+/** Suggest verification, never an inferred fact. The caller spends only spare space after delivering evidence.
+ * @param targets - The original goals, even when a follow-up asks about just one detail.
+ * @returns One applicable check per purpose, independent of the number of quoted sources.
+ */
+export function answerChecks(targets: readonly MemoryTarget[]): string[] {
+  const purposes = new Set(targets.flatMap(target => target.purposes))
+  const checks: string[] = []
+  if (purposes.has('collection')) {
+    checks.push('Look for missing members under other names or activities. Count distinct events only for event counts. '
+      + 'Separate personal contributions from group totals and pending actions from completed ones.')
+  }
+  if (purposes.has('time')) {
+    checks.push('For intervals, identify both endpoints in the question. Resolve relative dates from their own messages. '
+      + 'Use today only if the question is relative to now. A deadline does not establish when an action occurred.')
+  }
+  if (purposes.has('preference')) {
+    checks.push('Use the person’s existing resources, experience and preferences to choose and explain relevant options. '
+      + 'Do not ask again for known details or assume a prior suggestion was adopted.')
+  }
+  if (purposes.has('fact')) {
+    checks.push('Match the requested role and period. If only a different role or period is documented, identify the gap.')
+  }
+  return checks
+}
+
 /** Keep the speaker and statement time separate from the event described in the text.
  * @param candidate - An authorized excerpt and its source revision.
  * @param session - Active coverage may also verify live admissions against the current session.

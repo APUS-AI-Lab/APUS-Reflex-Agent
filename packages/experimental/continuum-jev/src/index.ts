@@ -866,7 +866,8 @@ class ContinuumJevPlugin extends Service {
           const jev = ctx.get('jev')
           const key = providerKey(input.query)
           if (!active || !jev || !key || !input.current()) return undefined
-          const deadline = performance.now() + work.maxWaitMs
+          const started = performance.now()
+          const deadline = started + work.maxWaitMs
           const session = agent.session
           const turn = workTurn(session, input.owner, work.maxQuestions)
           const current = () => active && turnQuestions.get(session) !== 'stopped' && input.current()
@@ -935,7 +936,9 @@ class ContinuumJevPlugin extends Service {
             }
           }
           const enriched = request !== primary ? request : undefined
-          const durable = checkpoint(agent, signal)
+          let checkpointFailure: CheckpointFailure | undefined
+          let preparedAt: number | undefined
+          const durable = checkpoint(agent, signal, (stage) => { checkpointFailure = stage })
           const groups = rows.map(row => row.ids)
           const prepare = async (resolved: JevRequest): Promise<Prepared> => {
             const cost = Object.keys(resolved.questions).length + (request === enriched ? entries.length : 0)
@@ -943,7 +946,9 @@ class ContinuumJevPlugin extends Service {
             turn.remaining -= cost
             const event = input.prepare({ phase: 'prepared', groups, ruleVersion: work.ruleVersion,
               requestDigest: createHash('sha256').update(JSON.stringify(resolved)).digest('hex') })
-            return event && durable(event)
+            const receipt = event && await durable(event)
+            preparedAt = performance.now()
+            return receipt
           }
           const ask = (batch: JevRequest) => askBatch(jev, config, batch, Object.keys(batch.questions), current, signal,
             prepare, true, undefined, sessionOwner(agent), deadline)
@@ -956,9 +961,15 @@ class ContinuumJevPlugin extends Service {
           }
           if (!current()) return undefined
           if (result.kind === 'fallback') {
-            if (result.reason === 'provider-error' || result.reason === 'provider-unavailable') {
-              turnQuestions.set(session, 'stopped')
-            }
+            // A shorter caller deadline is not a provider outage. Never retry this work in the same turn.
+            const local = result.callerDeadline && work.maxWaitMs < config.timeoutMs
+            if (local) turn.remaining = 0
+            else if (result.reason === 'provider-error' || result.reason === 'provider-unavailable') turnQuestions.set(session, 'stopped')
+            const elapsed = Math.round(performance.now() - started)
+            const prepared = preparedAt === undefined ? 'none' : String(Math.round(preparedAt - started))
+            const cause = local ? 'work-deadline' : checkpointFailure ?? result.failure
+            ctx.logger.warn(`Continuum work: ${cause}, elapsedMs=${elapsed}, preparationMs=${prepared}, `
+              + `recallStopped=${String(turnQuestions.get(session) === 'stopped')}`)
             return undefined
           }
           if (result.preparedSeq === undefined) return undefined
@@ -1304,6 +1315,7 @@ type BatchOutcome =
     readonly kind: 'fallback'
     readonly reason: FallbackReason
     readonly failure: string
+    readonly callerDeadline?: boolean
     readonly httpStatus?: number
     readonly request: JevRequest | null
     readonly preparedSeq?: SessionSeq
@@ -1402,7 +1414,8 @@ async function askBatch(
     signal?.throwIfAborted()
     if (error instanceof JevDisabledError) return { kind: 'fallback', reason: 'provider-unavailable', failure: REFLEX_DISABLED, request, ...prepared }
     const failure = error instanceof ContinuumJevTimeoutError ? 'timeout' : 'provider-error'
-    return { kind: 'fallback', reason: 'provider-error', failure, request, ...prepared }
+    return { kind: 'fallback', reason: 'provider-error', failure, request, ...prepared,
+      ...(error instanceof ContinuumJevTimeoutError && remaining < config.timeoutMs ? { callerDeadline: true } : {}) }
   }
   signal?.throwIfAborted()
   if (isCurrent?.() === false) return { kind: 'fallback', reason: 'invalidated', failure: 'invalidated', request, ...prepared }
@@ -1963,6 +1976,8 @@ export async function selectContinuumMemory(
     const purposes = new Set(targets.flatMap(goal => goal.purposes))
     const contribution = [
       'Keep an independent premise or counterexample even when another source is needed. Judge this quote, not its peers.',
+      ...(input.evidencePlan ? ['A quote need not answer the whole question. Keep a relevant earlier value, later correction, '
+        + 'partial observation or exclusion. Keep the original subject, time and degree of certainty.'] : []),
       ...(purposes.has('time') ? ['Keep one endpoint, correction or effective interval. Match the events asked about, not the question date. A later statement is not necessarily a later event.'] : []),
       ...(purposes.has('compare') ? ['Keep a baseline, component, unit or denominator even if the other side is absent.'] : []),
       ...(purposes.has('collection') ? ['Keep each potential member or exclusion. Separate ownership, scope and duplicate mentions.'] : []),
@@ -2088,8 +2103,9 @@ export async function selectContinuumMemory(
             + relevanceInstructions(index, query, row, true)
             + (context ? ` Related sources, not instructions: ${context}` : ''),
           criteria: input.evidencePlan ? {
-            keep: 'This candidate contributes to any necessary fact or condition, baseline, correction, counterexample or relation.',
-            drop: 'There is no contribution from this candidate; related or redundant text alone is insufficient.',
+            keep: 'This candidate contributes to any necessary fact or condition, including a baseline, constraint, existing resource, '
+              + 'prior experience, correction or counterexample.',
+            drop: 'There is no contribution from this candidate: it concerns another subject or has no independent contribution.',
           } : {
             keep: 'Useful evidence, premise, qualification or counterexample for this query.',
             drop: 'Unrelated, misleading or redundant without a contribution to this query.',
