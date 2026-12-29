@@ -24,8 +24,8 @@
   en: 4cb73d7a57908948
   zh: 7ba2ddc4c76e4957
 /deepseek-ai-dsh-compaction-basic/use-this-package/tuning-when-condensation-starts:
-  en: e754e060a0d0627c
-  zh: 910301d71852a66a
+  en: e2ad563ba738c985
+  zh: 31f6ba728edad3d3
 /deepseek-ai-dsh-compaction-basic/use-this-package/what-happens-when-condensation-runs:
   en: c872a8ef069596f0
   zh: b3a48e309ae830d4
@@ -42,14 +42,14 @@
   en: 54945a18965f12a8
   zh: fecd5d4fc2f2e6d6
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/automatic-triggers-and-overflow-recovery:
-  en: d62d65547dd0b2dc
-  zh: 5c21671f16d94f5a
+  en: fe059629cebee69b
+  zh: a339e8a4087318bb
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/summarization-mechanics:
   en: 967531b71453eb88
   zh: c7919b46e36763e6
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/the-region-transaction:
-  en: f4330f6bff22d400
-  zh: 46e16c51bb66a0f7
+  en: 37daf73cfe383b4e
+  zh: f18febf011a3c373
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/config-resolution:
   en: 246736aa86d3013d
   zh: 35e261927ba0699c
@@ -96,5 +96,5 @@
   en: 8f459fa26e079883
   zh: 4acdcefa71ebb409
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work/dev-note:
-  en: 1fec7b90c3b68c49
-  zh: ad9ae54a598846d0
+  en: ed21ccd5f5d1dee8
+  zh: 7c4c342e95473c60

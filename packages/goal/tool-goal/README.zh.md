@@ -82,6 +82,8 @@ kind: "package-reference"
 | [`src/wrapup.ts`](src/wrapup.ts) | 终局自主更新的结束消息指令 |
 | — | 不发布运行时不变式伴生入口；此面向模型的适配器不拥有独立状态或事件协议；已接受的变更由 goal 领域检查，权限行为则由本包测试验证。 |
 
+启用工具体证据时，权限检查会报告实际读取的开放轮次起始记录。`get_goal` 还会报告最后一次改变持久目标视图的原生记录，包括没有改变修订号的轮次接纳。两类引用都不记录 Agent 当前的激活状态。`create_goal` 或 `update_goal` 成功时，还会报告本次实际提交的原生记录，不取相邻事件或稍后的查询结果。
+
 ### 工具输出
 
 三个工具共用一种规范输出：紧凑 JSON `{ goal: null }`，或 `{ goal: { id, revision, objective, phase, roundsStarted, maxGoalRounds, blockedReason? }, activation }`。结果中的 `activation` 是实时观察值，绝不会成为回放权限依据。UI 客户端收到纯通用卡片——`get_goal` 为 read，变更使用 other。

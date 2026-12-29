@@ -595,6 +595,12 @@ export function createRunCodeTool(registry: ToolRuntime, options: RunCodeBridgeO
                 isError: result.isError,
                 ...result.error?.info === undefined ? {} : { error: result.error.info },
                 content: logged,
+                // Owner-private scheduling facts: the run's cap, submission order,
+                // and how many siblings were in flight. The two events' `time`
+                // fields give the wall-clock span.
+                maxParallelSubCalls: maxParallel,
+                submissionIndex: n,
+                concurrentSubCallsAtSettle: inFlight.size,
               })
             })().finally(() => { logWork.delete(task) })
             logWork.add(task)
@@ -609,17 +615,21 @@ export function createRunCodeTool(registry: ToolRuntime, options: RunCodeBridgeO
               reject(new Error(`run_code run is over (${String(runController.signal.reason)}); ${name} tool call abandoned`))
             },
             async start(): Promise<void> {
-              exec.agent?.session.append('tool/ptc-dispatch-start', {
+              const proposal = exec.agent?.session.append('tool/ptc-dispatch-start', {
                 rootCallId: exec.rootCallId,
                 parentCallId: exec.callId,
                 subCallId,
                 name,
                 arguments: normalized.logged,
+                maxParallelSubCalls: maxParallel,
+                submissionIndex: n,
+                concurrentSubCallsAtStart: inFlight.size,
               })
               // Ordered prepare runs INSIDE the driver lane: the next entry's
               // pre-execute waits for this resolution, as under the native
               // scheduler. Only the launched body below overlaps.
-              const prepared = await scheduler.prepare(input)
+              const prepared = await scheduler.prepare(input, proposal === undefined
+                ? undefined : { seq: proposal.seq, parentCallId: exec.callId })
               if (prepared.kind === 'dispatch') {
                 this.flight = scheduler.dispatch(prepared.exec).then((dispatchOutcome) => {
                   parked = { kind: dispatchOutcome.kind, exec: prepared.exec, result: dispatchOutcome.result }

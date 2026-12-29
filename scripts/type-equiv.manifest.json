@@ -1484,7 +1484,7 @@
     {
       "doc": "docs/subsystems/compaction.md",
       "symbol": "CompactionTrigger",
-      "source": "packages/compaction/compaction/src/index.ts"
+      "source": "packages/compaction/compaction/src/types.ts"
     },
     {
       "doc": "docs/subsystems/compaction.md",
@@ -2396,6 +2396,51 @@
       "doc": "docs/subsystems/subagent.md",
       "symbol": "VerificationRejection",
       "source": "packages/subagent/subagent-codex/src/verification-target.ts"
+    },
+    {
+      "doc": "docs/subsystems/approval.md",
+      "symbol": "ApprovalDecisionPath",
+      "source": "packages/interaction/user-approval/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/approval.md",
+      "symbol": "ApprovalResponder",
+      "source": "packages/interaction/user-approval/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/lsp.md",
+      "symbol": "LspProviderSelectedEventData",
+      "source": "packages/lsp/lsp/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/skills.md",
+      "symbol": "SkillLoadedEventData",
+      "source": "packages/skill/skill/src/index.ts"
+    },
+    {
+      "doc": "docs/subsystems/tools.md",
+      "symbol": "ToolOrigin",
+      "source": "packages/core/tools/src/index.ts"
+    },
+    {
+      "doc": "docs/subsystems/user-questions.md",
+      "symbol": "AskUserQuestionRequestEvent",
+      "source": "packages/interaction/user-questions/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/user-questions.md",
+      "symbol": "UserQuestionAnsweredBy",
+      "source": "packages/interaction/user-questions/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/web.md",
+      "symbol": "ToolProviderSelectionMode",
+      "source": "packages/web/web/src/types.ts"
+    },
+    {
+      "doc": "docs/subsystems/web.md",
+      "symbol": "ToolProviderSelectedEventData",
+      "source": "packages/web/web/src/types.ts"
     }
   ]
 }

@@ -2,29 +2,29 @@
 
 [English](architecture.md) | 中文
 
-改动 `packages/` 下的任何内容之前，请先阅读本文。本文假定你已了解 Cordis；如果尚未了解，请先阅读[入门](cordis-primer.zh.md)或[教程](cordis-tutorial/index.zh.md)。
+修改 `packages/` 前，请先阅读这份架构说明。不熟悉 Cordis 时，可从[入门](cordis-primer.zh.md)或[教程](cordis-tutorial/index.zh.md)开始。
 
-建议使用 agent（智能体）探索代码库并理解其架构。
+也可以让智能体协助追踪这些组件的实际调用关系。
 
 ## Cordis
 
-[Cordis](cordis-primer.zh.md) 是 dsh 底层的框架：插件向共享上下文贡献服务、类型化事件和可逆的副作用。产品的每一部分都是插件，包括模型适配器、工具注册表、会话日志，以及 agent loop（智能体循环）本身，因此每个都可以从配置替换。
+[Cordis](cordis-primer.zh.md) 插件通过共享上下文提供服务、类型化事件和可撤销的操作。配置可替换任何组件，包括模型适配器、工具注册表、会话日志和智能体循环。
 
-不存在需要打补丁的特权内核：扩展 dsh 的方式是把插件挂载到其他插件旁边，而各项注册都是副作用，会在其插件卸载时撤销。
+扩展 dsh 时挂载新插件即可，无须修改内核。卸载插件会撤销其注册。
 
 ## Profile 与组合包
 
-运行中的 `dsh` 是一棵插件树，由启动时按序叠加的各层组合而成。
+`dsh` 在启动时按顺序叠加各层配置，组装插件树。
 
-**profile** 是存放在 Harness home 中的具名组装。它列出自己叠放的组合包，存放自己安装的树外插件，并保存用户自己的 `cordis.patch.yml`。`web`、`headless`、`sdk`、`sdk-minimal` 和 `acp` 作为模板随发行版交付。
+Harness 主目录中的 **profile** 指定组合包，保存外部插件和用户的 `cordis.patch.yml`。随附模板有 `web`、`headless`、`sdk`、`sdk-minimal`、`acp`。
 
-**组合包**是 Cordis 配置项及其挂载代码的分发格式，因此它插入的内容始终可被其上各层 patch。
+**组合包**分发 Cordis 配置项及其代码。后续配置层可以改写这些配置项。
 
-两者都在各自的 `package.json` 中通过 `dsh` 字段声明自己：`dsh.profile` 列出一个 profile 的组合包，`dsh.bundle` 指向一个组合包的 patch 文件。
+在 `package.json` 中，`dsh.profile` 列出组合包，`dsh.bundle` 指向组合包的补丁文件。
 
 [`dsh-base`](../packages/bundle/base/README.zh.md) 是 `web`、`headless`、`sdk` 与 `acp` profile 的共享第一层：模型适配器、工具、持久化、沙箱与审批策略、设置、凭据、遥测。[`dsh-web-app`](../packages/bundle/web-app/README.zh.md) 增加浏览器应用，[`dsh-headless`](../packages/bundle/headless/README.zh.md) 增加不带服务器的一次性运行器，[`dsh-sdk-app`](../packages/bundle/sdk-app/README.zh.md) 增加 SDK JSON-RPC 服务器，[`dsh-acp-app`](../packages/bundle/acp-app/README.zh.md) 增加仅用于自动化的 ACP 服务器。[`dsh-sdk-minimal`](../packages/bundle/sdk-minimal/README.zh.md) 是刻意保留的例外：一个组合包拥有完整的显式 SDK 配置树，不应用 `dsh-base`。
 
-各层按此顺序应用在空条目列表之上：先按 profile 列出的顺序应用每个组合包，然后是 profile 的 `cordis.patch.yml`，然后是 home 级的那份，最后是任意 `--patch` overlay。一条 patch 按 id 定位某个条目并替换其整个 config，或插入新条目。
+从空列表开始，依次应用各组合包、profile 和主目录中的 `cordis.patch.yml`，最后应用 `--patch` 指定的覆盖文件。补丁可插入新项，或按 id 替换整项配置。
 
 YAML 控制 HMR：base 启用仅监视配置的 `dsh-hmr`；Headless、SDK 和 ACP 禁用它；`sdk-minimal` 不包含它。Profile patch 覆盖这些默认值。HMR 协调监听和重载；启动器提供 profile 数据和就绪信号。
 
@@ -42,17 +42,17 @@ dsh --profile web --dump-config
 
 ## 应用启动
 
-受支持的 Node 应用通过具名 `dsh` profile 启动。随附 profile 为 `web`、`headless`、`sdk`、`sdk-minimal` 和 `acp`，可通过 `dsh --profile <name>` 或 `dsh <name>` 选择。`plugin` 表示管理命令；同名 profile 必须用 `--profile plugin` 选择。TypeScript SDK 会解析其同版本 `dsh` 依赖并选择 `sdk`；自定义插件组合继续由 profile 与有序 patch 文件表达，而不是另一个可执行文件或内联应用树。`sdk-minimal` 是位于同一 launcher 后的仓库自有独立组合包，而不是由调用方提供的 Cordis 配置树。
+通过 `dsh --profile <name>` 或 `dsh <name>` 启动 Node 应用。同名管理命令占用了 `plugin`，因此启动该名称的配置要用 `--profile plugin`。TypeScript SDK 通过同版本的 `dsh` 选择 `sdk`。定制时依次应用补丁，不另建可执行文件，也不内联配置树。独立的 `sdk-minimal` 也使用相同的启动器和仓库自带的组合包。
 
-Vendored CLI、仅用于构建和测试的可执行文件、进程内直接挂载插件以及私有浏览器 WebWorker 预览都不属于 Harness 应用启动器。[`verify-application-entrypoints`](../scripts/verify-application-entrypoints.ts)将每个包 bin、可执行源码、根 demo 以及根脚本 `start:web` 与 `dev:web` 归入显式类别，并拒绝任何绕过 `dsh` 的 Node 应用路径。
+[`verify-application-entrypoints`](../scripts/verify-application-entrypoints.ts) 对包命令、可执行源码、根目录示例、`start:web` 和 `dev:web` 分类，拒绝绕过 `dsh` 的 Node 应用启动方式。内置第三方命令、构建或测试程序、进程内挂载和私有 WebWorker 预览不属于应用启动器。
 
-Python SDK 遵循相同的应用架构。其运行时 wheel 把普通 `dsh` CLI 打包为 `deepseek-harness-sdk-runtime-<platform>-<arch>`，客户端默认以显式 Harness home 启动 `dsh --profile sdk`。极简示例选择随附的 `sdk-minimal` profile。Python 暴露 profile 选择与有序 patch 文件，而不是完整 Cordis 树；持久外部插件通过 `dsh plugin` 安装。已删除的私有直读配置载体没有兼容 bin 或回退 parser。
+Python 运行时 wheel 将 `dsh` 打包为 `deepseek-harness-sdk-runtime-<platform>-<arch>`。客户端默认指定 Harness 主目录并执行 `dsh --profile sdk`，极简示例选用 `sdk-minimal`。Python 接受 profile 和有序补丁，不接受整棵配置树。用 `dsh plugin` 安装持久插件。直接传入配置的旧方式没有兼容程序或回退解析器。
 
 ## 桌面应用
 
-[Electron 桌面应用](../apps/desktop/README.zh.md)在签名资源中携带精确匹配的 dsh 生产运行时，并拥有保留的 `$DSH_HOME/profiles/desktop`。共享 profile helper 初始化其文件、协调已安装 bundle，并解析安装与 bundle 的依赖而不替换 pnpm 拥有的包。CLI 与 Desktop 共享产品数据，可执行包、启用选择与锁文件保持独立。公开 CLI 不能管理 Desktop profile。
+[Electron 桌面应用](../apps/desktop/README.zh.md)将匹配的运行时打包到签名资源中。只有桌面应用可管理 `$DSH_HOME/profiles/desktop`。共用的工具初始化配置、解析组合包和依赖，不替换 pnpm 管理的包。命令行与桌面应用共享产品数据，但各自管理可执行文件、启用设置和锁文件。
 
-Electron 使用 Electron Node 模式启动私有 Desktop Host。Host 调用共享 CLI profile runner 与完整 Web 应用。窗口立即加载打包 Web 资源，等待启动注入后在同一文档中激活客户端插件。Web 负责 RPC 与流；桌面载体将本地页面连接到已认证的 Host。Node IPC 承载启动注入、就绪、致命错误与关闭。Desktop 默认端口为 `19387`，profile 配置可覆盖。壳拥有的 UI 通过内置 pnpm 执行插件事务，并遵循正常用户与 profile 配置。
+Electron 通过 Node 模式运行私有宿主，使用命令行共用的启动器和完整 Web 应用。窗口立即加载打包资源，等启动信息注入后再激活插件。Web 处理 RPC 和流，桌面应用负责将页面连接到经过认证的宿主。Node 进程间通信传递启动信息、就绪状态、致命错误和关闭通知。profile 可覆盖默认端口 `19387`。桌面应用使用内置 pnpm 按常规用户和 profile 设置执行插件事务。
 
 ## 核心包
 
@@ -110,23 +110,31 @@ turn/start
 turn/end
 ```
 
-`turn/*`、`step/*`、`system/message`、`user/message`、`assistant/message`、`assistant/attempt` 和 `tool/*` 是持久会话事件；其余是分属三个事件域的实时扩展点。`agent/assistant-stream` 发布进程本地 start、瞬态 chunk 与 end frame。loop 会在 committed end frame 前把完整紧凑 stream 提交为一个 message 或仅日志 attempt；Web Session-follow adapter 是该 live event 唯一的远程消费方。`agent/pre-step`、`agent/request`、`llm/stream` 和三个 `tools/*` 事件是 waterfall（瀑布式事件），其监听器必须调用 `next()` 才能委托下去；`agent/turn-stopping` 是 serial 事件，没有 `next()`。
+`turn/*`、`step/*`、消息生产事件与 `tool/*` 是持久会话事件；其余是实时扩展点。`agent/assistant-stream` 发布进程本地 start、chunk 与 end frame。loop 会在 end frame 前把完整 stream 提交为一个 message 或仅日志 attempt。`agent/pre-step`、`agent/request`、`llm/stream` 和三个 `tools/*` 事件是 waterfall（瀑布式事件），其监听器必须调用 `next()` 才能委托下去；`agent/turn-stopping` 是 serial 事件，没有 `next()`。
+
+在其提交点追加的仅日志记录不进入派生历史：loop 的 `turn/pre-step`、`turn/end.blockedReason`，以及 `request/header.configRewrites`/`omittedSections`、`request/context.sections`/`toolSchemaDigest`、`tool/result.pluginOwner`/`executionBackend`、`tool/catalog-resolved`、`tool/pre-execute-decision`、`tool/pipeline-error`、`tool/result-rewrite`、`turn/stopping`、`agent/inbox/cancelled`、`approval/unavailable`，还有 Continuum 的 `continuum/task-receipt`。
 
 输入通过同一个 inbox 到达驱动器；注入的上下文等待一条唤醒消息。AgentLoop 的持久 `inbox` 投影使待处理输入在没有活跃 Agent 时仍可读取。
 
 `agent/pre-step` 决定接纳的输入。监听器可以改写或拒绝已领取消息；首次领取被拒绝或为空时，关闭不含步骤的持久轮次。enter 决策可设置 `startsRequestSeries`：循环记录新的 `request/header`（原因为 `series`，或在封装同时变化时为携带 `startsSeries: true` 的 `change`）。包装监听器通过 `{ ...decision, messages }` 保留该声明。组装与 `step/start` 之后，`agent/request` 和 `prepareCall()` 先解析实际路由，再提交系统提示词与已接纳用户消息；在任一异步阶段取消都不会提交这两者。提示词准入依据已准备调用的能力，而非先前的 `request/context`。每次尝试同步协调同一份已渲染组装结果、仅在首次尝试追加用户消息、按需记录 header/context、派生并冻结请求，再通过绑定调用发起流式请求。重试不重复组装或 `agent/pre-step`。附接后的 surface 替换和图片省略决定开启新请求序列，包括恢复后的首次 pre-step 中发生的替换；未变化的恢复延续序列。首次接纳的步骤在用户消息之前预留系统头节点，即使提示词为空（不产生协议消息）。提示词仅通过 `system/message` 历史传递：空渲染文本清除所有生效的系统节点，模型不再看到旧提示词；具备能力的路由可在缓存前缀之后追加非空更新，包括同时发生的受支持工具更新；不具备能力的路由与新请求序列将非空提示词文本归并到首个系统节点，并为非空的后续系统节点记录空内容替换（[决策](../.agents/notes/implemented/architecture/2026-09-02-system-prompt-as-surface-node.zh.md)；[决策规则](../packages/core/agent-loop/README.zh.md#understand-the-implementation)）。
 
-循环发送不可变请求，同时保持取消有效，仅对完全冻结的对象复用冻结证据；[agent-loop](../packages/core/agent-loop/README.zh.md) 负责请求构建与取消原因。
+循环发送不可变请求，同时保持取消有效并复用冻结证据；[agent-loop](../packages/core/agent-loop/README.zh.md) 负责请求构建与取消原因。
 
 详情见[时序图](agent-lifecycle.zh.md)、[工具流水线](tool-execution-pipeline.zh.md)和[取消与错误恢复](subsystems/core.zh.md#the-agent-handle)。
+
+历史重放可以在 Agent 收到实际任务前追加历史事件。实际任务从最后一条已记录的 `turn/start` 之后开启下一轮。普通恢复会关闭中断的实际轮次；只有重放方持有 Session 写入权并验证了已持久化的历史前缀，才保留尚未写完的历史轮次。
 
 ## 会话日志
 
 会话日志是模型所见上下文的来源。`deriveMessages()` 从中投影出模型历史。每个 `assistant/message` 都嵌入产生其组装内容的精确紧凑带时间 stream；`assistant/attempt` 保留已到达 settlement 的失败、重试、取消与 stream error attempt，且不添加模型历史。fork、恢复、transcript（文本记录）、遥测与持久化都从这些持久 settlement 派生，实时 UI 增量则来自 `agent/assistant-stream`；如果进程在 settlement 前硬中断，则不会留下持久 attempt stream（见[决策](../.agents/notes/implemented/architecture/2026-09-01-v2-embedded-assistant-streams.zh.md)）。
 
-Session 消费方只了解当前逻辑格式。仅 header 的 `stat` 与 `list` 会重新扫描每个 Session 目录，选择数值最高的规范 generation，并在不加载事件或发布后继的情况下转换受支持的历史 header。已存储 Session 的 `open` 选择同一 generation，拒绝未来版本，或只 Decode 并组合一次构建时静态确定的相邻迁移链，再返回经过校验的当前逻辑事件。只读 open 直接使用这份内存结果，不发布后继；写 open 则先编码、校验并在未改变源的旁边排他发布最终版本命名的后继。未被后续事件封住的普通中断尾部仍由句柄消费方修复；只有在后续 `turn/start` 已经封住一种有限的已发布 restart 时，migration 才会插入缺失的 interrupted `turn/end`。JSONL v0 使用 `session.jsonl[.zstd]`，v1 及后续版本使用小写 `session.vN.jsonl[.zstd]`；已提交 generation 路径绝不重命名、替换或删除。JSONL provider 负责物理 framing、压缩、generation 选择与排他发布，每个相邻迁移包只负责一个 `vN -> vN+1` 步骤（[决策](../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.zh.md)）。
+模型开始输出后遇到超时或传输故障，循环只把这次尝试写入日志，默认结束当前轮。运行配置可允许在提供方的常规重试预算内，最多重试当前模型请求两次；见[失败与取消](../packages/core/agent-loop/README.zh.md#failure-and-cancellation)。
 
-**模型可见即已记录。** 运行时不变量检查模型请求是否可从日志重建。新增模型可见输入需要会话事件。修改现有消息内容的插件注册[纯消息投影](subsystems/session.zh.md#plugin-owned-message-projections)，独立读取器显式传入相同的处理器。 工具变更不依赖能力；[Session 工具历史](../packages/core/session/README.zh.md)提供提供方声明。
+AgentLoop 可通过可选的 `ctx.requestHistory` 服务为单次请求选择历史视图；未挂载时直接使用 `deriveMessages()`。`NativeRequestHistory` 是原样透传提供方。提供方保留既有事件与消息对象，可以追加仅日志的投影证据，通过 `allowsSummaryCompaction()` 告知自动压力／溢出恢复是否兼容摘要替换，并通过 `assertRequestFits()` 在 dispatch 前校验完整请求。
+
+消费方只读取当前逻辑格式。`stat` 和 `list` 重新扫描目录，转换编号最高的规范文件头，不读事件或写文件。`open` 选择同一版本，拒绝未来版本，依次应用相邻迁移并校验事件。只读时结果保留在内存中；写入前先编码、验证，再将后继文件排他地发布到不可变的原件旁。仅当后续 `turn/start` 已封住支持迁移的历史中断时，迁移才可补入 `turn/end`。未封住的尾部由消费方修复。详见 [JSONL 分帧、压缩和文件命名](../packages/session/session-persistence-jsonl/README.zh.md)与[迁移决策](../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.zh.md)。
+
+**模型可见的内容必须能从日志还原。** 运行时会检查请求能否重建。新增输入需要会话事件。改写消息的插件须注册[纯消息投影](subsystems/session.zh.md#plugin-owned-message-projections)，独立读取器显式传入相同定义。工具变更不取决于能力选择。[会话工具历史](../packages/core/session/README.zh.md)提供模型提供方所需的声明。
 
 **投影 seam。** `dsh-session-projection` 提供 `ctx.sessionProjections`：已注册单元增量折叠已提交事件，host 消费方通过 `stateOf()` 读取单个类型化状态，载体通过 `snapshot()` 批量取得裁剪后的客户端视图。host 读取方要么在激活时要求该服务，要么在注册表或必需 key 缺席时明确失败。贡献方可以保留 `ctx.inject(['sessionProjections'], ...)` 注册，但不能为缺失的 host 值静默提供默认值。agent loop 为读取方注册共享的 `turnBoundary` 状态（[决策](../.agents/notes/implemented/architecture/2026-08-19-session-projection-mandatory-seam.zh.md)）。
 

@@ -40,7 +40,45 @@ interface SessionEventMap {
    * `whenIdle()` flush themselves. Success commits the turn; rejection is
    * reported live and does not prevent later work.
    */
-  'turn/end': { turn: number; reason: TurnEndReason }
+  'turn/end': {
+    turn: number
+    reason: TurnEndReason
+    /**
+     * The pre-step listener's blocking reason, present only when `reason.kind`
+     * is `'blocked'` and the rejecting listener supplied one. Closers produced
+     * by repair or fork synthesis never carry it.
+     */
+    blockedReason?: string
+  }
+  /**
+   * The disposition of one proposed step before any step-scoped event: what
+   * the pre-step chain did with the inbox messages claimed for that proposal.
+   * `entered` admits `enteredMessageIds` as the step's model batch, `rejected`
+   * passes the claimed messages over and closes the turn, and `cancelled`
+   * leaves the proposal with no admission decision. This event is the
+   * authoritative record of which messages entered the model batch; surface
+   * `user/message` events follow it. `rewrite` is present only when the entered
+   * batch differs from the loop's default (claimed messages plus projected
+   * runtime context).
+   */
+  'turn/pre-step': {
+    turn: number
+    step: number
+    disposition: 'entered' | 'rejected' | 'cancelled'
+    /** Inbox messages claimed for this proposal, in claim order. */
+    claimedMessageIds: MessageId[]
+    /** Messages admitted as the step's model batch; present for `entered`. */
+    enteredMessageIds?: MessageId[]
+    /** Claimed messages passed over without entering a step; present for `rejected`. */
+    rejectedMessageIds?: MessageId[]
+    /** The rejecting listener's reason; present only when it supplied one. */
+    blockedReason?: string
+    /** Default-batch delta; present only when the entered batch differs. */
+    rewrite?: {
+      addedMessageIds: MessageId[]
+      removedMessageIds: MessageId[]
+    }
+  }
   /** Opens step `step` of turn `turn` — one model call plus the tool executions it requested. */
   'step/start': { turn: number; step: number }
   /** Closes step `step` of turn `turn`. */
@@ -92,13 +130,38 @@ interface SessionEventMap {
     stream: AssistantStreamRecord[]
     usage?: TokenUsage
     interrupted?: true
+    /**
+     * Last committed session offset the request was built from, matching the
+     * `llm/dispatch` of that request. It lets an audit prove that a recorded
+     * request view and the call it explains derive from the same log prefix
+     * instead of inferring it from turn/step alone.
+     *
+     * Optional: logs written before this field existed carry no prefix, and a
+     * reader must treat those as unverifiable rather than assume a match.
+     */
+    prefixEnd?: SessionSeq
   }
   /**
    * One model attempt that committed no surface message. The embedded stream
    * preserves a failed, retried, cancelled, or stream-error attempt that
    * reached settlement without fabricating model-visible history.
    */
-  'assistant/attempt': { turn: number; step: number; stream: AssistantStreamRecord[] }
+  'assistant/attempt': {
+    turn: number
+    step: number
+    stream: AssistantStreamRecord[]
+    /**
+     * Last committed session offset the request was built from, matching the
+     * `llm/dispatch` of that request. Same field and meaning as on
+     * `assistant/message`: it lets an audit pair a recorded request view with
+     * the failed, retried, or cancelled call it explains instead of inferring
+     * the pairing from turn/step alone.
+     *
+     * Optional: logs written before this field existed carry no prefix, and a
+     * reader must treat those as unverifiable rather than assume a match.
+     */
+    prefixEnd?: SessionSeq
+  }
   /**
    * The model requested one tool invocation: `name` with the raw `arguments`
    * JSON string exactly as the model produced it (unparsed). `callId` pairs the
@@ -138,14 +201,32 @@ interface SessionEventMap {
     reason: RequestHeaderReason
     /** This request begins a distinct model-message series, independently of the header reason. */
     startsSeries?: true
+    /**
+     * Call-config fields the request waterfall changed relative to the loop's
+     * seed, aggregated per field without listener identity. A field absent
+     * from either side carries no `before` or `after`. Absent when nothing
+     * changed.
+     */
+    configRewrites?: {
+      field: 'provider' | 'model' | 'reasoningEffort' | 'temperature' | 'maxTokens' | 'stop'
+      before?: JsonValue
+      after?: JsonValue
+    }[]
+    /**
+     * Assembled prompt sections that rendered empty for this request. Absent
+     * when no section rendered empty.
+     */
+    omittedSections?: { name: string; reason: 'empty' }[]
   }
   /**
    * Route metadata for the next request, logged only when the route, capacity,
-   * or system prompt update mode changes. It does not participate in request
-   * reconstruction or header equality. Prompt admission uses the bound prepared
-   * call's capability, not this snapshot from an earlier request.
+   * or system prompt update mode changes. The same append also snapshots the
+   * prompt-section and tool-schema digests the request used. It does not
+   * participate in request reconstruction or header equality. Prompt admission
+   * uses the bound prepared call's capability, not this snapshot from an
+   * earlier request.
    */
-  'request/context': RequestContext
+  'request/context': RequestContextEventData
   /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork
@@ -171,6 +252,21 @@ interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /**
+   * Declares where this session's task environment serves file and command
+   * requests. A benchmark harness that runs the task in a container of its own
+   * publishes the address here, once, before the agent starts.
+   *
+   * Readers that reach the task environment (`fs-remote`, `subprocess-remote`)
+   * take the endpoint from this event for the owning session, falling back to
+   * their configured value when the session declares none. The declaration is
+   * part of the log so a restored session keeps addressing the environment its
+   * own run used, rather than a deployment-wide default.
+   *
+   * `request_id` names the run that declared it; a later declaration for the
+   * same session replaces the earlier one.
+   */
+  'exec/endpoint': { endpoint: string; requestId: string }
 }
 ```
 
@@ -492,6 +588,8 @@ declare class Session {
    * complete stored prefix. This in-process capture offset is not persisted.
    */
   readonly firstLifecycleSeq: SessionLogOffset;
+  /** Whether this object was restored from a stored log rather than created or forked. */
+  readonly restoredFromLog: boolean;
 
   /**
    * Create a detached session by validating and snapshotting borrowed seed
@@ -564,6 +662,12 @@ declare class Session {
    */
   ownEvents(): readonly SessionEvent[];
   /**
+   * Verify a submitted event by object identity, not just its sequence number.
+   * @param event - Event offered as evidence of a Session read or write.
+   * @returns Whether this Session holds this exact immutable event at its declared position.
+   */
+  containsEvent(event: SessionEvent): boolean;
+  /**
    * Whether one existing event position is outside the fork-inherited prefix.
    * @param seq - event position in this Session.
    * @returns true when the event belongs to this Session rather than its parent.
@@ -611,8 +715,15 @@ declare class Session {
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
-    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
-    ): SessionEvent<T>;
+    ...opts: T extends SurfaceEventType
+      ? [opts: SurfaceIntent<T> & { ignorable?: never }]
+      : [opts?: { ignorable: true }]
+  ): SessionEvent<T>;
+  /**
+   * Resolve the task service from this Session's own endpoint declarations.
+   * @returns The last nonempty endpoint, or undefined to use the deployment default.
+   */
+  get executionEndpoint(): string | undefined;
   /**
    * The {@link EpochHeader} in force after the log's last header event — the
    * header the NEXT request will be compared against — or undefined before

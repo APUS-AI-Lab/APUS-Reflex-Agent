@@ -9,8 +9,8 @@
   en: 96813b70808d7c86
   zh: ab20ab1cb59432c1
 /deepseek-ai-dsh-sdk-jsonrpc-server/summary:
-  en: 1412ec56449364a9
-  zh: 604f7127ce6e96b5
+  en: ac2850d933824a59
+  zh: 65bbd16624324efc
 /deepseek-ai-dsh-sdk-jsonrpc-server/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,14 +21,20 @@
   en: 47a33e9397e36e15
   zh: e6d173820f9ea6e5
 /deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/configuration:
-  en: a908534bf8193305
-  zh: 6e3875e9ea0ccc79
+  en: 287c0cf842e19254
+  zh: c282c30f150419ac
 /deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/stdout-is-the-protocol:
   en: 784b68b5a498f2d5
   zh: 2c3c5a1490845179
 /deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/what-sdk-clients-can-do:
-  en: 2b1b52a7467c557e
-  zh: 31f58d32469f9d50
+  en: 03fb19fcb4a9755c
+  zh: c6b3b2c94c2188f9
+/deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/debug-history-replay:
+  en: 21526cacd8d00c3a
+  zh: f73413ac489f926d
+/deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/read-only-request-views:
+  en: 6e9a1ce904414d26
+  zh: ed2ac595266a8c3f
 /deepseek-ai-dsh-sdk-jsonrpc-server/use-this-package/shutdown-and-exit:
   en: 08c3858f53090f39
   zh: dfae960e11515b06
@@ -39,11 +45,11 @@
   en: e83e01184c1a45ee
   zh: d54ed126d31ee6f1
 /deepseek-ai-dsh-sdk-jsonrpc-server/understand-the-implementation/source-map:
-  en: 27474bf15222a95a
-  zh: f293e9b9d9d5dca5
+  en: 678426ed46f1e115
+  zh: 56cee749e9d261cb
 /deepseek-ai-dsh-sdk-jsonrpc-server/understand-the-implementation/request-flow:
-  en: 2658804b2f90b135
-  zh: 085aa00c8f0bbbcd
+  en: 94c90bfb8bc1008a
+  zh: 1fb296b15510a4ea
 /deepseek-ai-dsh-sdk-jsonrpc-server/understand-the-implementation/teardown:
   en: 81786b3bd70b389f
   zh: da80b4f50f16a098
@@ -66,8 +72,8 @@
   en: f5d5f97a153f7c70
   zh: f681f89596f500f5
 /deepseek-ai-dsh-sdk-jsonrpc-server/known-limitations-and-deferred-work:
-  en: a6d0b12d02961572
-  zh: 92822e033db55980
+  en: a7dda8f710df6e43
+  zh: 0a262da9a2abf351
 /deepseek-ai-dsh-sdk-jsonrpc-server/known-limitations-and-deferred-work/dev-note:
   en: 583a835f84c55c33
   zh: a4377e2c9bea8c4e

@@ -21,6 +21,8 @@ import type { ComposerKeyboard, EditSelection } from './draft-editor.ts'
 import type { createConversationStore } from '../stores.ts'
 import type { BusyEnterBehavior } from './composer-submission.ts'
 import type { ConversationSnapshot } from './snapshot.ts'
+import type { TerminalBenchClient } from './terminalbench.ts'
+import type { TerminalBenchTraceClient } from './terminalbench-trace.ts'
 import type { ViewTab } from './views.ts'
 
 /** Browser-owned draft attachment that has not crossed the durable Host boundary. */
@@ -390,7 +392,13 @@ export interface ComposerBarInjected {
   retryFileUpload: ((id: DraftAttachmentId) => void) | undefined
   toggleCommandMenu: ((selection: EditSelection) => void) | undefined
   stop: (() => void) | undefined
+  /** Dedicated Web evaluation operations; never used by the chat sender. */
+  terminalBench?: TerminalBenchClient
+  /** Independent free-execution operations; no evaluation or score is created. */
+  terminalBenchTrace?: TerminalBenchTraceClient
   hooks: {
+    terminalBenchVersion: ObservableSnapshot<string | undefined>
+    terminalBenchTraceVersions: ObservableSnapshot<readonly string[]>
     /** Readable sequence while the fixed Stop command is registered. */
     stopShortcut: ObservableSnapshot<readonly string[]>
     /**

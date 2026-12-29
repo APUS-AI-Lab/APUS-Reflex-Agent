@@ -37,6 +37,8 @@ import {
 import { resolveSubmitMode } from '../input/submission-policy.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
 import { ContextMeter } from './ContextMeter.tsx'
+import { TerminalBenchComposer } from './TerminalBenchComposer.tsx'
+import { TerminalBenchTraceComposer } from './TerminalBenchTraceComposer.tsx'
 import { observeControlRow } from './control-row-layout.ts'
 import css from './InputBar.module.css'
 
@@ -49,8 +51,14 @@ export const InputBar = memo(function InputBar({
   renderSlot, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
   useProjection, sessionId, variant, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
-  placeholder, accessory,
+  placeholder, accessory, terminalBench, useTerminalBenchVersion, terminalBenchTrace, useTerminalBenchTraceVersions,
 }: InputBarProps) {
+  const terminalBenchVersion = useTerminalBenchVersion(version => version)
+  const terminalBenchTraceVersions = useTerminalBenchTraceVersions(versions => versions)
+  const [terminalBenchMode, setTerminalBenchMode] = useState(false)
+  const [terminalBenchTraceMode, setTerminalBenchTraceMode] = useState(false)
+  const closeTerminalBench = useCallback(() => { setTerminalBenchMode(false) }, [])
+  const closeTerminalBenchTrace = useCallback(() => { setTerminalBenchTraceMode(false) }, [])
   const input = useInput(s => s)
   const notice = useNotices(s => s)
   const busyEnter = useBusyEnter(s => s)
@@ -63,6 +71,10 @@ export const InputBar = memo(function InputBar({
   const running = useSession(s => s.running) ?? false
   const subagent = useSession(s => s.subagent) ?? null
   const removed = useSession(s => s.removed) ?? false
+  const terminalBenchAvailable = terminalBench !== undefined && terminalBenchVersion !== undefined && subagent === null
+  const terminalBenchOpen = terminalBenchAvailable && terminalBenchMode
+  const terminalBenchTraceAvailable = terminalBenchTrace !== undefined && terminalBenchTraceVersions.length > 0 && subagent === null
+  const terminalBenchTraceOpen = terminalBenchTraceAvailable && terminalBenchTraceMode
   // Plan mode swaps the composer placeholder (the projection is the folded
   // host value; owner-prop placeholders — hero, session-unavailable — win).
   const planActive = useProjection('plan', plan => plan !== undefined && (plan.pending ? !plan.active : plan.active))
@@ -136,7 +148,7 @@ export const InputBar = memo(function InputBar({
   // inert no-workspace state, the machine faces absent (no session), or a
   // parent-offline continuable child. An owner block also disables input;
   // adjudicating and submitting render read-only so the draft stays visible.
-  const disabled = removed || inert || !live || blocked !== undefined || parentOffline
+  const disabled = removed || inert || !live || blocked !== undefined || parentOffline || terminalBenchOpen || terminalBenchTraceOpen
   const locked = disabled
   // The model seat is the ONE control a block leaves live: every block this
   // contract has is cleared by choosing a model, so locking it too would leave
@@ -362,7 +374,13 @@ export const InputBar = memo(function InputBar({
           onDone={dismissToast}
         />
       )}
-      {notice?.level === 'info' && (
+      {terminalBenchVersion !== undefined && terminalBench !== undefined && (
+        <TerminalBenchComposer active={terminalBenchOpen} close={closeTerminalBench} client={terminalBench} t={t} />
+      )}
+      {terminalBenchTraceVersions.length > 0 && terminalBenchTrace !== undefined && (
+        <TerminalBenchTraceComposer active={terminalBenchTraceOpen} close={closeTerminalBenchTrace} client={terminalBenchTrace} t={t} />
+      )}
+      {notice?.level === 'info' && !terminalBenchOpen && !terminalBenchTraceOpen && (
         <div className={css.notice} role="status">
           {notice.text}
         </div>
@@ -375,6 +393,7 @@ export const InputBar = memo(function InputBar({
       <div
         ref={cardRef}
         className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
+        hidden={terminalBenchOpen || terminalBenchTraceOpen}
         data-composer-card
         onClick={workspaceTrigger ? onRequestWorkspace : undefined}
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
@@ -447,6 +466,26 @@ export const InputBar = memo(function InputBar({
               ? null
               : renderSlot('conversation.input.left', {})}
           </div>
+          {terminalBenchAvailable && (
+            <button
+              type="button"
+              className={clsx(css.terminalBenchAction, css.terminalBenchMode)}
+              onClick={(event) => {
+                event.stopPropagation()
+                setTerminalBenchMode(true)
+              }}
+            >{t('terminalBench.mode', { version: terminalBenchVersion })}</button>
+          )}
+          {terminalBenchTraceAvailable && (
+            <button
+              type="button"
+              className={clsx(css.terminalBenchAction, css.terminalBenchMode)}
+              onClick={(event) => {
+                event.stopPropagation()
+                setTerminalBenchTraceMode(true)
+              }}
+            >{t('terminalBenchTrace.mode')}</button>
+          )}
           <div className={clsx(css.trailing, activity && css.trailingActive)}>
             <div className={css.standardControls} hidden={activity}>
               {input === undefined || sessionId === undefined
@@ -496,7 +535,7 @@ export const InputBar = memo(function InputBar({
           </div>
         </div>
       </div>
-      <div className={css.dock}>
+      <div className={css.dock} hidden={terminalBenchOpen}>
         {variant === 'composer' && input !== undefined && sessionId !== undefined
           ? renderSlot('conversation.composer.dock', {})
           : null}

@@ -196,7 +196,8 @@ export function apply(ctx: Context, config: Config): void {
         // session) has nowhere to write it. Reject rather than silently no-op.
         throw new Error('todo_write requires an owning agent session')
       }
-      exec.agent.session.append('todo/write', { todos })
+      const write = exec.agent.session.append('todo/write', { todos })
+      exec.recordSessionWrite?.(write)
       const count = (status: TodoItem['status']): number => todos.filter(t => t.status === status).length
       return Promise.resolve({
         todos: todos.map(todo => ({ content: todo.content, status: todo.status })),

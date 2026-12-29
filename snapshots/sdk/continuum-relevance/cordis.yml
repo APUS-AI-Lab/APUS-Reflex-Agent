@@ -35,6 +35,7 @@
       name: ../../../packages/experimental/continuum-jev/lib/index.js
       config:
         mode: active
+        selection: threshold
         timeoutMs: 5000
         maxRequestBytes: 32768
         sessionDataClasses: [workspace]

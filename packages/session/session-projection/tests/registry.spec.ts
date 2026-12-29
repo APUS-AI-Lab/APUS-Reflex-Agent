@@ -210,6 +210,22 @@ describe('SessionProjectionRegistry drive', () => {
     expect(snapshot.asOfSeq).toBe(session.seq - 1)
   })
 
+  it('returns a previous row unchanged while its unit has not advanced, and a clone once it has', async () => {
+    const { ctx, session } = await harness()
+    ctx.sessionProjections.register(marksUnit())
+    mark(session, ['a'])
+    const first = ctx.sessionProjections.checkpoint(session)
+    // Same cut offered back: an unchanged unit shares this exact detached row.
+    const reused = ctx.sessionProjections.checkpoint(session, first)
+    expect(reused['test/marks']).toBe(first['test/marks'])
+    // Advancing the unit invalidates the evidence: the row must be a new clone.
+    mark(session, ['a', 'b'])
+    const advanced = ctx.sessionProjections.checkpoint(session, first)
+    expect(advanced['test/marks']).not.toBe(first['test/marks'])
+    expect(advanced['test/marks']?.val).toEqual({ marks: ['a', 'b'] })
+    expect(first['test/marks']?.val).toEqual({ marks: ['a'] })
+  })
+
   it('builds the cell lazily from the full log for a unit registered after events flowed', async () => {
     const { ctx, session } = await harness()
     mark(session, ['pre-registration'])

@@ -1,0 +1,325 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:continuum/history-projection",
+      "kind": "event",
+      "event": "continuum/history-projection",
+      "surface": false,
+      "digest": "27bb1c35295ef44c584e4b2ad38fed0d9e9b9881e4763db11e17cca2800db757",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 6,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 7,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "historyRetainTokens",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "omittedCount",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "retainedCount",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "retainedMessageIds",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "step",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "turn",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "array",
+            "element": 4
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/history-projection"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:debug/history-replay",
+      "kind": "event",
+      "event": "debug/history-replay",
+      "surface": false,
+      "digest": "6b4255e0113d686fcc788a973777582823018652d69a4bb313c6b9d3e9664647",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 16,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 17,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fingerprint",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "receipt",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 15,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "admittedRecords",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "canPrompt",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "deduplicatedRecords",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "failedCandidates",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "historyMode",
+                "type": 6,
+                "optional": false
+              },
+              {
+                "name": "indexPersistence",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "rejectedCandidates",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "replayedMessages",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "replayedTurns",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "sourcePersistence",
+                "type": 14,
+                "optional": false
+              },
+              {
+                "name": "uncoveredSources",
+                "type": 4,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "union",
+            "types": [
+              7,
+              8
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "continuum-active"
+          },
+          {
+            "kind": "literal",
+            "value": "native"
+          },
+          {
+            "kind": "union",
+            "types": [
+              10,
+              11,
+              12,
+              13
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "durable"
+          },
+          {
+            "kind": "literal",
+            "value": "not-applicable"
+          },
+          {
+            "kind": "literal",
+            "value": "pending"
+          },
+          {
+            "kind": "literal",
+            "value": "unverified"
+          },
+          {
+            "kind": "union",
+            "types": [
+              10,
+              13
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

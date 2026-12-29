@@ -525,7 +525,9 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(ToolHistoryRecall)
     },
     note:
-      'The two read-only tools render the original conversation behind compaction checkpoints of the calling session. A read names the checkpoint id from the footer that dsh-compaction-basic writes with recallFooter: true, or the source event of a recalled Continuum memory. The Continuum Reflex integration mounts both tools while Reflex is enabled.',
+      'Both tools are read-only and default to the calling Session. An explicit session_id requires access to that source. '
+      + 'Read by source event or by checkpoint id from the footer that dsh-compaction-basic writes with recallFooter: true. '
+      + 'The Continuum Reflex integration mounts both tools while Reflex is enabled.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-session-query',

@@ -108,6 +108,7 @@ const PYTHON_METADATA: Record<string, { license: string; repo: string; role?: st
   'python-docx': { license: 'MIT', repo: 'https://github.com/python-openxml/python-docx' },
   'python-pptx': { license: 'MIT', repo: 'https://github.com/scanny/python-pptx' },
   pytest: { license: 'MIT', repo: 'https://github.com/pytest-dev/pytest', role: 'test-only' },
+  regex: { license: 'Apache-2.0 AND CNRI-Python', repo: 'https://github.com/mrabarnett/mrab-regex' },
   six: { license: 'MIT', repo: 'https://github.com/benjaminp/six' },
   'typing-extensions': { license: 'PSF-2.0', repo: 'https://github.com/python/typing_extensions' },
   tzdata: { license: 'Apache-2.0', repo: 'https://github.com/python/tzdata' },

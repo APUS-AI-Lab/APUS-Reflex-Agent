@@ -225,6 +225,7 @@ External packages **directly declared** for development, tests, types, or toolin
 | [`cytoscape-cose-bilkent`](https://github.com/cytoscape/cytoscape.js-cose-bilkent) | MIT |
 | [`dayjs`](https://github.com/iamkun/dayjs) | MIT |
 | [`debug`](https://github.com/debug-js/debug) | MIT |
+| [`detect-libc`](https://github.com/lovell/detect-libc) | Apache-2.0 |
 | [`electron`](https://github.com/electron/electron) | MIT |
 | [`electron-builder`](https://github.com/electron-userland/electron-builder) | MIT |
 | [`esbuild`](https://github.com/evanw/esbuild) | MIT |
@@ -267,6 +268,7 @@ Direct dependencies of the `pyproject.toml` manifests, plus `uv` as the developm
 | [`hatchling`](https://github.com/pypa/hatch) | MIT | build backend |
 | [`pydantic`](https://github.com/pydantic/pydantic) | MIT | runtime dependency of `deepseek-harness-sdk` |
 | [`pytest`](https://github.com/pytest-dev/pytest) | MIT | test-only |
+| [`regex`](https://github.com/mrabarnett/mrab-regex) | Apache-2.0 AND CNRI-Python | Python project dependency |
 | [`uv`](https://github.com/astral-sh/uv) | MIT / Apache-2.0 | development workflow tool |
 
 ## Bundled Python distributions

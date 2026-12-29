@@ -224,6 +224,32 @@ async function bench(script: Script, options: BenchOptions = {}): Promise<{
 }
 
 describe('headless runner', () => {
+  it.each([true, false])('registers the manual run before delivering headless input (registration succeeds: %s)', async (ready) => {
+    const order: string[] = []
+    let registeredMessage: string | undefined
+    const test = await bench({
+      afterPrompt(session, message) {
+        order.push('followup')
+        expect(String(message.id)).toBe(registeredMessage)
+        appendTurn(session, 1, message, 'answer', true)
+      },
+    })
+    test.ctx.provide('sessionNativeMonitor', {
+      async trackTurn(_session: Session, identity: { runId: string; triggerKind: string }, messageId: string) {
+        order.push('register')
+        expect(identity).toMatchObject({ runId: messageId, triggerKind: 'manual' })
+        if (!ready) throw new Error('monitor registration refused')
+        registeredMessage = messageId
+      },
+      async finish() {},
+    })
+    try {
+      const result = await test.run()
+      expect(order).toEqual(ready ? ['register', 'followup'] : ['register'])
+      expect(result.code).toBe(ready ? 0 : 1)
+      if (!ready) expect(result.err).toContain('monitor registration refused')
+    } finally { await test.ctx.fiber.dispose() }
+  })
   it('records a fresh Session in the filesystem provider working directory', async () => {
     const cwd = '/remote/workspace'
     const test = await bench({

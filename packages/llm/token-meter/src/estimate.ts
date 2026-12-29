@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-token-meter/estimate
  */
 
-import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { EpochHeader } from '@deepseek-ai/dsh-session'
 
 /** Fixed text-density estimate used until exact tokenization is needed. */
@@ -85,7 +85,7 @@ export function estimateSystemMessage(message: Message): number {
  * @returns content and role-framing tokens under the fixed heuristic; a
  *   system-role message prices as {@link estimateSystemMessage}.
  */
-export function estimateMessage(message: Message): number {
+export function estimateMessage(message: RequestMessage): number {
   if (message.role === 'system') return estimateSystemMessage(message)
   return estimateContent(message.content) + ROLE_OVERHEAD
 }

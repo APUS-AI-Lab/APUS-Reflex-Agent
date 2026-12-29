@@ -2,29 +2,29 @@
 
 English | [中文](architecture.zh.md)
 
-Read this before changing anything under `packages/`. It assumes you know Cordis; if you do not, start with the [primer](cordis-primer.md) or the [tutorial](cordis-tutorial/index.md).
+Before changing `packages/`, review this map. New to Cordis? Start with the [primer](cordis-primer.md) or [tutorial](cordis-tutorial/index.md).
 
-We recommend using an agent to explore the codebase and understand its architecture.
+An agent can help trace these components in the codebase.
 
 ## Cordis
 
-[Cordis](cordis-primer.md) is the framework under dsh: plugins contribute services, typed events, and reversible effects to a shared context. Every part of the product is a plugin, including the model adapter, the tool registry, the session log, and the agent loop itself, so each is replaceable from configuration.
+[Cordis](cordis-primer.md) plugins share a context for services, typed events and reversible effects. Configuration can replace any component, including model adapters, the tool registry, session log and agent loop.
 
-There is no privileged core to patch: you extend dsh by mounting a plugin beside the others, and registrations are effects that unwind when their plugin unloads.
+Extend dsh by mounting another plugin, not patching a kernel. Unloading it reverses its registrations.
 
 ## Profiles and bundles
 
-A running `dsh` is a plugin tree composed at boot from ordered layers.
+At boot, `dsh` builds a plugin tree from ordered layers.
 
-A **profile** is a named composition stored in the Harness home. It lists the bundles it stacks, holds any out-of-tree plugins it installs, and keeps the user's own `cordis.patch.yml`. `web`, `headless`, `sdk`, `sdk-minimal`, and `acp` ship as templates.
+A **profile** in the Harness home names the bundles, holds external plugins and stores the user’s `cordis.patch.yml`. Shipped templates: `web`, `headless`, `sdk`, `sdk-minimal`, `acp`.
 
-A **bundle** is a distribution format for Cordis config rows and the code they mount, so whatever it inserts stays patchable by the layers above it.
+A **bundle** distributes Cordis configuration rows and their code. Later layers can patch those rows.
 
-Each declares itself in its own `package.json` under a `dsh` field: `dsh.profile` lists a profile's bundles, and `dsh.bundle` points at a bundle's patch file.
+In `package.json`, `dsh.profile` lists bundles; `dsh.bundle` identifies the bundle patch.
 
 [`dsh-base`](../packages/bundle/base/README.md) is the shared first layer of the `web`, `headless`, `sdk`, and `acp` profiles: model adapters, tools, persistence, sandbox and approval policy, settings, credentials, telemetry. [`dsh-web-app`](../packages/bundle/web-app/README.md) adds the browser application, [`dsh-headless`](../packages/bundle/headless/README.md) adds a one-shot runner with no server, [`dsh-sdk-app`](../packages/bundle/sdk-app/README.md) adds the SDK JSON-RPC server, and [`dsh-acp-app`](../packages/bundle/acp-app/README.md) adds the automation-only ACP server. [`dsh-sdk-minimal`](../packages/bundle/sdk-minimal/README.md) is the deliberate exception: one bundle owns its complete explicit SDK tree and does not apply `dsh-base`.
 
-Layers apply to an empty entry list in this order: each bundle in the profile's listed order, then the profile's `cordis.patch.yml`, then the home-level one, then any `--patch` overlay. A patch targets a row by id and replaces its whole config, or inserts new rows.
+Starting empty, apply bundles in order, then profile and home `cordis.patch.yml` files, then `--patch` overlays. Patches insert rows or replace an entire config by id.
 
 YAML controls HMR: base enables config-only `dsh-hmr`; headless, SDK and ACP disable it; `sdk-minimal` omits it. Profile patches override these defaults. HMR coordinates watching and reloads; the launcher provides profile data and readiness.
 
@@ -42,17 +42,17 @@ Composition mechanics are in [app-boot](../packages/boot/app-boot/README.md#prof
 
 ## Application launch
 
-Supported Node applications launch through named `dsh` profiles. The shipped profiles are `web`, `headless`, `sdk`, `sdk-minimal`, and `acp`, selected with `dsh --profile <name>` or `dsh <name>`. `plugin` names the management command; a profile with that name requires `--profile plugin`. The TypeScript SDK resolves its same-version `dsh` dependency and selects `sdk`; custom plugin composition remains a profile plus ordered patch files, not another executable or inline application tree. `sdk-minimal` is a repository-owned standalone bundle behind the same launcher, not a caller-supplied Cordis tree.
+Launch Node applications with `dsh --profile <name>` or `dsh <name>`. Use `--profile plugin` to distinguish a profile from the management command. The TypeScript SDK selects `sdk` through its matching `dsh` version. Customize profiles with ordered patches, not executables or inline trees. Even standalone `sdk-minimal` uses the same launcher and a repository-owned bundle.
 
-Vendored CLIs, build-only and test-only executables, direct in-process plugin mounting, and the private browser WebWorker preview are not Harness application launchers. [`verify-application-entrypoints`](../scripts/verify-application-entrypoints.ts) keeps every package bin, executable source, root demo, and the root `start:web` and `dev:web` scripts in an explicit class and rejects a Node application path that bypasses `dsh`.
+[`verify-application-entrypoints`](../scripts/verify-application-entrypoints.ts) classifies package bins, executable sources, root demos, `start:web` and `dev:web`, rejecting Node application launches outside `dsh`. Vendored CLIs, build/test executables, in-process mounting and private WebWorker previews are not application launchers.
 
-The Python SDK follows the same application architecture. Its runtime wheel packages the normal `dsh` CLI as `deepseek-harness-sdk-runtime-<platform>-<arch>`, and the client launches `dsh --profile sdk` with an explicit Harness home by default. The minimal example selects the shipped `sdk-minimal` profile. Python exposes profile selection and ordered patch files rather than a complete Cordis tree; persistent external plugins are installed through `dsh plugin`. The removed private direct-config carrier has no compatibility bin or fallback parser.
+The Python runtime wheel ships `dsh` as `deepseek-harness-sdk-runtime-<platform>-<arch>`. Clients default to `dsh --profile sdk` with an explicit Harness home. The minimal example selects `sdk-minimal`. Python accepts profiles and ordered patches, not complete trees. Install persistent plugins with `dsh plugin`. There is no direct-config compatibility binary or fallback parser.
 
 ## Desktop application
 
-The [Electron desktop application](../apps/desktop/README.md) carries its exact dsh production runtime in signed resources and owns the reserved `$DSH_HOME/profiles/desktop`. Shared profile helpers initialize its files, reconcile installed bundles, and resolve installation and bundle dependencies without replacing pnpm-owned packages. CLI and Desktop share product data, while executable packages, activation choices, and lockfiles remain separate. The public CLI cannot manage Desktop’s profile.
+The [Electron app](../apps/desktop/README.md) ships its matching runtime in signed resources. Only Desktop manages `$DSH_HOME/profiles/desktop`. Shared helpers initialize the profile and resolve bundles and dependencies without replacing pnpm-managed packages. CLI and Desktop share product data, not executables, activation settings or lockfiles.
 
-Electron starts the private Desktop Host in Electron Node mode. The Host invokes the shared CLI profile runner and complete Web application. The window immediately loads packaged Web assets and waits for boot injections before activating client plugins in the same document. Web owns RPC and streams; the desktop carrier connects the local page to the authenticated Host. Node IPC carries boot injections, readiness, fatal errors, and shutdown. Desktop defaults to port `19387`; profile configuration can override it. Shell-owned UI runs plugin transactions through bundled pnpm with normal user and profile configuration.
+Electron runs the private Host in Node mode, using the CLI profile runner and full Web app. The window loads packaged assets immediately, then activates plugins after boot injection. Web handles RPC and streams; Desktop connects the page to the authenticated Host. Node IPC carries injections, readiness, fatal errors and shutdown. The profile can override port `19387`. Desktop uses bundled pnpm with normal user and profile settings for plugin transactions.
 
 ## Core packages
 
@@ -106,23 +106,31 @@ turn/start
 turn/end
 ```
 
-`turn/*`, `step/*`, `system/message`, `user/message`, `assistant/message`, `assistant/attempt`, and `tool/*` are durable session events; the rest are live extension points across three domains. `agent/assistant-stream` publishes process-local start, transient chunk, and end frames. The loop commits the complete compact stream as one message or log-only attempt before a committed end frame, and the Web Session-follow adapter is the live event's only remote consumer. `agent/pre-step`, `agent/request`, `llm/stream`, and the three `tools/*` events are waterfalls, whose listeners must call `next()` to delegate; `agent/turn-stopping` is serial and has no `next()`.
+`turn/*`, `step/*`, message-producing events, and `tool/*` are durable; the rest are live extension points. `agent/assistant-stream` publishes process-local start, chunk, and end frames. The loop commits the complete stream as one message or log-only attempt before the end frame. `agent/pre-step`, `agent/request`, `llm/stream`, and the three `tools/*` events are waterfalls, whose listeners must call `next()` to delegate; `agent/turn-stopping` is serial and has no `next()`.
+
+Log-only records appended at their commit points never enter derived history: the loop's `turn/pre-step`, `turn/end.blockedReason`, plus `request/header.configRewrites`/`omittedSections`, `request/context.sections`/`toolSchemaDigest`, `tool/result.pluginOwner`/`executionBackend`, `tool/catalog-resolved`, `tool/pre-execute-decision`, `tool/pipeline-error`, `tool/result-rewrite`, `turn/stopping`, `agent/inbox/cancelled`, `approval/unavailable`, and Continuum's `continuum/task-receipt`.
 
 One inbox feeds the driver; injected context waits for a waking message. AgentLoop’s durable `inbox` projection exposes pending input without live Agents.
 
 `agent/pre-step` decides the accepted input. Listeners may rewrite or reject claimed messages; a rejected or empty first claim closes a durable turn without a step. An enter decision may set `startsRequestSeries`: the loop logs a fresh `request/header` (reason `series`, or `change` with `startsSeries: true` when the envelope also changed). Wrapping listeners preserve that declaration with `{ ...decision, messages }`. After assembly and `step/start`, `agent/request` and `prepareCall()` resolve the actual route before the system prompt and accepted users are committed; cancellation during either async phase commits neither. Prepared call capabilities govern prompt admission, not preceding `request/context`. Every attempt synchronously reconciles the same rendered assembly, appends users only on the first attempt, logs header/context as needed, and derives and freezes the request before streaming the bound call. Retries do not repeat assembly or `agent/pre-step`. Surface replacements and image-offload decisions after attachment start a new request series, including during the first resumed pre-step; unchanged resume continues the series. The first admitted step reserves the system head before user messages even for an empty prompt (no wire message). The prompt travels only as `system/message` history: an empty rendering clears all active system nodes, leaving no old prompt model-visible; capable routes append non-empty updates after cached history, including supported tool updates; incapable routes and new request series consolidate non-empty prompt text at the first system node, with logged empty replacements for non-empty later system nodes ([decision](../.agents/notes/implemented/architecture/2026-09-02-system-prompt-as-surface-node.md); [decision rule](../packages/core/agent-loop/README.md#understand-the-implementation)).
 
-The loop sends immutable requests with live cancellation and reuses freeze evidence for frozen identities; [agent-loop](../packages/core/agent-loop/README.md) owns construction and cancellation causes.
+The loop sends immutable requests with live cancellation and reuses freeze evidence; [agent-loop](../packages/core/agent-loop/README.md) owns construction and cancellation causes.
 
 Details: the [sequence diagram](agent-lifecycle.md), the [tool pipeline](tool-execution-pipeline.md), and [cancellation and error recovery](subsystems/core.md#the-agent-handle).
+
+History replay can append sources before the Agent receives live work. The next live turn starts after the last recorded `turn/start`. Ordinary resume repairs an interrupted live turn; a trusted replay owner keeps an open historical turn only after validating its durable prefix while holding the Session write claim.
 
 ## Session log
 
 The session log is the source of the context the model sees. `deriveMessages()` projects model history from it. Each `assistant/message` embeds the exact compact timed stream that produced its assembled content; `assistant/attempt` retains settled failed, retried, cancelled, and stream-error attempts without adding model history. Fork, resume, transcripts, telemetry, and persistence all derive from these durable settlements, while live UI incrementality comes from `agent/assistant-stream`; a hard process loss before settlement leaves no durable attempt stream ([decision](../.agents/notes/implemented/architecture/2026-09-01-v2-embedded-assistant-streams.md)).
 
-Session consumers know only the current logical format. Header-only `stat` and `list` rescan each Session directory, select its numerically highest canonical generation, and translate a supported historical header without loading events or publishing a successor. A stored-session `open` selects that same generation, refuses a future version, or decodes and composes the static adjacent migration chain once before returning validated current logical events. A read open uses that in-memory result without publishing a successor; a write open first encodes, verifies, and exclusively publishes the final version-named successor beside the unchanged source. Ordinary repair of an unsealed interrupted tail remains a handle consumer responsibility; migration inserts a missing interrupted `turn/end` only for the bounded released restart already sealed by a later `turn/start`. JSONL v0 uses `session.jsonl[.zstd]`, v1 and later use lowercase `session.vN.jsonl[.zstd]`, and committed generation paths are never renamed, replaced, or deleted. The JSONL provider owns physical framing, compression, generation selection, and exclusive publication, while each adjacent migration package owns exactly one `vN -> vN+1` step ([decision](../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md)).
+A timeout or transport failure after output starts leaves a log-only attempt. By default the turn ends. Profiles may opt into up to two retries of the current model request within the provider’s normal budget; see [failure and cancellation](../packages/core/agent-loop/README.md#failure-and-cancellation).
 
-**Model-visible means logged.** A runtime invariant checks model requests are reconstructable from the log. New model-visible inputs require session events. Plugins changing existing message content register [pure message projections](subsystems/session.md#plugin-owned-message-projections); detached readers supply the same definitions explicitly. Tool changes are capability-independent; [Session tool history](../packages/core/session/README.md) supplies provider declarations.
+AgentLoop can use the optional `ctx.requestHistory` service to select the history view for one request; without it, the loop uses `deriveMessages()` directly. `NativeRequestHistory` is the pass-through provider. Providers preserve existing events and message objects, may append log-only projection evidence, use `allowsSummaryCompaction()` to tell automatic pressure/overflow recovery whether summary replacement is compatible, and use `assertRequestFits()` to validate the complete request before dispatch.
+
+Consumers read only the current logical format. `stat` and `list` rescan directories and translate the highest canonical header without reading events or writing files. `open` selects the same generation, rejects future versions and validates events after composing adjacent migrations. Reads stay in memory. Writes encode, verify and exclusively publish the successor beside the immutable source. Only a later `turn/start` sealing a supported historical interruption permits migration to insert `turn/end`; consumers repair unsealed tails. See [JSONL framing, compression and filenames](../packages/session/session-persistence-jsonl/README.md) and the [migration decision](../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md).
+
+**Model-visible means logged.** A runtime invariant checks request reconstruction. New inputs require session events. Plugins rewriting messages register [pure projections](subsystems/session.md#plugin-owned-message-projections); detached readers explicitly supply the same definitions. Tool changes are capability-independent. [Session tool history](../packages/core/session/README.md) supplies provider declarations.
 
 **Projection seam.** `dsh-session-projection` owns `ctx.sessionProjections`: registered units fold committed events incrementally, host consumers read one typed state with `stateOf()`, and carriers batch cropped client views with `snapshot()`. A host reader either requires this service during activation or fails explicitly when the registry or required key is absent. Contributors may retain `ctx.inject(['sessionProjections'], ...)` registration without silently defaulting a missing host value. The agent loop registers shared `turnBoundary` state for its readers ([decision](../.agents/notes/implemented/architecture/2026-08-19-session-projection-mandatory-seam.md)).
 

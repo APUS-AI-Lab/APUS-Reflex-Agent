@@ -12,9 +12,11 @@ Compaction extends [`SessionEventMap`](session.md) with three event types via de
 
 | Event | Payload | Role |
 |---|---|---|
-| `compaction/start` | `{ turn }` | acquires the log-recorded lock; a number identifies the open automatic turn, while `null` identifies a standalone manual attempt |
+| `compaction/start` | `{ turn, trigger?, autoCaller? }` | acquires the log-recorded lock; a number identifies the open automatic turn, while `null` identifies a standalone manual attempt; `trigger` names the policy or direct caller and `autoCaller` names the automatic hook |
 | `compaction/summary` | `{ summary, rawOutput?, llmStreamCall?, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model, maxTokens?, usage? }` | the safe summary projection, optional complete provider output and usage, an `llmStreamCall: true` marker when producing the result consumed exactly one call through this context's `ctx.llm.stream()` (which requires complete `rawOutput`), the shadowed surface-boundary pair (`start`/`end` seqs — a position span, not a numeric interval), the shadowed seqs in surface order, the estimated token count, and the summarize call's envelope (`provider`, `model`, plus its generation cap when one applied) — logged so the one-shot request is reconstructable from log + code (the reconstructability Agent Note); unmarked `rawOutput` does not identify the call path |
-| `compaction/end` | `{ turn, error? }` | releases the lock with the same numeric-or-null owner (`error` records an unsuccessful attempt) |
+| `compaction/end` | `{ turn, error?, generationAdvanced?, retryDecision?, recovered? }` | releases the lock with the same numeric-or-null owner (`error` records an unsuccessful attempt); the observation fields state the durable facts visible at close |
+
+`compaction/start` records why the transaction ran: `trigger` is `pressure`, `context-overflow`, `manual`, or `explicit-region`, and `autoCaller` is `agent/pre-step`, `agent/request-error`, or `null` for direct and manual callers. `compaction/end` records the durable facts visible when the attempt closed: whether the surface replacement generation advanced from the attempt's retry baseline, the overflow listener's retry decision (`retry`, `preserve-error`, or `not-applicable`), and whether the attempt authorized that retry. These observation fields are optional for older records and never drive recovery.
 
 The lock brackets the **whole** operation: `compaction/start` is appended first, then summarization, the `compaction/summary` record, and the `user/message` replacement all land, and only then `compaction/end`. Releasing the lock last turns a crash mid-operation into a detectable orphaned lock (a `compaction/start` with no matching `compaction/end`) rather than a `compaction/end` that falsely claims compaction finished.
 
@@ -81,10 +83,9 @@ Automatic callers state why policy is running; implementations may treat confirm
 type CompactionTrigger = 'pressure' | 'context-overflow'
 ```
 
-`CompactionEngine` exposes `compactIfNeeded(agent, trigger, signal)` for automatic `pressure` or `context-overflow` policy, `compactNow(agent, signal)` for one useful idle-session reduction even below pressure, and `compactRegion(...)` for an explicit inclusive surface range. `compactNow()` runs as agent maintenance between turns, returns `null` without writing when no useful range exists, records a standalone `turn: null` bracket before summarization, and flushes a closed attempt before later queued prompts may derive from the new surface. Every backend creates its replacement `user/message` source with `compactCheckpointSource(compactionId, sourceCommandId?)`; client and wire consumers import that constructor, `CompactionCheckpointSource`, and `isCompactCheckpointSource()` from the cordis-free `@deepseek-ai/dsh-compaction/checkpoint` subpath, while the package root re-exports them for host consumers. The required transaction identity correlates the replacement checkpoint, while the predicate keeps recognition independent of any one backend. Implementations must forward the supplied signal to summarization. The seam owns no pricing API: the singleton [`ctx.tokenMeter`](token-meter.md) directly owns estimation and replay, while `dsh-compaction-basic` owns retention, event sequencing, routed summarization calls, and their configuration.
+`CompactionEngine` exposes `compactIfNeeded(agent, trigger, signal)` for automatic `pressure` or `context-overflow` policy, `assessPressure(agent, signal)` for a read-only reading of the current route's pressure and range eligibility, `compactNow(agent, signal)` for one useful idle-session reduction even below pressure, and `compactRegion(...)` for an explicit inclusive surface range. `assessPressure()` returns the measured total, the resolved threshold and retained-tail budget, whether pressure requires a summary, whether a safe range exists, and a stable reason when it does not; it never writes to the Session and never calls the summarizer, so a caller that must decide whether compaction can proceed reads it instead of inferring policy from a `null` result. `compactNow()` runs as agent maintenance between turns, returns `null` without writing when no useful range exists, records a standalone `turn: null` bracket before summarization, and flushes a closed attempt before later queued prompts may derive from the new surface. Every backend creates its replacement `user/message` source with `compactCheckpointSource(compactionId, sourceCommandId?)`; client and wire consumers import that constructor, `CompactionCheckpointSource`, and `isCompactCheckpointSource()` from the cordis-free `@deepseek-ai/dsh-compaction/checkpoint` subpath, while the package root re-exports them for host consumers. The required transaction identity correlates the replacement checkpoint, while the predicate keeps recognition independent of any one backend. Implementations must forward the supplied signal to summarization. The seam owns no pricing API: the singleton [`ctx.tokenMeter`](token-meter.md) directly owns estimation and replay, while `dsh-compaction-basic` owns retention, event sequencing, routed summarization calls, and their configuration.
 
 Expected manual failures use `ManualCompactionErrorCode`:
-
 ```ts type-equiv
 /** Expected failure classes for an explicit idle-session compaction request. */
 type ManualCompactionErrorCode =
@@ -147,6 +148,21 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 Abstract compaction service. Implementations own trigger policy, retention, and summarization, and may consume a separate measurement service. A successful run replaces the selected surface span with one summary node and prevents concurrent compaction of the same session. The replacement user message uses compactCheckpointSource with the transaction identity so consumers recognize and correlate it independently of the backend. Load one implementation per context as `ctx.compaction`.
 
 ```ts cordis-catalog
+/**
+ * Read the current route's pressure and summary-range eligibility without settling or replacing history.
+ * @param agent - agent holding the native history and routed request envelope.
+ * @param signal - optional cancellation for provider metadata resolution.
+ * @returns current pressure and eligibility before any preparation listeners run.
+ */
+abstract assessPressure?(agent: CompactionAgentContext, signal?: AbortSignal): Promise<CompactionPressureAssessment>
+
+/**
+ * Identify the effective configured pressure policy for durable replay retries.
+ * @param target - initialized provider and model whose policy is selected.
+ * @returns a stable description that changes when the effective policy changes.
+ */
+abstract replayPressurePolicyIdentity?(target: { provider: string; model: string }): string
+
 /**
  * Consider automatic compaction for one explicit trigger. Pressure policy
  * uses the latest durable routed request, while context-overflow policy may

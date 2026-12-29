@@ -1,0 +1,138 @@
+diff --git a/python/sdk/src/deepseek_harness/service.py b/python/sdk/src/deepseek_harness/service.py
+index d98754444c..aea1a6004f 100644
+--- a/python/sdk/src/deepseek_harness/service.py
++++ b/python/sdk/src/deepseek_harness/service.py
+@@ -33,6 +33,7 @@ from typing import Any, Callable
+ from urllib.parse import SplitResult, urlencode, urlsplit
+
+ from .api import DeepSeekHarness, DeepSeekHarnessConfig, SESSION_RELEASE_CAPABILITY
++from .attached_terminalbench_trace import AttachedTerminalBenchTrace
+ from .client import _HISTORY_DIAGNOSTIC_PERIOD, _write_history_diagnostic
+ from .deployment_artifact import read_artifact_identity
+ from .models import DeploymentFacts, RuntimeConfiguration
+@@ -259,6 +260,7 @@ class _Run:
+     # handshake and persisted, so a retry never makes both sides report.
+     monitor_owner: str = "python"
+     benchmark: str = ""
++    execution_mode: str = "evaluation"
+     dataset_version: str = ""
+     dataset_sha256: str = ""
+     question_type: str = "unknown"
+@@ -777,7 +779,10 @@ def _native_sdk_monitor_context(run: _Run) -> dict[str, Any]:
+         "version": 1,
+         "runId": run.run_id,
+         "rootSessionId": run.session_id,
+-        "triggerKind": "evaluation" if is_evaluation else "debug-replay" if run.history_import else "sdk",
++        "triggerKind": (
++            run.trigger_kind if run.execution_mode == "terminalbench-trace"
++            else "evaluation" if is_evaluation else "debug-replay" if run.history_import else "sdk"
++        ),
+         "traceUserId": run.trace_user_id,
+         "harness": "APUS",
+     }
+@@ -823,12 +828,21 @@ class HarnessService:
+         *,
+         harness_factory: Callable[[DeepSeekHarnessConfig], Any] | None = None,
+         result_callback: Any = None,
++        trace_result_callback: Any = None,
+         event_callback: Any = None,
+         api_token: str | None = None,
+         release_sessions_after_run: bool | None = None,
+     ) -> None:
+         self._config = config
+         _load_deployment_file()
++        self._trace_policy = AttachedTerminalBenchTrace.from_environment()
++        self._trace_result_callback = trace_result_callback
++        if self._trace_policy is not None and self._trace_result_callback is None:
++            self._trace_result_callback = _HttpSink(
++                "result",
++                allowed_env="DSH_TRACE_RESULT_CALLBACK_BASES",
++                token_env="DSH_TRACE_SERVICE_TOKEN",
++            )
+         self._api_token = (
+             api_token
+             if api_token is not None
+@@ -1772,10 +1786,16 @@ class HarnessService:
+         ).hexdigest()
+         route = _route_from_task(task)
+         callback_url = _callback_url_from_task(task)
+-        event_url = _event_url_from_task(task) or self._default_event_url
++        is_trace = self._trace_policy is not None and self._trace_policy.allows(
++            task=task, instruction=instruction, history=history,
++            requested_session=requested_session,
++        )
++        if task.get("benchmark") == "terminalbench-trace" and not is_trace:
++            raise ValueError("TerminalBench trace task is not approved by the deployment")
++        event_url = "" if is_trace else _event_url_from_task(task) or self._default_event_url
+         exec_endpoint = _exec_endpoint_from_task(task)
+         for callback, url in (
+-            (self._result_callback, callback_url),
++            (self._trace_result_callback if is_trace else self._result_callback, callback_url),
+             (self._event_callback, event_url),
+         ):
+             if url and isinstance(callback, _HttpSink):
+@@ -1803,6 +1823,7 @@ class HarnessService:
+             model=self._config_for(route).model,
+             monitor_metadata=self._monitor_metadata,
+             benchmark=str(task.get("benchmark") or ""),
++            execution_mode="terminalbench-trace" if is_trace else "evaluation",
+             dataset_version=str(task.get("dataset_version") or ""),
+             dataset_sha256=str(task.get("dataset_sha256") or ""),
+             question_type=str(metadata.get("category") or "unknown"),
+@@ -2780,9 +2801,14 @@ class HarnessService:
+             if key not in {"events", "notifications"}
+         }
+
++    def _result_callback_for(self, run: _Run) -> Any:
++        if run.execution_mode == "terminalbench-trace":
++            return self._trace_result_callback
++        return self._result_callback
++
+     def _report_result(self, run: _Run, status: str) -> None:
+         """Queue the immutable business outcome independently of trace delivery."""
+-        callback = self._result_callback
++        callback = self._result_callback_for(run)
+         url = run.callback_url
+         if callback is None or not url:
+             return
+@@ -2819,7 +2845,7 @@ class HarnessService:
+         try:
+             while not self._shutdown.is_set():
+                 sent = self._send_report(
+-                    self._result_callback,
++                    self._result_callback_for(run),
+                     run.callback_url,
+                     run.result_report,
+                     self._result_timeout,
+@@ -3316,14 +3342,19 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
+ class _HttpSink:
+     """Send authenticated reports only to deployment-approved targets."""
+
+-    def __init__(self, kind: str = "event") -> None:
++    def __init__(
++        self, kind: str = "event", *, allowed_env: str | None = None,
++        token_env: str | None = None,
++    ) -> None:
+         if kind not in {"event", "result"}:
+             raise ValueError("report kind must be event or result")
+         self.kind = kind
+         raw = os.environ.get(
+-            "DSH_EVENT_CALLBACK_URLS"
+-            if kind == "event"
+-            else "DSH_RESULT_CALLBACK_BASES",
++            allowed_env or (
++                "DSH_EVENT_CALLBACK_URLS"
++                if kind == "event"
++                else "DSH_RESULT_CALLBACK_BASES"
++            ),
+             "",
+         )
+         if kind == "result" and not raw:
+@@ -3332,7 +3363,7 @@ class _HttpSink:
+             item.strip().rstrip("/") for item in raw.split(",") if item.strip()
+         )
+         self._token = os.environ.get(
+-            "AUTOEVAL_CALLBACK_TOKEN" if kind == "event" else "PIPELINE_API_TOKEN",
++            token_env or ("AUTOEVAL_CALLBACK_TOKEN" if kind == "event" else "PIPELINE_API_TOKEN"),
+             "",
+         ).strip()

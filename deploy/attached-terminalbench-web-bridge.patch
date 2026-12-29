@@ -1,0 +1,66 @@
+--- a/web-sdk-bridge.mjs
++++ b/web-sdk-bridge.mjs
+@@ -5,11 +5,13 @@
+ import { readFileSync } from 'node:fs'
+ import { dirname, isAbsolute, join } from 'node:path'
+ import { fileURLToPath, pathToFileURL } from 'node:url'
++import { parseEnv } from 'node:util'
++import { createTerminalBenchRoute } from './terminalbench-web.mjs'
+ import { listenEmbeddedSdk } from './sdk/src/embedded-listener.ts'
+ import { EmbeddedSdkOwnership } from './sdk/src/embedded-ownership.ts'
+
+ export const name = 'web-sdk-bridge'
+-export const inject = ['webServer', 'agents', 'sessions', 'sessionPersistence']
++export const inject = ['webServer', 'agents', 'sessions', 'sessionPersistence', 'connection']
+
+ // The monitor plugin reads this at mount time; set it during module import so the
+ // value is in place before any sibling row applies, not only after this one does.
+@@ -23,7 +25,8 @@
+
+ export async function apply(ctx, config) {
+   let { home, cwd, provider, model, preset, envFile, pythonPath } = config
+-  const { workspaceRoot = process.cwd(), python = 'python3' } = config
++  const { workspaceRoot = process.cwd(), python = 'python3', terminalBench = false } = config
++  if (typeof terminalBench !== 'boolean') throw new Error('terminalBench must be a boolean')
+   for (const value of [home, cwd, provider, model, preset, envFile, pythonPath, python]) {
+     if (typeof value !== 'string' || value.length === 0) throw new Error('embedded SDK deployment configuration is incomplete')
+   }
+@@ -38,8 +41,16 @@
+   const compaction = join(workspaceRoot, 'packages', 'compaction', 'compaction-basic', 'lib', 'index.js')
+   const { JsonStorageBackend } = await import(pathToFileURL(storage).href)
+   const BasicCompactionEngine = (await import(pathToFileURL(compaction).href)).default
+-  const tokenLine = readFileSync(envFile, 'utf8').match(/^AUTOEVAL_CALLBACK_TOKEN=(.+)$/m)
++  const bridgeSettings = readFileSync(envFile, 'utf8')
++  const tokenLine = bridgeSettings.match(/^AUTOEVAL_CALLBACK_TOKEN=(.+)$/m)
+   if (tokenLine) process.env.AUTOEVAL_CALLBACK_TOKEN = tokenLine[1].trim()
++  const benchmarkSettings = terminalBench ? parseEnv(bridgeSettings) : undefined
++  if (benchmarkSettings !== undefined && ['DSH_ATTACHED_TB_EXEC_ORIGIN', 'PIPELINE_API_TOKEN'].some(key =>
++    process.env[key]?.trim() !== benchmarkSettings[key]?.trim(),
++  )) throw new Error('Web TerminalBench requires the same pipeline address and credential in the Web preset and SDK bridge')
++  const benchmarkRoute = benchmarkSettings === undefined ? undefined : createTerminalBenchRoute(benchmarkSettings, async id =>
++    ctx.sessions.get(id) !== undefined || (await ctx.sessionPersistence.stat(id)) !== undefined,
++  )
+   if (ctx.get('compaction')?.assessPressure === undefined) {
+     await ctx.plugin(BasicCompactionEngine, { thresholdRatio: 0.8, retainRatio: 0.16 })
+   }
+@@ -57,10 +68,10 @@
+   let stopped
+   const routes = []
+   const close = async () => {
+-    for (const remove of routes.splice(0)) remove()
++    const removeRoutes = routes.splice(0).map(remove => Promise.resolve().then(remove))
+     if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+     try {
+-      await Promise.all([stopped, listener?.close()])
++      await Promise.all([...removeRoutes, stopped, listener?.close()])
+     } finally {
+       await backend.close()
+       await rm(sockets, { recursive: true, force: true })
+@@ -96,6 +107,7 @@
+     for (const [path, kind] of [['/v1/runs', 'prefix'], ['/v1/capabilities', 'exact']]) {
+       routes.push(ctx.webServer.register({ path, kind, handler: (req, res) => proxy(req, res, httpPath) }))
+     }
++    if (benchmarkRoute !== undefined) routes.push(ctx.connection.fetch.register(benchmarkRoute))
+     ctx.effect(() => close)
+   } catch (error) {
+     await close()

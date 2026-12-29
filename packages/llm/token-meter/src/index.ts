@@ -8,7 +8,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import z from '@deepseek-ai/schemastery'
 import { assembleAssistantStream } from '@deepseek-ai/dsh-llm'
-import type { LlmImageRequestPricing, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmImageRequestPricing, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   EpochHeader,
@@ -34,7 +34,7 @@ import { contextBreakdownProjectionDefinition } from './breakdown-projection.ts'
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.ts'
 import { estimateContent, estimateMessage, estimateToolsTokens, ROLE_OVERHEAD } from './estimate.ts'
 import { repriceReflexNodes } from './reflex-projection.ts'
-import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
+import { analyzeNode, commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
 import type { MeterSurfaceNode } from './surface-fold.ts'
 import { priceSurface } from './route-pricing.ts'
 
@@ -189,6 +189,25 @@ export class TokenMeter extends Service {
       surfaceTokens: surface.surfaceTokens,
       nodes: surface.nodes,
     }))
+  }
+
+  /**
+   * Price the exact message list and tool declarations of one already-assembled request.
+   * Unlike {@link measure}, this never substitutes the Session's current surface for the supplied messages.
+   * @param request - actual request messages, route, and tool declarations; output tokens are not included.
+   * @returns route-priced input tokens, including system messages and tool schemas.
+   */
+  measureRequest(
+    request: Pick<GenerateOptions, 'messages' | 'provider' | 'model' | 'tools'>,
+  ): number {
+    const header = canonicalHeader({
+      config: { provider: request.provider, model: request.model },
+      ...request.tools !== undefined ? { tools: request.tools } : {},
+    })
+    const nodes = request.messages.map((message, index) => analyzeNode(SessionSeq(index), message))
+    return estimateToolsTokens(header) + priceSurface(
+      nodes, this._routeImagePricing(header), this._fileRequestText(),
+    ).surfaceTokens
   }
 
   /** Resolve the routed model's image pricing, when the llm service and route declare one. */

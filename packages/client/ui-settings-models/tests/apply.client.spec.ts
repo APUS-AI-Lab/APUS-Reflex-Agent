@@ -298,8 +298,28 @@ describe('ui-settings-models apply', () => {
     expect(() => b.locale.register('settings.models', 'en', {})).not.toThrow()
   })
 
-  it('keeps remote-browser acknowledgement in process memory', async () => {
-    const b = await bench(false)
+  it('persists the welcome acknowledgement from a remote browser too', async () => {
+    const mock = RemoteMock.create().load(remoteDefaultResponses)
+    // A stateful document: the Host commits the acknowledgement, so its next
+    // describe answers with it — what the mirror's recovery read observes.
+    const withValue = (value: JsonValue, revision: number) => ({
+      ns: WELCOME_NOTICE_SETTINGS_NAMESPACE,
+      schema: JSON.parse(JSON.stringify(
+        Schema.object({ [WELCOME_NOTICE_ACK_FIELD]: Schema.string() }).toJSON(),
+      )) as JsonValue,
+      value,
+      autoGenerate: true, applies: 'live' as const,
+      secrets: [],
+      revision,
+    })
+    let document = { writable: true, hasDocument: false, namespaces: [withValue({}, 0)] }
+    mock.remote.settings.describe.mockImplementation(() => Promise.resolve(ok(document)))
+    mock.remote.settings.mutate.mockImplementation(() => {
+      const committed = withValue({ [WELCOME_NOTICE_ACK_FIELD]: WELCOME_NOTICE_VERSION }, 1)
+      document = { writable: true, hasDocument: false, namespaces: [committed] }
+      return Promise.resolve(ok(committed))
+    })
+    const b = await bench(false, mock)
     declare(b.slots)
     await b.ctx.plugin({ inject: [...inject], apply }).await()
     const entry = b.slots.entries('settings.onboarding')
@@ -308,9 +328,12 @@ describe('ui-settings-models apply', () => {
       entry.inject as unknown as () => import('../src/client/WelcomeNotice.tsx').WelcomeNoticeInjected
     )()
 
+    await b.ctx.configForms.describe().ensure()
     await injected.controller.load()
-    expect(injected.controller.store.getSnapshot()).toEqual({
-      status: 'ready', acknowledged: false, error: null,
+    await injected.controller.acknowledge()
+    expect(mock.remote.settings.mutate).toHaveBeenCalled()
+    expect(injected.controller.store.getSnapshot()).toMatchObject({
+      acknowledged: true,
     })
   })
 })

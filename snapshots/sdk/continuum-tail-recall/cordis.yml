@@ -42,5 +42,13 @@
         enabled: true
         admission: user-message
         candidatePool: lexical
+        # Force the original out of the recent view so this case actually exercises tail recall.
+        historyRetainTokens: 256
+        workContext:
+          mode: active
+          maxRefs: 16
+          maxBytes: 4096
+          maxAgeMs: 60000
+          advice: false
     - id: continuum-request-check
       name: ./request-check.mjs

@@ -60,6 +60,11 @@ interface RunOutcome {
   reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
 }
 
+interface HeadlessRunMonitor {
+  trackTurn(session: Session, identity: { runId: string; triggerKind: 'manual'; traceUserId: string }, messageId: string): Promise<void>
+  finish(runId: string, status: 'failed'): Promise<void>
+}
+
 /** Process-facing effects of one run: output streams plus the launcher's bounded exit request. */
 interface HeadlessIo {
   stdout: { write(chunk: string): unknown }
@@ -362,10 +367,24 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   const stopReasoning = projection === undefined ? streamReasoning(ctx, agent, io.stderr) : undefined
   try {
     try {
-      agent.followup(createUserMessage({
+      const message = createUserMessage({
         content: [{ type: 'text', text: task }],
         source: { kind: 'user' },
-      }))
+      })
+      const monitor = ctx.get('sessionNativeMonitor') as HeadlessRunMonitor | undefined
+      const runId = String(message.id)
+      if (monitor !== undefined) {
+        const traceUserId = new Date().toISOString().slice(0, 13).replace(/[^0-9]/g, '')
+        await monitor.trackTurn(agent.session, { runId, triggerKind: 'manual', traceUserId }, runId)
+      }
+      try {
+        agent.followup(message)
+      } catch (error: unknown) {
+        await monitor?.finish(runId, 'failed').catch((settlementError: unknown) => {
+          ctx.logger.warn(`headless: could not settle the native monitor: ${String(settlementError)}`)
+        })
+        throw error
+      }
       await agent.whenIdle()
     } finally {
       stopReasoning?.()

@@ -404,6 +404,36 @@ describe('built-in conversation node Definitions', () => {
     expect(node(current, 'context')?.data).toMatchObject({ content: [{ type: 'text', text: 'workspace context' }] })
   })
 
+  it('exposes only the current timeout retry on the Turn control', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+    ])
+    const retry = {
+      retryId: 'timeout-retry', turn: 1, step: 1, provider: 'fake', mode: 'normal' as const,
+      policyKey: 'fake-normal', retry: 1, maxRetries: 2, delayMs: 10,
+      failure: { code: 'TIMEOUT', message: 'response body timed out' },
+    }
+    const control = () => node(snapshot(value), 'turn-process')?.data
+    expect(control()).not.toHaveProperty('timeoutRetry')
+    value.append(at(3, 'llm/retry', retry))
+    value.flush()
+    expect(control()).toMatchObject({ timeoutRetry: { retry: 1, maxRetries: 2, started: false } })
+    value.append(at(4, 'llm/retry-started', { retryId: retry.retryId, turn: 1, step: 1, retry: 1 }))
+    value.flush()
+    expect(control()).toMatchObject({ timeoutRetry: { retry: 1, maxRetries: 2, started: true } })
+    value.append(at(5, 'llm/retry', { ...retry, retry: 2, failure: { code: 'TRANSPORT', message: 'temporary' } }))
+    value.flush()
+    expect(control()).not.toHaveProperty('timeoutRetry')
+    value.append(at(6, 'llm/retry', { ...retry, retry: 3, maxRetries: 3 }))
+    value.flush()
+    expect(control()).toMatchObject({ timeoutRetry: { retry: 3, maxRetries: 3, started: false } })
+    value.append(at(7, 'step/end', { turn: 1, step: 1 }))
+    value.append(at(8, 'step/start', { turn: 1, step: 2 }))
+    value.flush()
+    expect(control()).not.toHaveProperty('timeoutRetry')
+  })
+
   it('projects one reversible process window before the finalized answer', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

@@ -124,11 +124,8 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
     expect(finalAssistantText(agent)).toBe('connected after retry')
   })
 
-  it.each([
-    ['stream_disconnect', 1] as const,
-    ['partial_disconnect', 3] as const,
-  ])('retries %s without committing failed chunks', async (behavior, failedChunkCount) => {
-    const server = await start([behavior, 'success'], {
+  it('retries a disconnect before any model output', async () => {
+    const server = await start(['stream_disconnect', 'success'], {
       apiKey: 'mock-key',
       partialText: 'discard me',
       chunkSize: 100,
@@ -136,7 +133,7 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
       successText: 'recovered response',
     })
     context = await harness(server.baseURL)
-    const agent = await context.agentLoop.create(SessionId(`wire-${behavior}`), {
+    const agent = await context.agentLoop.create(SessionId('wire-stream-disconnect'), {
       provider: 'deepseek-official',
       model: 'mock-model',
     })
@@ -152,13 +149,41 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
       && event.seq < retryEvent.seq,
     )
     expect(failedAttempts).toHaveLength(1)
-    expect(expandAssistantStream(failedAttempts[0]!.data.stream)).toHaveLength(failedChunkCount)
+    expect(expandAssistantStream(failedAttempts[0]!.data.stream)).toHaveLength(1)
     expect(agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')
       .map(event => [event.data.turn, event.data.step]))
       .toEqual([[1, 1]])
     expect(agent.session.snapshotEvents().filter(event => event.type === 'llm/retry').map(event => event.data.failure.code))
       .toEqual(['TRANSPORT'])
     expect(finalAssistantText(agent)).toBe('recovered response')
+  })
+
+  it('stops after a disconnect with partial output and retains the failed attempt', async () => {
+    const server = await start(['partial_disconnect', 'success'], {
+      apiKey: 'mock-key',
+      partialText: 'partial response',
+      chunkSize: 100,
+      disconnectDelayMs: 20,
+    })
+    context = await harness(server.baseURL)
+    const agent = await context.agentLoop.create(SessionId('wire-partial-disconnect'), {
+      provider: 'deepseek-official',
+      model: 'mock-model',
+    })
+
+    await sendAndWait(context, agent)
+
+    expect(server.requests).toHaveLength(1)
+    const events = agent.session.snapshotEvents()
+    const failed = events.filter((event): event is SessionEvent<'assistant/attempt'> => event.type === 'assistant/attempt')
+    expect(failed).toHaveLength(1)
+    const chunks = expandAssistantStream(failed[0]!.data.stream)
+    expect(chunks).toHaveLength(3)
+    expect(chunks.some(({ chunk }) => chunk.type === 'text-delta' && chunk.text === 'partial response')).toBe(true)
+    expect(events.some(event => event.type === 'llm/retry' || event.type === 'assistant/message')).toBe(false)
+    expect(events.at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TRANSPORT' } } },
+    })
   })
 
   it('retries a wire-valid content-less completion without committing an empty message', async () => {

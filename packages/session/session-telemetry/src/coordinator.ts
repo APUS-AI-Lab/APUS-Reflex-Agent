@@ -20,11 +20,91 @@ import {
   SessionLogOffset,
   type Session,
   type SessionEvent,
+  type SessionHeader,
   type SessionSeq as SessionSeqType,
   type SessionSeqCursor,
 } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionTelemetrySink, SessionTelemetryRecord, SessionTelemetrySeverity } from './index.ts'
+import type { SessionRunContext, SessionTelemetrySink, SessionTelemetryRecord, SessionTelemetrySeverity } from './index.ts'
+
+/**
+ * Run identities assigned by native trigger entries, keyed by the Session they
+ * are about to deliver into. A registered context lasts until the entry
+ * withdraws it; records captured in between carry it, so a reader attributes
+ * them to the entry that actually delivered the work rather than to prompt text.
+ */
+export class SessionRunContextRegistry {
+  private readonly contexts = new WeakMap<Session, { readonly context: SessionRunContext; readonly root: string }>()
+  private readonly replaySources = new WeakSet<Session>()
+
+  /**
+   * Assign the run identity covering one Session's delivery.
+   * @param session - Session the entry is about to deliver into.
+   * @param context - run identity and the entry that produced it.
+   * @returns a disposer that withdraws the assignment.
+   */
+  assign(session: Session, context: SessionRunContext): () => void {
+    const binding = { context, root: String(session.id) }
+    this.contexts.set(session, binding)
+    return () => {
+      if (this.contexts.get(session) === binding) this.contexts.delete(session)
+    }
+  }
+
+  /**
+   * Read the run identity covering this Session's next records.
+   * @param session - Session whose ledger record is being captured.
+   * @returns the assigned context, or undefined outside any run.
+   */
+  of(session: Session): SessionRunContext | undefined {
+    return this.contexts.get(session)?.context
+  }
+
+  /**
+   * Bind a new descendant to the run its parent owned at creation.
+   * @param session - the newly created child Session.
+   * @param parent - the live Session named by its durable header.
+   */
+  inherit(session: Session, parent: Session): void {
+    if (session.header.parentSession !== parent.id || this.contexts.has(session)) return
+    const binding = this.contexts.get(parent)
+    if (binding !== undefined) this.contexts.set(session, binding)
+  }
+
+  /**
+   * Mark one synchronous history-source append without marking its asynchronous derived work.
+   * @param session - the Session receiving the original historical event.
+   * @param append - one original event append.
+   * @returns the value returned by the append.
+   */
+  withReplaySource<T>(session: Session, append: () => T): T {
+    const alreadyMarked = this.replaySources.has(session)
+    this.replaySources.add(session)
+    try {
+      return append()
+    } finally {
+      if (!alreadyMarked) this.replaySources.delete(session)
+    }
+  }
+
+  /**
+   * Check whether the current append is inside the replay source writer.
+   * @param session - owner of the event currently being captured.
+   * @returns whether its source append is marked as historical.
+   */
+  isReplaySource(session: Session): boolean {
+    return this.replaySources.has(session)
+  }
+
+  /**
+   * Read the root of the Session's assigned run.
+   * @param session - Session carrying the run binding.
+   * @returns the assigned root Session identifier, when recorded.
+   */
+  rootOf(session: Session): string | undefined {
+    return this.contexts.get(session)?.root
+  }
+}
 
 /** Whether capture follows live events or reads the canonical log only when requested. */
 export type SessionTelemetryCapture = 'live' | 'on-demand'
@@ -91,6 +171,12 @@ export class SessionTelemetryCoordinator {
   ) {
     if ((options.capture ?? 'live') === 'live') {
       ctx.on('session/created', (session) => {
+        const parent = session.header.parentSession
+        if (parent !== undefined && session.header.origin === 'subagent' && !session.restoredFromLog) {
+          const live = ctx.sessions.get(parent)
+          const registry = ctx.get('sessionRunContext')
+          if (live !== undefined) registry?.inherit(session, live)
+        }
         this.adopt(session)
       })
       // Capture the shutdown marker at the session's own termination edge,
@@ -176,19 +262,71 @@ export class SessionTelemetryCoordinator {
     this.captureSession(session)
   }
 
+  /**
+   * Continue live capture after a backend has verified the entire preceding range.
+   * @param session - the recovered Session, before publication.
+   * @param through - the last source event the backend has already queued.
+   */
+  skipQueuedPrefix(session: Session, through: SessionSeqType): void {
+    const previous = handoffCursor.get(session)
+    if (previous === undefined || previous < through) handoffCursor.set(session, through)
+  }
+
   /** Copy, redact, and hand one canonical event to the backend. */
   private captureEvent(session: Session, event: SessionEvent): void {
-    this.deliver(session, {
-      record: this.redact({
-        channel: 'ledger',
-        time: event.time,
-        severity: severityOf(event),
-        attributes: identityOf(session, event),
-        // The canonical event object is mutable and the backend serializes
-        // later; append-time validation guarantees this clone cannot throw.
-        body: structuredClone(event.data),
-      }),
-      seq: event.seq,
+    this.deliver(session, { record: this.projectEvent(session, event), seq: event.seq })
+  }
+
+  /**
+   * Apply the normal ledger projection and redaction without advancing the live handoff cursor.
+   * @param session - Session that owns the event and its registered run.
+   * @param event - original event from that Session.
+   * @param historySource - whether the caller verified this was an original replay source.
+   * @returns the exported copy, subject to the mounted redaction policy.
+   */
+  projectEvent(session: Session, event: SessionEvent, historySource?: boolean): SessionTelemetryRecord {
+    const runRegistry = this.ctx.get('sessionRunContext')
+    return this.projectLedgerEvent(session, event, runRegistry?.of(session), runRegistry?.rootOf(session),
+      historySource ?? runRegistry?.isReplaySource(session))
+  }
+
+  /**
+   * Apply ledger projection and the mounted redaction rules to a verified root event read from storage.
+   * @param source - stored root header and its inherited event count.
+   * @param event - original event whose ownership was established by the caller.
+   * @param run - verified run identity for this root.
+   * @param historySource - whether the durable replay binding identifies this original source.
+   * @returns the redacted copy without registering or opening a live Session.
+   */
+  projectRecoveredRootEvent(
+    source: { header: SessionHeader; inheritedEventCount: SessionLogOffset }, event: SessionEvent, run: SessionRunContext,
+    historySource = false,
+  ): SessionTelemetryRecord {
+    return this.projectLedgerEvent({ id: source.header.id, header: source.header, inheritedEventCount: source.inheritedEventCount },
+      event, run, String(source.header.id), historySource)
+  }
+
+  private projectLedgerEvent(
+    source: Pick<Session, 'id' | 'header' | 'inheritedEventCount'>, event: SessionEvent,
+    run: SessionRunContext | undefined, root: string | undefined, historySource: boolean | undefined,
+  ): SessionTelemetryRecord {
+    const envelope = {
+      ...(event.ignorable === undefined ? {} : { ignorable: event.ignorable }),
+      ...(event.surfaceOp === undefined ? {} : { surfaceOp: event.surfaceOp }),
+      ...(event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs }),
+    }
+    return this.redact({
+      channel: 'ledger',
+      time: event.time,
+      severity: severityOf(event),
+      attributes: {
+        ...identityOf(source, event, run, root),
+        ...(historySource === true ? { 'monitor.source_phase': 'history_replay' } : {}),
+      },
+      ...(Object.keys(envelope).length === 0 ? {} : { ledgerEnvelope: structuredClone(envelope) }),
+      // The canonical event object is mutable and the backend serializes
+      // later; append-time validation guarantees this clone cannot throw.
+      body: structuredClone(event.data),
     })
   }
 
@@ -286,7 +424,9 @@ function errorDetail(error: unknown): { name: string; message: string } {
 }
 
 /** Build the minimal identity attributes: envelope plus self-contained header facts. */
-function identityOf(session: Session, event: SessionEvent): Record<string, string | number> {
+function identityOf(
+  session: Pick<Session, 'id' | 'header' | 'inheritedEventCount'>, event: SessionEvent, run: SessionRunContext | undefined, root: string | undefined,
+): Record<string, string | number> {
   const attributes: Record<string, string | number> = {
     'session.id': String(session.id),
     'session.format_version': session.header.version,
@@ -299,5 +439,12 @@ function identityOf(session: Session, event: SessionEvent): Record<string, strin
   // The durable fork boundary and lineage: the child ledger is complete;
   // parent_id and seed_length identify which leading events were inherited.
   if (isSeeded) attributes['session.seed_length'] = session.inheritedEventCount
+  // Run identity is present only while an entry owns this delivery. Its absence
+  // is a fact: no trigger entry claimed these records.
+  if (run !== undefined) {
+    attributes['monitor.run_id'] = run.runId
+    attributes['monitor.trigger_kind'] = run.triggerKind
+    if (root !== undefined) attributes['monitor.root_session_id'] = root
+  }
   return attributes
 }

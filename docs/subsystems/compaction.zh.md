@@ -12,9 +12,11 @@
 
 | 事件 | 载荷 | 作用 |
 |---|---|---|
-| `compaction/start` | `{ turn }` | 获取日志记录的锁；数字标识尚未结束的自动轮次，`null` 标识独立手动尝试 |
+| `compaction/start` | `{ turn, trigger?, autoCaller? }` | 获取日志记录的锁；数字标识尚未结束的自动轮次，`null` 标识独立手动尝试；`trigger` 说明策略或直接调用方，`autoCaller` 说明自动钩子 |
 | `compaction/summary` | `{ summary, rawOutput?, llmStreamCall?, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model, maxTokens?, usage? }` | 安全摘要投影、可选的完整提供方输出与 usage、生成结果时恰好通过此上下文的 `ctx.llm.stream()` 发起一次调用所带的 `llmStreamCall: true` 标记（此时必须提供完整的 `rawOutput`）、被遮蔽的 surface 边界对（`start`/`end` seq——位置跨度，而非数值区间）、按 surface 顺序排列的被遮蔽 seq、估算 token 数，以及摘要调用的 envelope（`provider`、`model`，若有生成上限则还包括该上限）——写入日志后，该一次性请求可由日志 + 代码重建（见可重建性 Agent Note）；未带标记的 `rawOutput` 并不能判定调用路径 |
-| `compaction/end` | `{ turn, error? }` | 使用相同的数字或 `null` 归属值释放锁（`error` 记录失败尝试） |
+| `compaction/end` | `{ turn, error?, generationAdvanced?, retryDecision?, recovered? }` | 使用相同的数字或 `null` 归属值释放锁（`error` 记录失败尝试）；观察字段记录闭合时可见的持久事实 |
+
+`compaction/start` 记录事务为何运行：`trigger` 取 `pressure`、`context-overflow`、`manual` 或 `explicit-region`，`autoCaller` 取 `agent/pre-step`、`agent/request-error`，直接与手动调用方为 `null`。`compaction/end` 记录尝试闭合时可见的持久事实：表层替换 generation 是否相对本次尝试的重试基线前进、溢出监听器的重试决定（`retry`、`preserve-error` 或 `not-applicable`），以及本次尝试是否授权该重试。这些观察字段对旧记录是可选的，且从不驱动恢复。
 
 锁括住**整个**操作：先追加 `compaction/start`，然后执行摘要生成、写入 `compaction/summary` 记录与 `user/message` 替换，最后才追加 `compaction/end`。最后释放锁意味着操作中途崩溃会表现为可检测的遗留锁（有 `compaction/start` 而无匹配的 `compaction/end`），而非一个虚假声称压缩已完成的 `compaction/end`。
 
@@ -81,7 +83,7 @@ interface CompactionResult {
 type CompactionTrigger = 'pressure' | 'context-overflow'
 ```
 
-`CompactionEngine` 暴露 `compactIfNeeded(agent, trigger, signal)` 以执行自动 `pressure` 或 `context-overflow` 策略，暴露 `compactNow(agent, signal)` 以便即使未达到压力也对空闲会话进行一次有效缩减，还针对显式、两端均包含的 surface 范围暴露 `compactRegion(...)`。`compactNow()` 作为轮次之间的 agent maintenance 运行；没有有效范围时返回 `null` 且不写入；在摘要前记录独立的 `turn: null` 标记对，并在后续排队提示词能够从新表层派生前 flush 已闭合尝试。每个后端都使用 `compactCheckpointSource(compactionId, sourceCommandId?)` 创建替换用 `user/message` 的源；client 与 wire 消费方从无 Cordis 的 `@deepseek-ai/dsh-compaction/checkpoint` 子路径导入该构造函数、`CompactionCheckpointSource` 和 `isCompactCheckpointSource()`，包根则为 host 消费方重新导出它们。必填的事务身份会关联替换检查点，而该判定函数使检查点识别不依赖任一特定后端。实现必须把传入的 signal 转发给摘要流程。该 seam 不拥有计价 API：单例 [`ctx.tokenMeter`](token-meter.zh.md) 直接拥有估算与回放，而 `dsh-compaction-basic` 拥有保留策略、事件排序、按路由执行的摘要调用及其配置。
+`CompactionEngine` 暴露 `compactIfNeeded(agent, trigger, signal)` 以执行自动 `pressure` 或 `context-overflow` 策略，暴露 `assessPressure(agent, signal)` 以只读方式取得当前路由的压力和可压缩区间资格，暴露 `compactNow(agent, signal)` 以便即使未达到压力也对空闲会话进行一次有效缩减，还针对显式、两端均包含的 surface 范围暴露 `compactRegion(...)`。`assessPressure()` 返回实测总量、已解析的阈值与保留尾部预算、当前是否必须压缩、是否存在安全区间，以及不能压缩时的稳定原因；它不写 Session，也不调用摘要模型，需要判断压缩能否进行的调用方应读取它，而不是从 `compactIfNeeded()` 返回 `null` 反推策略。`compactNow()` 作为轮次之间的 agent maintenance 运行；没有有效范围时返回 `null` 且不写入；在摘要前记录独立的 `turn: null` 标记对，并在后续排队提示词能够从新表层派生前 flush 已闭合尝试。每个后端都使用 `compactCheckpointSource(compactionId, sourceCommandId?)` 创建替换用 `user/message` 的源；client 与 wire 消费方从无 Cordis 的 `@deepseek-ai/dsh-compaction/checkpoint` 子路径导入该构造函数、`CompactionCheckpointSource` 和 `isCompactCheckpointSource()`，包根则为 host 消费方重新导出它们。必填的事务身份会关联替换检查点，而该判定函数使检查点识别不依赖任一特定后端。实现必须把传入的 signal 转发给摘要流程。该 seam 不拥有计价 API：单例 [`ctx.tokenMeter`](token-meter.zh.md) 直接拥有估算与回放，而 `dsh-compaction-basic` 拥有保留策略、事件排序、按路由执行的摘要调用及其配置。
 
 预期的手动失败使用 `ManualCompactionErrorCode`：
 
@@ -147,6 +149,21 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 Abstract compaction service. Implementations own trigger policy, retention, and summarization, and may consume a separate measurement service. A successful run replaces the selected surface span with one summary node and prevents concurrent compaction of the same session. The replacement user message uses compactCheckpointSource with the transaction identity so consumers recognize and correlate it independently of the backend. Load one implementation per context as `ctx.compaction`.
 
 ```ts cordis-catalog
+/**
+ * Read the current route's pressure and summary-range eligibility without settling or replacing history.
+ * @param agent - agent holding the native history and routed request envelope.
+ * @param signal - optional cancellation for provider metadata resolution.
+ * @returns current pressure and eligibility before any preparation listeners run.
+ */
+abstract assessPressure?(agent: CompactionAgentContext, signal?: AbortSignal): Promise<CompactionPressureAssessment>
+
+/**
+ * Identify the effective configured pressure policy for durable replay retries.
+ * @param target - initialized provider and model whose policy is selected.
+ * @returns a stable description that changes when the effective policy changes.
+ */
+abstract replayPressurePolicyIdentity?(target: { provider: string; model: string }): string
+
 /**
  * Consider automatic compaction for one explicit trigger. Pressure policy
  * uses the latest durable routed request, while context-overflow policy may

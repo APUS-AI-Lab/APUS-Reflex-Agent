@@ -14,10 +14,11 @@ import SessionStore, {
   Session,
   SessionId,
   SessionLogOffset,
+  type SessionEvent,
 } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { TOOL_RUNTIME_SCHEDULER } from '@deepseek-ai/dsh-tools'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -97,13 +98,13 @@ function closeTurn(stub: StubAgent, turn: number): void {
   stub.session.append('turn/end', { turn, reason: { kind: 'completed' } })
 }
 
-async function harness(config: toolGoal.Config = {}) {
+async function harness(config: toolGoal.Config = {}, recordBodyEvidence = false) {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(ToolRuntime, { recordBodyEvidence })
   ctx.sessionProjections.register(turnBoundaryProjectionDefinition)
   await ctx.plugin(GoalService)
   const fiber = await ctx.plugin(toolGoal, config)
@@ -129,6 +130,69 @@ async function execute(
   })
   return initiator === undefined ? run() : ctx.agents.withInitiator(initiator, run)
 }
+
+it('records the open turn actually read by get_goal, not a previous or adjacent event', async () => {
+  const { ctx, root } = await harness({}, true)
+  const previous = openTurn(root, { kind: 'user' })
+  const created = ctx.goals.create(root.agent, { objective: '核对版本' })
+  closeTurn(root, previous)
+  const turn = openTurn(root, {
+    kind: 'goal', goalId: created.id, revision: created.revision, round: 1,
+  })
+  const admittedRound = root.session.snapshotEvents().find(event =>
+    event.type === 'user/message' && event.data.source.kind === 'goal')
+  if (admittedRound === undefined) throw new Error('missing admitted round')
+  const expected = root.session.snapshotEvents().find(event =>
+    event.type === 'turn/start' && event.data.turn === turn)
+  if (expected === undefined) throw new Error('missing current turn start')
+  const callId = ToolCallId('observed-goal-read')
+  const proposal = root.session.append('tool/call', {
+    turn, step: 0, callId, name: 'get_goal', arguments: '{}',
+  })
+  const input = { signal: testToolSignal, callId, name: 'get_goal', arguments: {}, agent: root.agent }
+  const scheduler = ctx.tools[TOOL_RUNTIME_SCHEDULER]
+  await ctx.agents.withInitiator(root.agent, async () => {
+    const prepared = await scheduler.prepare(input, { seq: proposal.seq })
+    if (prepared.kind !== 'dispatch') throw new Error('get_goal was not dispatched')
+    const dispatched = await scheduler.dispatch(prepared.exec)
+    expect(dispatched.result.isError).toBe(false)
+  })
+  const settlement = root.session.snapshotEvents().find(event =>
+    event.type === 'tool/body-execution' && event.data.phase === 'returned')
+  expect(settlement?.data).toMatchObject({ callId, sessionReadSeqs: [expected.seq, admittedRound.seq] })
+})
+
+it('attributes a committed goal mutation only to the actual tool attempt', async () => {
+  const { ctx, root } = await harness({}, true)
+  const turn = openTurn(root, { kind: 'user' })
+  const scheduler = ctx.tools[TOOL_RUNTIME_SCHEDULER]
+  const run = async (id: string, name: string, args: Record<string, unknown>) => {
+    const callId = ToolCallId(id)
+    const proposal = root.session.append('tool/call', {
+      turn, step: 0, callId, name, arguments: JSON.stringify(args),
+    })
+    return ctx.agents.withInitiator(root.agent, async () => {
+      const input = { signal: testToolSignal, callId, name, arguments: args, agent: root.agent }
+      const prepared = await scheduler.prepare(input, { seq: proposal.seq })
+      if (prepared.kind !== 'dispatch') throw new Error('goal tool was not dispatched')
+      return (await scheduler.dispatch(prepared.exec)).result
+    })
+  }
+  expect((await run('create', 'create_goal', { objective: '记录目标' })).isError).toBe(false)
+  const current = ctx.goals.get(root.agent)
+  if (current === undefined) throw new Error('missing created goal')
+  const edit = { goal_id: current.id, revision: current.revision, action: 'edit', objective: '核对目标' }
+  expect((await run('edit', 'update_goal', edit)).isError).toBe(false)
+  expect((await run('stale', 'update_goal', edit)).isError).toBe(true)
+  const events = root.session.snapshotEvents()
+  const changes = events.filter(event => event.type === 'goal/change')
+  expect(changes).toHaveLength(2)
+  const settlements = events.filter((event): event is SessionEvent<'tool/body-execution'> =>
+    event.type === 'tool/body-execution' && event.data.phase !== 'entered')
+  expect(settlements.map(e => [e.data.callId, e.data.sessionWriteSeqs])).toEqual([
+    ['create', [changes[0]?.seq]], ['edit', [changes[1]?.seq]], ['stale', undefined],
+  ])
+})
 
 /** Parse the compact JSON returned by a successful goal tool. */
 function resultJson(result: ToolExecutionResult): Record<string, unknown> {

@@ -1,0 +1,75 @@
+--- a/service.py
++++ b/service.py
+@@ -36,6 +36,7 @@
+ from urllib.parse import SplitResult, urlencode, urlsplit
+
+ from .api import DeepSeekHarness, DeepSeekHarnessConfig, SESSION_RELEASE_CAPABILITY
++from .attached_terminalbench import AttachedTerminalBench
+ from .client import _HISTORY_DIAGNOSTIC_PERIOD, _JsonObjectResponse, _write_history_diagnostic
+ from .deployment_artifact import read_artifact_identity
+ from .models import DeploymentFacts, RuntimeConfiguration
+@@ -44,7 +45,5 @@
+ _HISTORY_RUN_BODY_BYTES = 4 * 1024 * 1024
+ _MIB = 1024 * 1024
+-# Harbor strips the leading canary comment before the task reaches the Agent.
+-_TB41_CAD_INSTRUCTION_SHA256 = "7e06f64da43f7a64de7dc97f7c70e6a7561be958c465cec4fcff208cf02b2092"
+ _PID_UNKNOWN = object()
+ _NATIVE_MONITOR_CAPABILITY = "session-monitor-v1"
+
+@@ -835,26 +834,21 @@
+         self._config = config
+         _load_deployment_file()
+         self._attached_preset = ""
+-        self._attached_cad_origin = ""
++        self._attached_terminalbench: AttachedTerminalBench | None = None
+         if config.runtime_socket is not None:
+             if not Path(config.runtime_socket).is_absolute() or not config.cwd or not Path(config.cwd).is_absolute():
+                 raise ValueError("attached runtime requires absolute socket and workspace paths")
+             self._attached_preset = os.environ.get("DSH_ATTACHED_AGENT_PRESET", "").strip()
+             if not self._attached_preset:
+                 raise ValueError("attached runtime requires DSH_ATTACHED_AGENT_PRESET")
+-            origin = os.environ.get("DSH_ATTACHED_CAD_ORIGIN", "").strip()
+-            if origin:
+-                parsed = urlsplit(origin)
+-                if parsed.port is None or origin != f"http://127.0.0.1:{parsed.port}":
+-                    raise ValueError("attached CAD requires an explicit loopback pipeline origin")
+-                self._attached_cad_origin = origin
++            self._attached_terminalbench = AttachedTerminalBench.from_environment()
+         self._api_token = (
+             api_token
+             if api_token is not None
+             else os.environ.get("DSH_SERVICE_TOKEN", "").strip()
+         )
+-        if self._attached_cad_origin and not self._api_token:
+-            raise ValueError("attached CAD requires service authentication")
++        if self._attached_terminalbench is not None and not self._api_token:
++            raise ValueError("attached TerminalBench requires service authentication")
+         # Where each finished event is reported. Separate from the result
+         # callback on purpose: a trace service that is down must not cost the
+         # caller the outcome the run actually produced.
+@@ -1804,19 +1798,12 @@
+         event_url = _event_url_from_task(task) or self._default_event_url
+         exec_endpoint = _exec_endpoint_from_task(task)
+         if self._config.runtime_socket is not None:
+-            job_id = requested_session.removeprefix("session-") if requested_session else ""
+-            cad = bool(
+-                self._attached_cad_origin and exec_endpoint == self._attached_cad_origin
+-                and task.get("llm") is None and history is None and request_id and evaluation_id
+-                and cwd == "/app" and agent_preset == "benchmark-task"
+-                and task.get("benchmark") == "terminalbench" and task.get("dataset_version") == "TB41"
+-                and task.get("task_id") == case_id == "cad-model"
+-                and requested_session == f"session-{job_id}"
+-                and len(job_id) == 32 and all(c in "0123456789abcdef" for c in job_id)
+-                and callback_url == f"{exec_endpoint}/jobs/{job_id}/backend-result"
+-                and hashlib.sha256(instruction.strip().encode()).hexdigest() == _TB41_CAD_INSTRUCTION_SHA256
+-            )
+-            if not cad:
++            policy = self._attached_terminalbench
++            if policy is None or not policy.allows(
++                task=task, exec_endpoint=exec_endpoint, callback_url=callback_url,
++                instruction=instruction, history=history, request_id=request_id,
++                evaluation_id=evaluation_id, requested_session=requested_session,
++            ):
+                 if (
+                     task.get("llm") is not None or exec_endpoint
+                     or (cwd and cwd != self._config.cwd)

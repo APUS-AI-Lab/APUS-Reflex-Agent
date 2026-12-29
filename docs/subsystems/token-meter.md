@@ -92,6 +92,14 @@ Replay owner for one service-wide estimator and isolated per-session folds.
 measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement
 
 /**
+ * Price the exact message list and tool declarations of one already-assembled request.
+ * Unlike {@link measure}, this never substitutes the Session's current surface for the supplied messages.
+ * @param request - actual request messages, route, and tool declarations; output tokens are not included.
+ * @returns route-priced input tokens, including system messages and tool schemas.
+ */
+measureRequest( request: Pick<GenerateOptions, 'messages' | 'provider' | 'model' | 'tools'>, ): number
+
+/**
  * Heuristically price one model-visible message (instance face of the pure
  * `estimateMessage` export from `estimate.ts`).
  * @param message - message to price without mutation.
@@ -100,7 +108,7 @@ measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement
 estimateMessage(message: Message): number
 ```
 
-Types: [EpochHeader](session.md) · [Message](llm-streaming.md) · [Session](session.md)
+Types: [EpochHeader](session.md) · [GenerateOptions](llm-streaming.md) · [Message](llm-streaming.md) · [Session](session.md)
 
 Source: [`packages/llm/token-meter/src/index.ts`](../../packages/llm/token-meter/src/index.ts)
 <!-- END GENERATED cordis-surface -->

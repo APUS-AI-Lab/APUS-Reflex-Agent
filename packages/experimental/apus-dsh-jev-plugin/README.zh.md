@@ -29,7 +29,13 @@ kind: "package-bundle"
 
 正式 System3 服务在启动 web profile 前运行 [prepare-profile.mjs](../../../deploy/system3/prepare-profile.mjs)。准备步骤只加入一次此 bundle，并保留既有用户补丁。[cordis.patch.yml](cordis.patch.yml) 提供 `jev` 行；profile 编辑覆盖这些默认值，无需改动 bundle。密钥保存在 Harness 凭据存储或 `apiKeyEnv` 引用的启动环境中。
 
-传输使用 `@typesafe-ai/sdk` 0.6.0，禁用自动重试及 SDK 日志。`protocol: openjev` 发送配置的 effort，`protocol: typesafe` 不发送该扩展。端点可使用 API 根地址或 `/v1` 前缀。超时覆盖凭据解析与响应接收；取消后迟到的凭据不会触发网络调用。网络响应体在交给 SDK 前完整读取，取消保持当前调用的失败，不产生脱离请求的拒绝。state 接受文本、对象、数组和 null。
+传输使用 `@typesafe-ai/sdk` 0.6.0，禁用自动重试及 SDK 日志。`protocol: openjev` 发送配置的 effort，`protocol: typesafe` 不发送该扩展。`protocol: chat-completions` 绕过该 SDK：每个问题发一个带 `logprobs` 的 chat 请求，再从模型自己的 token 概率里读裁决——`noul` 取最后一个 `yes`／`no` token，`choice` 取最后一个选项字母，并按末步给出的候选概率归一。回答中没有裁决时按 `invalid-response` 失败，而不是记 0 分，因为 0 会让模型从未判过的候选进入排序。端点可使用 API 根地址或 `/v1` 前缀。超时覆盖凭据解析与响应接收；取消后迟到的凭据不会触发网络调用。网络响应体在交给 SDK 前完整读取，取消保持当前调用的失败，不产生脱离请求的拒绝。state 接受文本、对象、数组和 null。
+
+内置 `openjev` 提供方可通过 `ctx.jev.scoreNoulBatch({ model, state, questions }, signal)` 一次发送 1～400 道二元问题。调用前须授权目标服务和文本。完整请求体最多 131,072 字节，普通决策的拆分设置不影响本调用。网关须支持整批数量，按题号返回 `noul` 及正的 `yes`、`no` 类别概率。客户端按题号还原顺序，同时检查模型、概率一致性与词元用量。缺项或不一致时拒绝整批，不重试。这不是词表原始概率。
+
+内置 `openjev` 提供方的 `ctx.jev.scoreChoiceBatch` 用一个名额发送一份选择题请求，不受普通决策的 `questionsPerRequest` 拆组设置影响。调用方可先用 `fitsChoiceBatch` 检查输入预算。按问题和选项 ID 校验完整概率分布，保留选项概率和整批用量。该评分接口要求每项概率大于零，以便计算对数比；模型不符、缺分或用量无效时拒绝整批。普通 `decide()` 的单选语义不变。
+
+`ctx.jev.scorePositions({ instruction, prefill, count }, signal)` 是内置 `chat-completions` 提供方的可选内部方法。调用前须确认目标服务和发送的文本均已获准。助手预填文本须按评分顺序包含 1～400 个 ` Answer: No` 标记，指令中不得包含该标记。一次调用占用一个排队名额，只发送一次带 `vllm_xargs.jev_score_v1` 的请求，不发送 `prompt_logprobs`。客户端将完整请求体限制在 131,072 字节以内，网关须在分词后执行 16,384 词元上限。`jev_scores` 按从零开始的位置返回 ` Yes` 和 ` No` 的原始自然对数概率，不代表已校准的类别判断。调用失败或响应不完整时抛错，不拆单、不重试。普通 `decide()` 不使用此扩展。
 
 <a id="configure-the-gateway"></a>
 ### 配置 gateway
@@ -54,18 +60,31 @@ kind: "package-bundle"
 | `enabled` | `true` | 是否运行 Reflex 判定。为 `false` 时，解析或发送判定会抛出 `JevDisabledError`（与未配置提供方相同的 `JevConfigurationError`），不会向网关发送任何请求；System3 的前置判定直接跳过且不留记录，其他判定记录 `provider-unavailable` 并保持原生路径，Continuum 排序在各模式下都保持基线顺序。提供方元数据仍会列出。“设置 → Reflex 配置”将其显示为立即保存的开关；更改对下一次判定生效。`isEnabled()` 读取该值，每次变化都会触发 `jev/enabled`，供 Jev 配置项以外的依赖方监听。`isReady(providerId?)` 同步且无副作用：Reflex 关闭或所解析提供方的可选 `ready()` 返回 false 时为 false，其余情况为 true，包括没有 `ready()` 的提供方以及未配置或未注册的提供方（其失败仍由 `decide()` 报告）；可选的使用方据此跳过判定，而不记录失败 |
 | `endpoint` | 空 | HTTP gateway 根 URL 或 `/v1` URL；执行决策前须与 `model` 一同配置 |
 | `model` | 空 | 发给 gateway 的模型 id；执行决策前须与 `endpoint` 一同配置 |
-| `protocol` | `openjev` | 决策协议：OpenJev（`openjev`）或 Typesafe（`typesafe`） |
+| `protocol` | `openjev` | 决策协议：OpenJev（`openjev`）、Typesafe（`typesafe`），或面向任意 OpenAI 兼容端点的 `chat-completions`。后者把每个问题写成文字提问——`noul` 问是非，`choice` 为每个选项给出一个字母——并从 `logprobs` 读取答案 token 的概率；`score` 没有这种问法，会被拒绝 |
 | `effort` | `low` | OpenJev 推理 effort：`low` 或 `high`；Typesafe 不发送该扩展 |
-| `timeoutMs` | `30000` | 请求期限，单位毫秒 |
+| `timeoutMs` | `30000` | 每组发出后适用的服务超时，单位为毫秒。使用 `chat-completions` 时，同组问题依次请求，共用一次计时。调用方的取消信号也覆盖排队时间。 |
+| `maxConcurrentRequests` | 保护模式下为 `4` | 同一实例共用在途名额，另有最多 16 倍数量的请求组可排队。超出上限返回 `rate-limited`。未启用保护且未设置并发限制时直接发送。 |
+| `maxQueuedBytes` | 在途字节预算的 16 倍，未设在途预算时为 1 MiB | 单独限制队列中预留的输入字节。取得执行名额或取消后归还等待额度。 |
+| `maxOnlineBurst` | `4` | 后台有符合条件的请求时，在线请求连续获准次数不超过此值。回放与索引分类按后台优先级排队，普通主题判断、片段判断及其各个拆分请求都保留所属会话和后台优先级，各优先级内按会话轮转。 |
+| `maxConcurrentPerSession` | 不设置 | 按本地会话分别排队。每次给一个会话放行一份请求，再轮到其他会话。每个会话的上限和所有会话共用的上限同时生效。 |
+| `maxInputTokens` | 不设置 | D3 文本请求的单次预留上限。按完整请求体字节、每个问题重复的状态和每问 256 个额外词元估算，非精确分词；不用于多模态输入。 |
+| `maxBatchTokens` | 不设置 | 同一 Jev 实例在途请求的预留总和上限。与 `maxInputTokens` 一起设置，启用 `strictStructuredDecision`。上限不得超过 131,072；每份请求最多 64 问。服务端仍会为每问独立编码。 |
+| `maxRequestBytes` | 保护模式下为 `32768` | 按内置提供方实际序列化的 UTF-8 请求体计量，包括问题、模型名、封装和转义。超过上限时在本地拒绝，不触发网关故障保护。不设此项时，默认值不超过在途总上限。 |
+| `maxInFlightBytes` | 保护模式下为 `65536` | 同一实例的内置决策和批量评分共用输入预算。按单次请求计量；旧聊天协议逐问串行，按组内最大请求预留。字节数不是模型词元数或显存用量。 |
+| `strictStructuredDecision` | `false` | 严格的原生网关只接收模型、状态和问题，不传 `effort`。除完整请求体外，在途预算还为第二个及后续问题各预留一份共享状态的 UTF-8 字节数。该预留不等于服务端实际词元数。 |
+| `stopOnProviderFailure` | `false` | 启用此项或指定任一字节限制时，应用表中的保护模式默认上限。只有启用此项时，首次网关报错或响应无效后才会拦截排队及后续的内置决策、批量评分和预热，直到重新加载插件。已发出的请求仍可完成。提供方自身超时或调用方主动取消只结束本次操作。 |
 | `apiKeyEnv` | 无 | 每次请求解析的凭据引用 |
 | `keepAliveMs` | 无 | 专用直连连接空闲后保留复用的时长；省略时使用进程级传输。经已配置 HTTP 代理的请求始终使用代理的传输 |
 | `http2` | `false` | 在专用连接上协商 HTTP/2；需要 `keepAliveMs` |
 | `resetAfterFailures` | 无 | 连续这么多次请求没有响应后销毁专用连接池，下一次请求打开新连接；HTTP/2 下所有请求共用一条连接，否则一条卡住的连接会让之后的每次判定都失败。需要 `keepAliveMs`；省略时从不重建连接池 |
-| `questionsPerRequest` | 无 | 一次网关请求最多携带的问题数（1–16）。问题更多的判定按此大小分成连续的组，以相同 state 并行发送，答复合并成一个响应，用量计数相加；任一组失败会取消其他组，整次判定失败。网关耗时随问题数增长：在已部署的网关上，7 个问题作为一个请求约 340 ms，复用连接时拆成 7 个并行请求约 260 ms。省略时每次判定作为一个请求发送 |
+| `questionsPerRequest` | 无 | 每组最多包含的问题数（1–16）。各组使用相同的输入状态，在配置的上限内并行请求，按原顺序合并回答。任一组失败会取消其他组，整次判定失败。`chat-completions` 仍为每个问题单独发送一次 HTTP 请求。省略时整次判定不拆组。 |
+| `chatTemplateKwargs` | 不设置 | 每次 `chat-completions` 请求都原样作为 `chat_template_kwargs` 发送的 chat template 开关。要求一个裁决词的推理模型会先花预算思考：在同一网关，同一判定开启思考时输出 330 个 token、4.9 秒，设 `enable_thinking: false` 后为 2 个 token、0.17 秒。调用方的期限短于思考时间时永远拿不到判定，因此能关闭思考的部署在这里设置。这些开关属于模型自身，依赖前先确认所服务的 chat template 接受它们 |
 | `providerId` | `system-one` | 内置 provider 的 registry id；请求未指定 provider 且未设置 `defaultProviderId` 时选用 |
 | `defaultProviderId` | 不设置 | 请求未指定 provider 时选用的 id，例如由其他插件注册的本机 Reflex 引擎（`@deepseek-ai/dsh-experimental-reflex-local`）。修改后下一次判断即切换，不重命名、不重载内置 provider；`enabled: false` 仍会停止所有 provider |
 
 endpoint 可以是本地 SSH tunnel 或受控服务 URL。配置 URL 不以 `/v1` 结尾时，provider 会补上 `/v1/systemone`；只有 `apiKeyEnv` 解析出值时才会发送 Bearer credential。
+
+启用 `DSH_HISTORY_DIAGNOSTICS=1` 后，`DSH_HISTORY_DIAG_JEV` 按调度组记录本地等待、获准后到首次调用传输、获取响应头、读完响应至校验结算的耗时（毫秒），以及队列与在途预留量。`httpInFlightAtSend` 是本组每次发出请求时观测到的本服务实例最大在途请求数。`httpInFlight` 是本组结算时仍未读完响应体的请求数，不计本地已失败或已取消的传输。`httpRequests` 和 `httpResponses` 只计内置推理传输的实际调用与收到的响应头，不代表网关已经接受或模型已编码。`responseMs` 是首次调用至最后一份响应体读完的经过时间，不能与响应头耗时相加。用量仅取服务端返回值；缺失、无完整响应或未提供 `usage.encoded_sequences` 时，相应计数为 `null`。取消排队不算发送。日志不含地址、凭据、会话标识或问题正文。
 
 ### 提交类型化问题
 
@@ -144,6 +163,8 @@ const outcome = await ctx.jev.decide({
 目标相关性监督单独报告 `semanticSupervision.enabled` 状态。只有监督模块已安装、处于 active 模式、显式配置语义证据且当前工作区数据策略允许时才启用。该子能力未启用时，操作指纹监督仍可启用；两种状态均不代表已验证执行效果。
 
 <a id="model-experience"></a>
+**派发结果不确定时。** `stopOnUncertainDispatch` 默认关闭。开启后同时启用 `stopOnProviderFailure`，已派发的请求超时或响应无效时，停止向本实例的内置网关新增投递。不会取消无关工作，也不控制其他提供方实例。本地拒绝过大请求或调用方主动撤销本身不触发停发。确认恢复并取得授权后才能重新加载，不通过其他入口重试。
+
 ## 模型体验
 
 ### 类型化 decision sidecar

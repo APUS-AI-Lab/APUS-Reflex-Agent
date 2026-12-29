@@ -38,7 +38,7 @@ export function installStopShortcut(
     const occurrence = target.closest<HTMLElement>('[data-conversation-session]')
     const region = target.closest('[data-conversation-region]')
     if (occurrence === null || region === null || !occurrence.contains(region)
-      || target.closest('[data-approval-key], iframe, .xterm, [inert]') !== null) { reset(); return }
+      || target.closest('[data-approval-key], [data-terminalbench-composer], iframe, .xterm, [inert]') !== null) { reset(); return }
     const sessionId = occurrence.dataset.conversationSession as SessionId
     const binding = sessions.binding(sessionId)
     if (binding === undefined) { reset(); return }

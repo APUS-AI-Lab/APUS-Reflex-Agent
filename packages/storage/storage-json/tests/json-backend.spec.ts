@@ -449,6 +449,25 @@ describe('per-record layout', () => {
     await backend.close()
   })
 
+  it('reads the legacy global slot while migrated shards lack the global commit', async () => {
+    const root = await freshRoot()
+    const legacy = JSON.stringify({
+      unit: { name: 'recs', version: descriptor.version },
+      global: { committed: 'legacy' },
+      tables: { t: { old: { v: 1 } } },
+    })
+    await writeFile(join(root, 'recs.json'), legacy, 'utf8')
+    await mkdir(join(root, 'recs', 't'), { recursive: true })
+    await writeFile(recordPath(root, 'half'), JSON.stringify({ version: 2, record: { v: 2 } }), 'utf8')
+    const backend = new JsonStorageBackend(root)
+    const unit = await backend.kv.open(descriptor)
+    // `global.json` is the migration's commit record. Until it exists the
+    // legacy whole-unit file still owns the global slot, even though migrated
+    // record documents are already present.
+    await expect(unit.getGlobal()).resolves.toEqual({ committed: 'legacy' })
+    await backend.close()
+  })
+
   it('ignores the legacy whole-unit file when any new document path exists', async () => {
     const root = await freshRoot()
     const legacy = JSON.stringify({

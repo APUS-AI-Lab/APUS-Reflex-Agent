@@ -29,6 +29,21 @@ export function canonicalHeader(header: EpochHeader): EpochHeader {
   }
 }
 
+/**
+ * Read the latest replayed historical turn that is still open, so replay-owned
+ * route facts land where a pressure compaction can later open its bracket.
+ * @param events - events after the replay intent, in log order.
+ * @returns the open turn number, or undefined when every stored turn closed.
+ */
+export function openReplayTurn(events: readonly SessionEvent[]): number | undefined {
+  let turn: number | undefined
+  for (const event of events) {
+    if (event.type === 'turn/start') turn = event.data.turn
+    else if (event.type === 'turn/end') turn = undefined
+  }
+  return turn
+}
+
 /** Canonical JSON equality for tool schemas assembled through the same path. */
 function sameSchema(a: ToolSchema, b: ToolSchema): boolean {
   return JSON.stringify(a) === JSON.stringify(b)

@@ -1,0 +1,29 @@
+- id: session-telemetry-otel
+  disabled: true
+- insert:
+    - id: web-sdk-bridge
+      name: /web-state/sdk-one-20261214/web-sdk-bridge.mjs
+      config:
+        home: .
+        cwd: workspace
+        provider: gateway
+        model: deepseek-ai/DeepSeek-V4.1-Flash
+        preset: standard
+        envFile: bridge.env
+        pythonPath: python
+        python: /opt/venv/bin/python
+        workspaceRoot: /workspace
+    - id: session-telemetry-autoeval
+      name: /workspace/packages/session/session-telemetry-autoeval/lib/mount.js
+      config:
+        endpoint: http://10.92.64.230:18164/v1/events
+        approvedEndpoints: [http://10.92.64.230:18164/v1/events]
+        outboxRoot: /web-state/sdk-one-20261214/native-monitor-outbox
+        pendingHandoffs: 65536
+        maxQueueBytes: 67108864
+        maxQueueItems: 8192
+        batchItems: 32
+        maxAttempts: 3
+        retryDelayMs: 500
+        attemptTimeoutMs: 10000
+        maxResponseBytes: 65536

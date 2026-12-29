@@ -1382,6 +1382,74 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await reader.close()
   })
 
+  it('shares immutable Session appends with the durable writer but snapshots other input', async () => {
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('live-immutable'))
+    const storage = ctx.sessionPersistence
+    if (!(storage instanceof JsonlSessionPersistence)) throw new Error('JSONL backend not mounted')
+    await using writer = await storage.create(session.header) as JsonlSessionHandle
+    const persist = vi.spyOn(storage, 'persistBatch')
+    try {
+      const original = session.append('turn/start', { turn: 1 })
+      await ctx.sessions.flush(session)
+      expect(persist.mock.calls[0]?.[1][0]).toBe(original)
+      const data = { turn: 1, reason: { kind: 'completed' as const } }
+      const supplied = Object.freeze({ type: 'turn/end' as const, seq: SessionSeq(1), time: 2, data })
+      writer.enqueueLive(supplied, () => {})
+      data.turn = 2
+      await ctx.sessionPersistence.flush()
+      expect(persist.mock.calls[1]?.[1][0]).not.toBe(supplied)
+      const { events } = await readAll(storage, session.id)
+      expect(events).toEqual([original, { ...supplied, data: { turn: 1, reason: { kind: 'completed' } } }])
+    } finally { persist.mockRestore() }
+  })
+
+  it('confirms only the requested live prefix while a later flush waits and can fail independently', async () => {
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('live-prefix'))
+    await using _writer = await ctx.sessionPersistence.create(session.header)
+    const storage = ctx.sessionPersistence
+    if (!(storage instanceof JsonlSessionPersistence)) throw new Error('JSONL backend not mounted')
+    const write = storage.persistBatch.bind(storage)
+    const firstStarted = Promise.withResolvers<undefined>()
+    const secondStarted = Promise.withResolvers<undefined>()
+    const allowFirst = Promise.withResolvers<undefined>()
+    const allowSecond = Promise.withResolvers<undefined>()
+    const failure = new Error('late write failed')
+    const persist = vi.spyOn(storage, 'persistBatch')
+      .mockImplementationOnce(async (...args) => {
+        firstStarted.resolve(undefined)
+        await allowFirst.promise
+        return write(...args)
+      })
+      .mockImplementationOnce(async () => {
+        secondStarted.resolve(undefined)
+        await allowSecond.promise
+        throw failure
+      })
+    try {
+      session.append('turn/start', { turn: 1 })
+      const first = ctx.sessions.flush(session)
+      await firstStarted.promise
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const second = ctx.sessions.flush(session)
+      const settled = Promise.allSettled([first, second])
+      allowFirst.resolve(undefined)
+      await secondStarted.promise
+      const firstOutcome = await Promise.race([first, scheduler.yield()])
+      expect(firstOutcome).toBe(true)
+      expect((await readAll(storage, session.id)).events.map(e => e.seq)).toEqual([0])
+      allowSecond.resolve(undefined)
+      expect(await settled).toEqual([{ status: 'fulfilled', value: true }, { status: 'rejected', reason: failure }])
+      await expect(ctx.sessions.flush(session)).resolves.toBe(true)
+      expect((await readAll(storage, session.id)).events.map(e => e.seq)).toEqual([0, 1])
+    } finally {
+      allowFirst.resolve(undefined)
+      allowSecond.resolve(undefined)
+      persist.mockRestore()
+    }
+  })
+
   it('close drains a routed event that arrives while it waits for an in-flight append', async () => {
     const m = meta('late-closer', '/work')
     const handle = await ctx.sessionPersistence.create(m) as JsonlSessionHandle
@@ -1477,6 +1545,102 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
 
 
 
+
+  it('reuses verified raw events across appends but refuses a damaged committed prefix', async () => {
+    const header = meta('raw-live-readback', '/work')
+    const path = rawLogPath(root, header.cwd, header.id)
+    const log = oneTurnLog()
+    await using writer = await ctx.sessionPersistence.create(header)
+    await writer.append(log.slice(0, 3))
+    const first = await readAll(ctx.sessionPersistence, header.id)
+    await writer.append(log.slice(3))
+    const next = await readAll(ctx.sessionPersistence, header.id)
+    expect(next.events).toEqual(log)
+    expect(first.events).toEqual(log.slice(0, 3))
+    expect(next.events[1]).toBe(first.events[1])
+    expect(Object.isFrozen(next.events[3]?.data)).toBe(true)
+
+    await writer.append([{ type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }])
+    const damaged = await readFile(path)
+    damaged[damaged.indexOf(0x0A) + 1] = 0
+    await writeFile(path, damaged)
+    await expect(readAll(ctx.sessionPersistence, header.id)).rejects.toThrow(/unparsable committed event/)
+  })
+
+  it('keeps an incomplete raw line out of the next readback checkpoint', async () => {
+    const header = meta('raw-partial-line', '/work')
+    const path = rawLogPath(root, header.cwd, header.id)
+    const log = oneTurnLog()
+    await using writer = await ctx.sessionPersistence.create(header)
+    await writer.append(log.slice(0, 3))
+    const first = await readAll(ctx.sessionPersistence, header.id)
+    const suffix = eventLines(log.slice(3)) + '\n'
+    await appendFile(path, suffix.slice(0, 20))
+    const partial = await readAll(ctx.sessionPersistence, header.id)
+    expect(partial.events).toEqual(first.events)
+    expect(partial.events[0]).toBe(first.events[0])
+    await appendFile(path, suffix.slice(20))
+    const complete = await readAll(ctx.sessionPersistence, header.id)
+    expect(complete.events).toEqual(log)
+    expect(complete.events[0]).not.toBe(partial.events[0])
+    await appendFile(path, JSON.stringify({ type: 'future/required', seq: 6, time: 7, data: {} }) + '\n')
+    await expect(readAll(ctx.sessionPersistence, header.id)).rejects.toThrow(/future\/required/)
+  })
+
+  it.each([0, 1])('reads the full raw log when a prefix cannot fit in %i bytes', async (maxReadbackBytes) => {
+    const limited = new Context()
+    liveContexts.push(limited)
+    await limited.plugin(JsonlSessionPersistence, { root, compression: 'none', maxReadbackBytes })
+    const header = meta('raw-readback-budget', '/work')
+    const log = oneTurnLog()
+    await using writer = await limited.sessionPersistence.create(header)
+    await writer.append(log.slice(0, 3))
+    const first = await readAll(limited.sessionPersistence, header.id)
+    await writer.append(log.slice(3))
+    const next = await readAll(limited.sessionPersistence, header.id)
+    expect(next.events).toEqual(log)
+    expect(next.events[0]).not.toBe(first.events[0])
+  })
+
+  it('reads one current file revision once for concurrent readers and sees the next append', async () => {
+    const header = meta('current-singleflight', '/work')
+    const path = rawLogPath(root, header.cwd, header.id)
+    await using writer = await ctx.sessionPersistence.create(header)
+    await writer.append(oneTurnLog())
+    readTally.enabled = true
+    const reads = await Promise.all(Array.from({ length: 8 }, () => readAll(ctx.sessionPersistence, header.id)))
+    for (const read of reads) expect(read.events).toEqual(oneTurnLog())
+    expect(readTally.bySuffix.get(path)).toBe(1)
+    await writer.append([{ type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }])
+    expect((await readAll(ctx.sessionPersistence, header.id)).events.at(-1)?.seq).toBe(6)
+    expect(readTally.bySuffix.get(path)).toBe(2)
+  })
+
+  it('cancels one current reader without cancelling another reader of the same revision', async () => {
+    const header = meta('current-abort', '/work')
+    const path = rawLogPath(root, header.cwd, header.id)
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const pause = pausePhysicalRead(path)
+    const controller = new AbortController()
+    const reason = new Error('cancelled current read')
+    readTally.enabled = true
+    const first = ctx.sessionPersistence.open(header.id, 'read')
+    const second = ctx.sessionPersistence.open(header.id, 'read', { signal: controller.signal })
+    const results = Promise.allSettled([first, second])
+    try {
+      await pause.entered
+      controller.abort(reason)
+      await expect(second).rejects.toBe(reason)
+      pause.release()
+      expect((await (await first).read()).events).toEqual(oneTurnLog())
+      expect(readTally.bySuffix.get(path)).toBe(1)
+    } finally {
+      pause.release()
+      for (const result of await results) {
+        if (result.status === 'fulfilled') await result.value.close()
+      }
+    }
+  })
 
   it('an unchanged cold log parses once across an observe-then-resume handoff', async () => {
     const m = meta('memo-handoff', '/work')

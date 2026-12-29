@@ -14,9 +14,9 @@ import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent
  * tool/call + tool/result session events AND the todo/write event the tool
  * appends. Only the model is mocked; the tool and the session log are real.
  */
-async function harness(adapter: MockAdapter): Promise<Context> {
+async function harness(adapter: MockAdapter, recordBodyEvidence = false): Promise<Context> {
   const ctx = new Context()
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { tools: { recordBodyEvidence } })
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(ToolTodo, { allowParallelInProgress: true })
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -85,7 +85,7 @@ describe('todo_write tool through the agent loop', () => {
       }),
       textResponse('Done planning.'),
     ])
-    const ctx = await harness(adapter)
+    const ctx = await harness(adapter, true)
     const agent = await ctx.agentLoop.create(SessionId('it-todo-2'), { provider: 'mock', model: 'mock' })
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'plan then update' }], source: { kind: 'user' } }))
@@ -93,6 +93,18 @@ describe('todo_write tool through the agent loop', () => {
 
     const todoEvents = agent.session.snapshotEvents().filter(e => e.type === 'todo/write')
     expect(todoEvents).toHaveLength(2)
+    const log = agent.session.snapshotEvents()
+    const entered = log.filter((e): e is SessionEvent<'tool/body-execution'> =>
+      e.type === 'tool/body-execution' && e.data.phase === 'entered')
+    const settled = log.filter((e): e is SessionEvent<'tool/body-execution'> =>
+      e.type === 'tool/body-execution' && e.data.phase === 'returned')
+    expect(settled.map(e => [e.data.callId, e.data.invocationId, e.data.sessionWriteSeqs]))
+      .toEqual([
+        ['call-1', entered[0]?.data.invocationId, [todoEvents[0]?.seq]],
+        ['call-2', entered[1]?.data.invocationId, [todoEvents[1]?.seq]],
+      ])
+    expect(settled[0]!.seq).toBeGreaterThan(todoEvents[0]!.seq)
+    expect(settled[1]!.seq).toBeGreaterThan(todoEvents[1]!.seq)
     expect(findEvent(agent.session.snapshotEvents(), 'todo/write', 'last').data.todos).toEqual([
       { content: 'step one', status: 'completed' },
       { content: 'step two', status: 'in_progress' },

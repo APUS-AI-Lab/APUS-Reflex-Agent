@@ -1,0 +1,44 @@
+{
+  "state": "not-deployable",
+  "base": "H11-inventory.json",
+  "repos": {
+    "apus": {
+      "head": "f94d851fde54d1a9db335a0722a59ff196c301a6",
+      "changed_since_h11": {
+        "packages/session/session-telemetry-autoeval/README.i18n.yaml": {
+          "sha256": "6c617a0fe97c54d705bf653ce852bec62c8f6397c6a9154a455dd72b1fb7446b"
+        },
+        "packages/session/session-telemetry-autoeval/README.md": {
+          "sha256": "163a305fab67bf281bd2fb1547dd6b8f79264a0874e9cf095e9570adfea38df6"
+        },
+        "packages/session/session-telemetry-autoeval/README.zh.md": {
+          "sha256": "cdb9844af2e9487e7018428a789f2f8da8e07c278988e1fc78dc76fb006a32ca"
+        },
+        "packages/session/session-telemetry-autoeval/src/index.ts": {
+          "sha256": "f5eea76bcbe63426d8be8255b2f9018056d3835105cd975935d9a38bc7b24428"
+        },
+        "packages/session/session-telemetry-autoeval/src/outbox.ts": {
+          "sha256": "5e3bc1d73e483853288f1a51648816573867df802b7102fbc0df4eff5c41a1d7"
+        },
+        "packages/session/session-telemetry-autoeval/tests/loader.spec.ts": {
+          "sha256": "3f0b78522a6523b34a6a9bd0244fe2b6fccf0fb3ce95057b6d1c641269fe92eb"
+        },
+        "packages/session/session-telemetry-autoeval/tests/recovery.spec.ts": {
+          "sha256": "5a699f42d8ec3d67a3fac7bdda1b3edec4e107293268c580b5eb675238be9007"
+        }
+      }
+    },
+    "benchmark": {
+      "head": "8e47b4347cc87765d0196bc3f5d1e6b62caa637e",
+      "changed_since_h11": {}
+    },
+    "autoeval": {
+      "head": "02792b27fdfcc50d4fcaeac8a612a1f9630ad888",
+      "changed_since_h11": {
+        "tests/benchmarks/test_response_integration.py": {
+          "sha256": "5bda589570e1a568667567215253f1e1de2422121a0d63b642b9afdce1019e8d"
+        }
+      }
+    }
+  }
+}

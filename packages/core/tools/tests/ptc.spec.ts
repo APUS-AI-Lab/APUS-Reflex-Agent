@@ -8,7 +8,7 @@ import type { Scope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
-import ToolRuntime, { CodeRunFailedError, RUN_CODE_NAME, TOOL_ABORTED_BEFORE_DISPATCH, defineContentToolFixture, defineTool } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { CodeRunFailedError, RUN_CODE_NAME, TOOL_ABORTED_BEFORE_DISPATCH, TOOL_RUNTIME_SCHEDULER, defineContentToolFixture, defineTool } from '@deepseek-ai/dsh-tools'
 import type { Config, JsonSchemaNode, PostToolDecision, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
@@ -108,7 +108,11 @@ function fakeAgent(): { agent: Agent; events: { type: string; data: unknown }[] 
   const agent = {
     session: {
       header: { cwd: '/workspace' },
-      append: (type: string, data: unknown) => { events.push({ type, data }) },
+      append: (type: string, data: unknown) => {
+        const seq = events.length
+        events.push({ type, data })
+        return { type, data, seq }
+      },
     },
   } as unknown as Agent
   return { agent, events }
@@ -588,10 +592,23 @@ describe('the sub-dispatch scheduler (native concurrency contract)', () => {
     if (result.isError) throw new Error('expected success')
     expect(result.value).toMatchObject({ result: 'safe_read:a,safe_read:b,safe_read:c' })
     // One start per dispatch, paired with its settle by subCallId, starts in submission order.
-    const starts = events.filter(event => event.type === 'tool/ptc-dispatch-start').map(event => event.data as { subCallId: string })
-    const settles = events.filter(event => event.type === 'tool/ptc-dispatch').map(event => event.data as { subCallId: string })
+    type StartData = { subCallId: string; maxParallelSubCalls?: number; submissionIndex?: number; concurrentSubCallsAtStart?: number }
+    type SettleData = { subCallId: string }
+    const starts = events.filter(event => event.type === 'tool/ptc-dispatch-start').map(event => event.data as StartData)
+    const settles = events.filter(event => event.type === 'tool/ptc-dispatch').map(event => event.data as SettleData)
     expect(starts.map(start => start.subCallId)).toEqual(['call-1:ptc:1', 'call-1:ptc:2', 'call-1:ptc:3'])
     expect(new Set(settles.map(settle => settle.subCallId))).toEqual(new Set(starts.map(start => start.subCallId)))
+    // Owner-private overlap facts: the cap, submission order, and the peers
+    // already in flight when each start was appended.
+    expect(starts.map(start => ({
+      maxParallelSubCalls: start.maxParallelSubCalls,
+      submissionIndex: start.submissionIndex,
+      concurrentSubCallsAtStart: start.concurrentSubCallsAtStart,
+    }))).toEqual([
+      { maxParallelSubCalls: 10, submissionIndex: 1, concurrentSubCallsAtStart: 0 },
+      { maxParallelSubCalls: 10, submissionIndex: 2, concurrentSubCallsAtStart: 1 },
+      { maxParallelSubCalls: 10, submissionIndex: 3, concurrentSubCallsAtStart: 2 },
+    ])
   })
 
   it('an exclusive call bars overlap: safe calls drain first, it runs alone, later calls wait', async () => {
@@ -952,10 +969,14 @@ describe('the run_code dispatch bridge', () => {
       {
         rootCallId: 'call-1', parentCallId: 'call-1', subCallId: 'call-1:ptc:1', name: 'echo',
         arguments: { value: 'one' }, isError: false, content: [{ type: 'text', text: 'echo:one' }],
+        maxParallelSubCalls: 10, submissionIndex: 1,
+        concurrentSubCallsAtSettle: 0,
       },
       {
         rootCallId: 'call-1', parentCallId: 'call-1', subCallId: 'call-1:ptc:2', name: 'echo',
         arguments: { value: 'two' }, isError: false, content: [{ type: 'text', text: 'echo:two' }],
+        maxParallelSubCalls: 10, submissionIndex: 2,
+        concurrentSubCallsAtSettle: 0,
       },
     ])
     expect(result.meta).toBeUndefined()
@@ -1167,6 +1188,29 @@ describe('the run_code dispatch bridge', () => {
     const settles = events.filter(event => event.type === 'tool/ptc-dispatch')
     expect(settles).toHaveLength(1)
     expect(settles[0]?.data).toMatchObject({ name: 'echo', isError: true })
+  })
+
+  it('carries a committed PTC proposal into the nested tool body', async () => {
+    const { ctx, runtime } = await setup({ mode: 'ptc' })
+    const links: (number | undefined)[] = []
+    ctx.tools.register(defineContentToolFixture({
+      name: 'link',
+      description: 'Check the nested proposal link.',
+      parameters: {},
+      async execute(_args, exec) {
+        links.push(ctx.tools[TOOL_RUNTIME_SCHEDULER].proposalOf(exec))
+        return [{ type: 'text', text: 'done' }]
+      },
+    }))
+    const { agent, events } = fakeAgent()
+    runtime.behavior = async request => ({
+      logs: [], value: await request.bindings[0]!.functions.link!({}),
+    })
+    const result = await runCode(ctx, 'program', { agent })
+    expect(result.isError).toBe(false)
+    const proposalSeq = events.findIndex(event => event.type === 'tool/ptc-dispatch-start')
+    expect(proposalSeq).toBeGreaterThanOrEqual(0)
+    expect(links).toEqual([proposalSeq])
   })
 
   it('a tools/pre-execute deny reaches the program as a binding rejection', async () => {

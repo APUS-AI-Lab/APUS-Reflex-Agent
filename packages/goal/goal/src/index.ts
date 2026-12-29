@@ -82,6 +82,7 @@ const goalProjectionSchema: ZodType<GoalProjection | null> = zod.union([
 
 const goalProjectionStateSchema: ZodType<GoalProjectionState> = zod.object({
   current: goalProjectionSchema,
+  sourceSeq: zod.number().int().nonnegative().transform(SessionSeq).nullable(),
   seenGoalIds: zod.array(zod.string().min(1)).refine(
     ids => new Set(ids).size === ids.length,
     { message: 'seen goal ids must be unique' },
@@ -113,7 +114,7 @@ function goalFoldState(state: GoalProjectionState): GoalFoldState {
 }
 
 /** Convert strict fold state into checkpoint-safe projection state. */
-function goalProjectionState(state: GoalFoldState): GoalProjectionState {
+function goalProjectionState(state: GoalFoldState, sourceSeq: SessionSeq): GoalProjectionState {
   let current: GoalProjection | null = null
   if (state.goal !== undefined) {
     const { createdAt, updatedAt } = state
@@ -129,6 +130,7 @@ function goalProjectionState(state: GoalFoldState): GoalProjectionState {
   }
   return {
     current,
+    sourceSeq,
     seenGoalIds: [...state.seenGoalIds],
     failure: null,
   }
@@ -150,7 +152,7 @@ export function applyGoalProjection(state: GoalProjectionState, event: SessionEv
   const folded = goalFoldState(state)
   try {
     applyGoalEvent(folded, event)
-    return goalProjectionState(folded)
+    return goalProjectionState(folded, event.seq)
   } catch (error: unknown) {
     /* v8 ignore next -- the strict goal fold throws Error instances. */
     const message = error instanceof Error ? error.message : String(error)
@@ -162,10 +164,10 @@ export function applyGoalProjection(state: GoalProjectionState, event: SessionEv
 export const goalProjectionDefinition = {
   key: 'goal',
   stateSchema: goalProjectionStateSchema,
-  init: (): GoalProjectionState => ({ current: null, seenGoalIds: [], failure: null }),
+  init: (): GoalProjectionState => ({ current: null, sourceSeq: null, seenGoalIds: [], failure: null }),
   apply: applyGoalProjection,
   wire: { viewSchema: goalProjectionSchema, view: state => state.current },
-  stateVersion: 6,
+  stateVersion: 7,
 } satisfies ProjectionDefinition<'goal', GoalProjectionState>
 
 /** Deployment defaults for goal creation. */
@@ -275,8 +277,17 @@ export class GoalService extends TypertRemoteService {
    */
   @Remote('get')
   get(agent: Agent): GoalView | undefined {
+    return this.readCurrent(agent).value
+  }
+
+  /** Read the goal together with its last applied native Session event.
+   * @param agent - owning live agent.
+   * @returns The goal view and the event sequence for its durable part, including a clear.
+   */
+  readCurrent(agent: Agent): { value: GoalView | undefined; sourceSeq: SessionSeq | null } {
     this.assertLive(agent)
-    return this.view(this.state(agent.session), this.runtimeState(agent.session))
+    const state = this.projection(agent.session)
+    return { value: this.view(state.current, this.runtimeState(agent.session)), sourceSeq: state.sourceSeq }
   }
 
   /**
@@ -474,10 +485,14 @@ export class GoalService extends TypertRemoteService {
 
   /** Read the current durable projection maintained by the registry. */
   private state(session: Session): GoalProjection | null {
+    return this.projection(session).current
+  }
+
+  private projection(session: Session): GoalProjectionState {
     const state = this.ctx.sessionProjections.stateOf(session, 'goal')
     if (state === undefined) throw new Error('goal projection is not registered')
     if (state.failure !== null) throw new Error(state.failure)
-    return state.current
+    return state
   }
 
   /** Return the process-local activation state, initially disarmed. */
@@ -575,6 +590,16 @@ export class GoalService extends TypertRemoteService {
     return Math.max(Date.now(), state.updatedAt)
   }
 
+  private readonly mutationEvents = new WeakMap<GoalView, SessionEvent>()
+
+  /** Resolve a native write from the exact view returned by a successful mutation.
+   * @param result - the original mutation result, not a query result or a copy.
+   * @returns The owner's committed event if this service produced the result.
+   */
+  committedEvent(result: GoalView): SessionEvent | undefined {
+    return this.mutationEvents.get(result)
+  }
+
   /** Build and commit one full-snapshot mutation. */
   private commitSnapshot(
     agent: Agent,
@@ -595,22 +620,27 @@ export class GoalService extends TypertRemoteService {
       createdAt,
       updatedAt,
     }
-    this.commit(agent, runtime, change, activation)
-    return {
+    const event = this.commit(agent, runtime, change, activation)
+    const result = {
       ...goal,
       roundsStarted,
       createdAt,
       updatedAt,
       activation: runtime.activation,
     }
+    this.mutationEvents.set(result, event)
+    return result
   }
 
   /** Commit one mutation into the goal log and live event stream. */
-  private commit(agent: Agent, runtime: GoalRuntimeState, change: GoalChangeMeta, activation: GoalActivation): void {
+  private commit(
+    agent: Agent, runtime: GoalRuntimeState, change: GoalChangeMeta, activation: GoalActivation,
+  ): SessionEvent {
     const ref = goalChangeRef(change)
+    let event: SessionEvent
     runtime.pendingActivation = { offset: agent.session.seq, activation }
     try {
-      const event = agent.session.append('goal/change', change)
+      event = agent.session.append('goal/change', change)
       /* v8 ignore next -- Session.append returns the event committed at the pre-append seq. */
       if (SessionSeq(runtime.pendingActivation.offset) === event.seq) runtime.activation = activation
     } finally {
@@ -623,6 +653,7 @@ export class GoalService extends TypertRemoteService {
       ...goal === undefined ? {} : { goal },
     }
     agentEvents(this.ctx, agent).emit('goal/changed', { change: notification })
+    return event
   }
 
   /** Build a detached current view. */

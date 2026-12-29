@@ -40,6 +40,8 @@ The runtime validates presets before mutation, resolves or creates the canonical
 
 Successful `Agent.followup()` is the webhook operation's commit point. The message uses `source.kind: "webhook"` and records the provider, source, delivery, and rule identifiers. The runtime does not wait for idle, flush specially, inspect the reply, or publish completion state; ordinary Agent and Session behavior owns everything afterward.
 
+When native monitoring is mounted, the runtime registers the verified condition before delivering its message. The monitor follows the turn that claims that message; a failed monitoring registration does not cancel the webhook action.
+
 <a id="composition"></a>
 ## Composition
 

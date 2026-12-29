@@ -121,6 +121,8 @@ Loader 结算后，app-boot 在仅 optional 条目未激活时输出警告。如
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
+启动时，`ctx.runtimeFacts` 核对当前 Node 入口和 `DSH_RUNTIME_MANIFEST` 指定清单内的每个文件。`artifactIdentity()` 分别返回构建时记录的源码提交和核实的文件摘要，不包含本机路径。缺清单、清单无效、入口未覆盖，或 `DSH_ARTIFACT_DIGEST` 与清单冲突时，身份标为未核实。该检查反映启动时的文件；更新制品和清单后需要重启。
+
 模型可见的源码检出目录段落标识 APUS Reflex Harness；启动器与配置标识保持不变。
 
 <details>

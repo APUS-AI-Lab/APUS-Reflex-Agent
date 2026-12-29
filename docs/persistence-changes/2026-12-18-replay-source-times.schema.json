@@ -1,0 +1,805 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:continuum/memory-record",
+      "kind": "event",
+      "event": "continuum/memory-record",
+      "surface": false,
+      "digest": "09f327214b6c129076dbd0f671eba51166004a016d67f351b7c30954ed8a8be4",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 48,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attemptId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "invalidatesReads",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "operation",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "previous",
+                "type": 13,
+                "optional": true
+              },
+              {
+                "name": "record",
+                "type": 43,
+                "optional": false
+              },
+              {
+                "name": "writeId",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6,
+              7
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "create"
+          },
+          {
+            "kind": "literal",
+            "value": "deactivate"
+          },
+          {
+            "kind": "literal",
+            "value": "supersede"
+          },
+          {
+            "kind": "union",
+            "types": [
+              9,
+              10,
+              11,
+              12
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "compaction"
+          },
+          {
+            "kind": "literal",
+            "value": "execution"
+          },
+          {
+            "kind": "literal",
+            "value": "explicit"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachmentDerivations",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "id",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "revision",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "sourceRefs",
+                "type": 24,
+                "optional": false
+              },
+              {
+                "name": "sourceTimes",
+                "type": 25,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 39,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 15
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachmentId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "bytes",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "generatedAt",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "mediaType",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "producer",
+                "type": 17,
+                "optional": false
+              },
+              {
+                "name": "sha256",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "source",
+                "type": 18,
+                "optional": false
+              },
+              {
+                "name": "text",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "verification",
+                "type": 19,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "model",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "tool",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "eventSeq",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "checkedAt",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "status",
+                "type": 20,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              21,
+              22,
+              23
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unverified"
+          },
+          {
+            "kind": "literal",
+            "value": "verified"
+          },
+          {
+            "kind": "literal",
+            "value": "missing"
+          },
+          {
+            "kind": "tuple",
+            "elements": [
+              {
+                "type": 18,
+                "optional": false,
+                "rest": false
+              },
+              {
+                "type": 18,
+                "optional": false,
+                "rest": true
+              }
+            ]
+          },
+          {
+            "kind": "array",
+            "element": 26
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageIndex",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "rawMessageIndex",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "role",
+                "type": 27,
+                "optional": true
+              },
+              {
+                "name": "source",
+                "type": 18,
+                "optional": false
+              },
+              {
+                "name": "sourceSessionIndex",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "statementTime",
+                "type": 30,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              28,
+              29
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "assistant"
+          },
+          {
+            "kind": "literal",
+            "value": "user"
+          },
+          {
+            "kind": "union",
+            "types": [
+              31,
+              38
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "granularity",
+                "type": 32,
+                "optional": false
+              },
+              {
+                "name": "precision",
+                "type": 33,
+                "optional": false
+              },
+              {
+                "name": "raw",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "value",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "zone",
+                "type": 37,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "session"
+          },
+          {
+            "kind": "union",
+            "types": [
+              34,
+              35,
+              36
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": "day"
+          },
+          {
+            "kind": "literal",
+            "value": "minute"
+          },
+          {
+            "kind": "literal",
+            "value": "unspecified"
+          },
+          {
+            "kind": "primitive",
+            "type": "null"
+          },
+          {
+            "kind": "union",
+            "types": [
+              40,
+              41,
+              42
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "superseded"
+          },
+          {
+            "kind": "literal",
+            "value": "active"
+          },
+          {
+            "kind": "literal",
+            "value": "deactivated"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachmentDerivations",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "content",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "id",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "kind",
+                "type": 44,
+                "optional": false
+              },
+              {
+                "name": "revision",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "scope",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "sourceRefs",
+                "type": 24,
+                "optional": false
+              },
+              {
+                "name": "sourceTimes",
+                "type": 25,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 39,
+                "optional": false
+              },
+              {
+                "name": "supersedes",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              45,
+              46,
+              47
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "task"
+          },
+          {
+            "kind": "literal",
+            "value": "decision"
+          },
+          {
+            "kind": "literal",
+            "value": "fact"
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-record"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:debug/history-replay-intent",
+      "kind": "event",
+      "event": "debug/history-replay-intent",
+      "surface": false,
+      "digest": "246e65a71379464d9476564ddba2c46446825c6e32eae6a0a47b8a68619a33da",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 18,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 19,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fingerprint",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "historyTimeline",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "messageCount",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "monitorRunId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 17,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "basis",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "historySha256",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "messageCount",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "segments",
+                "type": 6,
+                "optional": false
+              },
+              {
+                "name": "sha256",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "source",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 17,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "session"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "array",
+            "element": 7
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "end",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "omittedMessageIndices",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "rawMessageCount",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "sourceSessionIndex",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "start",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "statementTime",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 5
+          },
+          {
+            "kind": "union",
+            "types": [
+              10,
+              16
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "granularity",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "precision",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "raw",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "value",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "zone",
+                "type": 15,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              12,
+              13,
+              14
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "minute"
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": "day"
+          },
+          {
+            "kind": "literal",
+            "value": "unspecified"
+          },
+          {
+            "kind": "primitive",
+            "type": "null"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay-intent"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

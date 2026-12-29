@@ -411,6 +411,18 @@ describe('LocalBashExecutor.start (background process handles)', () => {
     expect(ex.readOutput().delta).toBe('')
   })
 
+  it('keeps the original synchronous spawn error when projecting a killed process', async () => {
+    const { ctx, bash } = await setup()
+    const failure = new Error('spawn refused')
+    vi.spyOn(ctx.subprocess, 'spawn').mockImplementation(() => { throw failure })
+    const proc = await start(bash, bash.resolve({ command: 'true' }))
+    await expect(proc.done).resolves.toBeUndefined()
+    expect(proc.status).toBe('killed')
+    await expect(proc.result()).rejects.toBe(failure)
+    expect(proc.readOutput().delta).toContain('spawn refused')
+    expect(proc.readOutput().delta).toBe('')
+  })
+
   it('settles an unprintable provider rejection instead of rejecting done', async () => {
     const { ctx, bash } = await setup()
     const emptyReader: SubprocessOutputReader = {

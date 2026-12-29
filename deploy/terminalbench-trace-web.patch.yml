@@ -1,0 +1,40 @@
+# 只为 TerminalBench 自由执行轨迹安装远程工具，不修改 Web 默认或原评测预设。
+# Web SDK 桥须另设 terminalBenchTrace: true；原生监控须把 terminalbench-trace 加入 excludedBenchmarks。
+- insert:
+    - id: preset-terminalbench-trace
+      name: /workspace/packages/preset/agent-preset/lib/index.js
+      config:
+        id: terminalbench-trace
+        plugins:
+          - id: terminalbench-trace-io
+            name: cordis:group
+            group: true
+            isolate:
+              fs: true
+              shell: true
+              subprocess: true
+            config:
+              - id: subprocess-remote
+                name: /workspace/packages/subprocess/subprocess-remote/lib/index.js
+                config:
+                  endpoint: !!js 'process.env.DSH_TRACE_EXEC_ORIGIN?.trim()'
+                  token: !!js 'process.env.DSH_TRACE_SERVICE_TOKEN?.trim()'
+              - id: fs-remote
+                name: /workspace/packages/fs/fs-remote/lib/index.js
+                config:
+                  endpoint: !!js 'process.env.DSH_TRACE_EXEC_ORIGIN?.trim()'
+                  token: !!js 'process.env.DSH_TRACE_SERVICE_TOKEN?.trim()'
+                  timeoutSec: 120
+              - id: bash-remote
+                name: /workspace/packages/shell/bash-remote/lib/index.js
+                config:
+                  timeoutMs: 600000
+                  maxTimeoutMs: 3600000
+              - id: tool-fs
+                name: '@deepseek-ai/dsh-tool-fs'
+              - id: tool-fs-search
+                name: '@deepseek-ai/dsh-tool-fs-search'
+                config:
+                  sampleOverCapGlobResults: false
+              - id: tool-bash
+                name: '@deepseek-ai/dsh-tool-bash'

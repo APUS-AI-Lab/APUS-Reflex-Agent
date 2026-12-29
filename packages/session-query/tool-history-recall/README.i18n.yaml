@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/session-query/tool-history-recall/README.md
 /:
-  en: 683f2a6d4eb6fc3a
-  zh: 07056b4f7154b0aa
+  en: 40250fa68f4088f7
+  zh: db616b4f5da06707
 /deepseek-ai-dsh-tool-history-recall:
   en: 252c0e643563152e
   zh: 75cf6ed3e90077d2
 /deepseek-ai-dsh-tool-history-recall/summary:
-  en: 71695e1738ea9bb4
-  zh: 56e7074072a789a9
+  en: 9190c14c9ee04af3
+  zh: 7690083bb858c55a
 /deepseek-ai-dsh-tool-history-recall/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -24,8 +24,8 @@
   en: 0d4556782d985542
   zh: c666b0166e0ea642
 /deepseek-ai-dsh-tool-history-recall/use-this-package/what-the-model-can-do:
-  en: f6b3ded0ff88dda8
-  zh: 717e6d02acb95478
+  en: b3c5459c98e97331
+  zh: d6c18dd9dbbc3a44
 /deepseek-ai-dsh-tool-history-recall/use-this-package/failures-and-recovery:
   en: bb6de7cc161018a5
   zh: 87fa7d1c0a0d5e1c
@@ -33,11 +33,11 @@
   en: 42b15ac6321706aa
   zh: 4ed0861911abaf5d
 /deepseek-ai-dsh-tool-history-recall/understand-the-implementation/design:
-  en: 2dcdd1908faa3d75
-  zh: be46475954fdd443
+  en: a6e394f60d6f31c7
+  zh: 9b4513a28798ccae
 /deepseek-ai-dsh-tool-history-recall/understand-the-implementation/source-map:
-  en: 2e3cd1e9be289d0a
-  zh: 6c33e1b9921e15c8
+  en: 04fd66147d2b0ccb
+  zh: 331fb951a02c6642
 /deepseek-ai-dsh-tool-history-recall/further-exploration:
   en: a5d3ab196eaf68ae
   zh: dac2afc8660c6be7
@@ -84,8 +84,8 @@
   en: d83d93c17f84d6ab
   zh: 82349da9a70622db
 /deepseek-ai-dsh-tool-history-recall/known-limitations-and-deferred-work:
-  en: 64aaa722020f9e0d
-  zh: bea7c220ecf4f175
+  en: 7a249bb767340e47
+  zh: 17f7ad98e8185eb5
 /deepseek-ai-dsh-tool-history-recall/known-limitations-and-deferred-work/dev-note:
   en: 82c77511f95f82f9
   zh: 08e813c29a413608

@@ -76,6 +76,69 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
+.card[hidden],
+.dock[hidden] {
+  display: none;
+}
+
+.terminalBenchInput {
+  box-sizing: border-box;
+  margin: 0 12px;
+  padding: 4px 8px;
+  min-width: 0;
+  max-height: var(--dsh-composer-text-max-height);
+  resize: vertical;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.terminalBenchInput::placeholder {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.terminalBenchActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 6px;
+}
+
+.terminalBenchAction {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  font: inherit;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.terminalBenchMode {
+  flex: none;
+}
+
+.terminalBenchAction:not(:disabled) {
+  cursor: pointer;
+}
+
+.terminalBenchAction:disabled {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.terminalBenchStatus {
+  padding: 0 12px 8px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* No-workspace trigger state: an inset 1px dashed outline marks the card as a
    workspace picker rather than a live composer. Keeping the complete stroke
    inside the rounded box prevents clipped corner pixels from reading heavier. */

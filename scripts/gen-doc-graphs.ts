@@ -469,6 +469,15 @@ const SERVICE_ROLES: ServiceRole[] = [
   },
 
   {
+    key: 'sessionRunContext',
+    pkg: 'session-telemetry',
+    title: 'Session run context',
+    mode: 'seam',
+    implementations: ['session-telemetry-autoeval'],
+    consumers: ['session-telemetry', 'schedule'],
+    note: 'Associates each Session with its registered run so telemetry and scheduled work can resolve the same execution identity.',
+  },
+  {
     key: 'sessionTelemetry',
     pkg: 'session-telemetry',
     title: 'Session telemetry seam',

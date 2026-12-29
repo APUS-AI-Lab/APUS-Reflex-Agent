@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-11-continuum-attachment-derivations.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-11-continuum-attachment-derivations.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-11-continuum-attachment-derivations:
+  en: 0987b04b8ec5eccb
+  zh: 1fb7baa3d4b7dc39
+/2026-12-11-continuum-attachment-derivations/summary:
+  en: 09cd0e2ce958471c
+  zh: 7fa200f2cd48c62c
+/2026-12-11-continuum-attachment-derivations/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-11-continuum-attachment-derivations/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-11-continuum-attachment-derivations/compatibility:
+  en: cdfa1248a4707157
+  zh: 3d70edb73de6e086
+/2026-12-11-continuum-attachment-derivations/verification:
+  en: 45b2fbd0f02629ca
+  zh: 5b17150bfef724a2
+/2026-12-11-continuum-attachment-derivations/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

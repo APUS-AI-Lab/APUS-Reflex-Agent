@@ -20,11 +20,15 @@ export class AssistantStreamAttempt {
   private readonly assembler = new BlockAssembler()
   private index = 0
   private terminal = false
+  private generatedOutput = false
   /** Attempt identity unique within this Agent lifecycle. */
   readonly attemptId: LlmAttemptId
 
   /** Whether this started attempt has emitted its terminal frame. */
   get ended(): boolean { return this.terminal }
+
+  /** Whether the provider sent model output rather than framing or usage alone. */
+  get hasGeneratedOutput(): boolean { return this.generatedOutput }
 
   /**
    * @param sessionId - identity embedded only in the Agent-lifecycle-local attempt id.
@@ -60,6 +64,26 @@ export class AssistantStreamAttempt {
   push(chunk: StreamChunk): void {
     const timed = this.accumulator.push({ time: Date.now(), chunk })
     this.assembler.push(timed.chunk)
+    if (!this.generatedOutput) {
+      switch (timed.chunk.type) {
+        case 'block-start':
+        case 'finish':
+        case 'usage':
+          break
+        case 'text-delta':
+        case 'reasoning-delta':
+          this.generatedOutput = timed.chunk.text.length > 0
+          break
+        case 'tool-call-delta':
+          this.generatedOutput = Boolean(timed.chunk.name || timed.chunk.argumentsDelta)
+          break
+        case 'block-end': {
+          const { block } = timed.chunk
+          this.generatedOutput = block.type !== 'text' && block.type !== 'reasoning' || block.text.length > 0
+          break
+        }
+      }
+    }
     this.emit({
       type: 'chunk',
       attemptId: this.attemptId,

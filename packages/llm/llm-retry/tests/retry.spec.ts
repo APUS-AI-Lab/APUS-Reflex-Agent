@@ -278,34 +278,20 @@ describe('provider-routed retry policy', () => {
       },
     }))
     const agent = await context.agentLoop.create(SessionId('retry-partial'), { provider: 'mock', model: 'mock' })
-    const scheduled = waitForRetry(context, agent, 1)
-
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    await scheduled
-    const idle = waitForIdle(context, agent)
-    await vi.advanceTimersByTimeAsync(500)
-    await idle
+    await waitForIdle(context, agent)
 
-    const retryEvent = agent.session.snapshotEvents().find(event => event.type === 'llm/retry')
-    const failedAttempts = agent.session.snapshotEvents().filter((event): event is SessionEvent<'assistant/attempt'> =>
-      event.type === 'assistant/attempt'
-      && retryEvent !== undefined
-      && event.seq < retryEvent.seq,
-    )
+    const events = agent.session.snapshotEvents()
+    const failedAttempts = events.filter((event): event is SessionEvent<'assistant/attempt'> => event.type === 'assistant/attempt')
     expect(failedAttempts).toHaveLength(1)
     expect(expandAssistantStream(failedAttempts[0]!.data.stream)).toHaveLength(7)
-    const assistantMessages = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')
-    expect(assistantMessages.map(event => ({
-      turn: event.data.turn,
-      step: event.data.step,
-    }))).toEqual([{ turn: 1, step: 1 }])
-    expect(assistantMessages[0]?.sourceEventSeqs).toBeUndefined()
-    expect(agent.session.snapshotEvents().some(event => event.type === 'tool/call')).toBe(false)
+    expect(adapter.requests).toHaveLength(1)
+    expect(events.some(event => event.type === 'llm/retry' || event.type === 'assistant/message')).toBe(false)
+    expect(events.some(event => event.type === 'tool/call')).toBe(false)
     expect(toolExecutions).toBe(0)
-    expect(agent.session.deriveMessages().at(-1)).toMatchObject({
-      role: 'assistant',
-      content: [{ type: 'text', text: 'recovered' }],
-      source: { kind: 'model', provider: 'mock', model: 'mock' },
+    expect(agent.session.deriveMessages().some(message => message.role === 'assistant')).toBe(false)
+    expect(events.at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TRANSPORT' } } },
     })
   })
 

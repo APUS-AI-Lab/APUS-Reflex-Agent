@@ -1,0 +1,64 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/session/session-format-v5-to-v6/README.md
+/:
+  en: fb004ccb4ed26fa4
+  zh: dbb2a5cacf9ba572
+/deepseek-ai-dsh-session-format-v5-to-v6:
+  en: 143bb733621a8a2c
+  zh: 96d95acaac5a3167
+/deepseek-ai-dsh-session-format-v5-to-v6/summary:
+  en: 35c27d14ec0bf9c1
+  zh: c511c17b8ec42126
+/deepseek-ai-dsh-session-format-v5-to-v6/table-of-contents:
+  en: 07e903a77801ebf8
+  zh: da6b1da0cc03156d
+/deepseek-ai-dsh-session-format-v5-to-v6/use-this-package:
+  en: d8eecee6af423df1
+  zh: ac4a49f8015db00f
+/deepseek-ai-dsh-session-format-v5-to-v6/v5-to-v6-specification:
+  en: 949222dddd2e213d
+  zh: 877097afc818320f
+/deepseek-ai-dsh-session-format-v5-to-v6/v5-to-v6-specification/header-and-physical-framing:
+  en: eb2fa8c344b39744
+  zh: aa6a1387169ba21e
+/deepseek-ai-dsh-session-format-v5-to-v6/v5-to-v6-specification/body-preservation:
+  en: c6c969f0edebe687
+  zh: d34ecd0495175a2b
+/deepseek-ai-dsh-session-format-v5-to-v6/v5-to-v6-specification/inherited-cut:
+  en: c8d070f3db89d407
+  zh: f409a4cea1e49539
+/deepseek-ai-dsh-session-format-v5-to-v6/v5-to-v6-specification/delivery-generations:
+  en: ad6ff2426e1507b1
+  zh: b15c38ca4d4168c0
+/deepseek-ai-dsh-session-format-v5-to-v6/native-v6-admission:
+  en: 403cfb5ea8a1227f
+  zh: bf78f53fac90ff3a
+/deepseek-ai-dsh-session-format-v5-to-v6/understand-the-implementation:
+  en: 76cc82008c8bd5f7
+  zh: 0199f42180f281c8
+/deepseek-ai-dsh-session-format-v5-to-v6/further-exploration:
+  en: e056c27cc06a62d7
+  zh: 4b45e4f891cec344
+/deepseek-ai-dsh-session-format-v5-to-v6/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-session-format-v5-to-v6/model-experience/session-restoration:
+  en: d479123f6a4eb277
+  zh: 027559ab29a11bbc
+/deepseek-ai-dsh-session-format-v5-to-v6/model-experience/session-restoration/what-the-model-sees:
+  en: a5cf43368d09d083
+  zh: e42b263d74e4bd70
+/deepseek-ai-dsh-session-format-v5-to-v6/model-experience/session-restoration/token-effect:
+  en: f7d1eb359afe1932
+  zh: 4914b8f6bec98b1d
+/deepseek-ai-dsh-session-format-v5-to-v6/model-experience/session-restoration/kv-cache-effect:
+  en: 3796ca9965965a66
+  zh: 20fb4517aecc05b4
+/deepseek-ai-dsh-session-format-v5-to-v6/known-limitations-and-deferred-work:
+  en: 5b58b3922bfff125
+  zh: e4a34c8415cb3bd5
+/deepseek-ai-dsh-session-format-v5-to-v6/known-limitations-and-deferred-work/dev-note:
+  en: 0a1253c6f7b5e8b9
+  zh: 9f56528562c7c914

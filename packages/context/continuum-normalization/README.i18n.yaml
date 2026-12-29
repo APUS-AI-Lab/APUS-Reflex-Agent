@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/context/continuum-normalization/README.md
+/:
+  en: ab2d8086c0849cb8
+  zh: 144de6352680e3fd
+/continuum-normalization:
+  en: 829a8c44dd293d16
+  zh: 0801be0a875cf2d6
+/continuum-normalization/summary:
+  en: 8a7e2e778257b2f7
+  zh: 7de4f37b791540d1
+/continuum-normalization/table-of-contents:
+  en: 589c639fd7b2c315
+  zh: 297dc40e58786daa
+/continuum-normalization/configuration:
+  en: 2e93878aca348de2
+  zh: 40b686d89cb2eb2d
+/continuum-normalization/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/continuum-normalization/model-experience/l1-candidate-ranking:
+  en: c1133d5834174afd
+  zh: fe10ef980476164d
+/continuum-normalization/model-experience/l1-candidate-ranking/what-the-model-sees:
+  en: 786036135d6e3c57
+  zh: 159626e3dd1a71c3
+/continuum-normalization/model-experience/l1-candidate-ranking/token-effect:
+  en: a47c8f6d1696eea4
+  zh: 5796553cb6ed8d73
+/continuum-normalization/model-experience/l1-candidate-ranking/kv-cache-effect:
+  en: 5dd355df8a2f3831
+  zh: f2e2a665cebfba46
+/continuum-normalization/known-limitations-and-deferred-work:
+  en: 965aa36331d68523
+  zh: 02e13c5be4d32908
+/continuum-normalization/known-limitations-and-deferred-work/dev-note:
+  en: 286d99393a2acda6
+  zh: 08e56886c09560c3

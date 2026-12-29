@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import { MemoryId, MemoryRecordError, MemoryRecordStore, type NewMemoryRecord } from '../src/index.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { MemoryId, MemoryRecordError, MemoryRecordStore, type MemoryAttachmentDerivation, type NewMemoryRecord } from '../src/index.ts'
 
 const source = { sessionId: SessionId('session-1'), eventSeq: SessionSeq(4) }
 
@@ -16,6 +17,36 @@ describe('MemoryRecordStore', () => {
     expect(Object.isFrozen(created)).toBe(true)
     expect(Object.isFrozen(created.sourceRefs)).toBe(true)
     expect(store.get(created.id)).toEqual(created)
+  })
+
+  it('freezes caller-supplied attachment evidence and retains it on the retired record', () => {
+    const store = new MemoryRecordStore()
+    const evidence: MemoryAttachmentDerivation = {
+      source: { ...source }, attachmentId: brandString<MemoryAttachmentDerivation['attachmentId']>(`sha256:${'1'.repeat(64)}`),
+      mediaType: 'image/png', bytes: 12, sha256: '1'.repeat(64), text: 'Extracted invoice total: 731.25.',
+      producer: { tool: 'extractor', version: '1' }, generatedAt: 10,
+      verification: { status: 'verified', checkedAt: 9 },
+    }
+    for (const invalid of [
+      { ...evidence, source: { ...source, eventSeq: SessionSeq(99) } },
+      { ...evidence, sha256: '3'.repeat(64) },
+      { ...evidence, text: ' ' },
+    ]) {
+      expect(() => store.create({ ...record('invalid'), attachmentDerivations: [invalid] })).toThrow(TypeError)
+      expect(store.get(MemoryId('invalid'))).toBeUndefined()
+    }
+    const original = store.create({ ...record('image'), attachmentDerivations: [evidence] })
+    expect(original.attachmentDerivations).toEqual([evidence])
+    expect(Object.isFrozen(original.attachmentDerivations)).toBe(true)
+    const saved = original.attachmentDerivations?.[0]
+    expect(Object.isFrozen(saved?.source)).toBe(true)
+    expect(Object.isFrozen(saved?.producer)).toBe(true)
+    expect(Object.isFrozen(saved?.verification)).toBe(true)
+    expect(Reflect.set(evidence.producer, 'version', 'changed')).toBe(true)
+    expect(saved?.producer.version).toBe('1')
+    const corrected = store.supersede(original.id, 1, record('text-only'))
+    expect(corrected).not.toHaveProperty('attachmentDerivations')
+    expect(store.get(original.id)?.attachmentDerivations?.[0]?.text).toBe('Extracted invoice total: 731.25.')
   })
 
   it('supersedes only the revision the caller observed', () => {
@@ -149,5 +180,70 @@ describe('MemoryRecordStore', () => {
   it('requires a nonempty identifier', () => {
     expect(() => MemoryId('')).toThrow(TypeError)
     expect(MemoryId('invoice')).toBe('invoice')
+  })
+
+  it('freezes per-source statement times and detaches them from caller inputs', () => {
+    const store = new MemoryRecordStore()
+    const second = { sessionId: SessionId('second'), eventSeq: SessionSeq(7) }
+    const statementTime = { raw: '2026-12-18 09:30', value: '2026-12-18T09:30', precision: 'minute' as const, granularity: 'session' as const, zone: 'unspecified' as const }
+    const sourceTimes = [
+      { source: { ...source }, sourceSessionIndex: 0, messageIndex: 2, rawMessageIndex: 5, statementTime },
+      { source: { ...second }, sourceSessionIndex: 1, messageIndex: 0, rawMessageIndex: 0, statementTime: null },
+    ]
+    const created = store.create({ ...record('timed'), sourceRefs: [source, second], sourceTimes })
+    expect(created.sourceTimes).toEqual(sourceTimes)
+    expect(Object.isFrozen(created.sourceTimes)).toBe(true)
+    for (const entry of created.sourceTimes ?? []) {
+      expect(Object.isFrozen(entry)).toBe(true)
+      expect(Object.isFrozen(entry.source)).toBe(true)
+      if (entry.statementTime !== null) expect(Object.isFrozen(entry.statementTime)).toBe(true)
+    }
+    expect(Object.isFrozen(statementTime)).toBe(false)
+    expect(Reflect.set(statementTime, 'raw', 'changed')).toBe(true)
+    expect(created.sourceTimes?.[0]?.statementTime?.raw).toBe('2026-12-18 09:30')
+    expect(Reflect.set(created.sourceTimes?.[0]?.statementTime ?? {}, 'raw', 'changed')).toBe(false)
+
+    const corrected = store.supersede(created.id, 1, { ...record('timed-v2'), sourceRefs: [source], sourceTimes: [sourceTimes[0]!] })
+    expect(corrected.sourceTimes?.[0]?.statementTime?.raw).toBe('changed')
+    expect(store.get(created.id)?.sourceTimes?.[0]?.statementTime?.raw).toBe('2026-12-18 09:30')
+    expect(store.get(created.id)?.sourceTimes?.[1]?.statementTime).toBeNull()
+    expect(store.get(created.id)?.sourceTimes).not.toBe(created.sourceTimes)
+  })
+
+  it('omits sourceTimes on records that do not supply it and accepts equal repeated source times', () => {
+    const store = new MemoryRecordStore()
+    const legacy = store.create(record('legacy'))
+    expect(legacy).not.toHaveProperty('sourceTimes')
+    const time = { raw: 'yesterday', precision: 'unknown' as const, granularity: 'session' as const, zone: 'unspecified' as const }
+    const repeated = store.create({ ...record('repeated'), sourceTimes: [
+      { source: { ...source }, sourceSessionIndex: 0, messageIndex: 1, rawMessageIndex: 1, statementTime: time },
+      { source: { ...source }, sourceSessionIndex: 0, messageIndex: 3, rawMessageIndex: 4, statementTime: { ...time } },
+    ] })
+    expect(repeated.sourceTimes).toHaveLength(2)
+  })
+
+  it.each([
+    ['unknown source', { source: { sessionId: SessionId('other'), eventSeq: SessionSeq(4) }, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: null }],
+    ['unknown event sequence', { source: { ...source, eventSeq: SessionSeq(99) }, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: null }],
+    ['negative session index', { source, sourceSessionIndex: -1, messageIndex: 0, rawMessageIndex: 0, statementTime: null }],
+    ['fractional message index', { source, sourceSessionIndex: 0, messageIndex: 1.5, rawMessageIndex: 0, statementTime: null }],
+    ['unsafe raw index', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: Number.MAX_SAFE_INTEGER + 1, statementTime: null }],
+    ['unsupported precision', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: { raw: '9am', precision: 'second', granularity: 'session', zone: 'unspecified' } }],
+    ['specified zone', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: { raw: '9am', precision: 'minute', granularity: 'session', zone: 'UTC' } }],
+    ['message granularity', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: { raw: '9am', precision: 'minute', granularity: 'message', zone: 'unspecified' } }],
+    ['blank raw text', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: { raw: '  ', precision: 'minute', granularity: 'session', zone: 'unspecified' } }],
+    ['non-string value', { source, sourceSessionIndex: 0, messageIndex: 0, rawMessageIndex: 0, statementTime: { raw: '9am', value: 9, precision: 'minute', granularity: 'session', zone: 'unspecified' } }],
+  ] as const)('rejects source time with %s before storing the record', (_label, entry) => {
+    const store = new MemoryRecordStore()
+    expect(() => store.create({ ...record('invalid'), sourceTimes: [entry as never] })).toThrow(TypeError)
+    expect(store.get(MemoryId('invalid'))).toBeUndefined()
+  })
+
+  it('rejects two differing statement times for the same source', () => {
+    const store = new MemoryRecordStore()
+    const first = { source, sourceSessionIndex: 0, messageIndex: 1, rawMessageIndex: 1, statementTime: null }
+    const second = { source: { ...source }, sourceSessionIndex: 0, messageIndex: 2, rawMessageIndex: 2, statementTime: { raw: 'today', precision: 'day' as const, granularity: 'session' as const, zone: 'unspecified' as const } }
+    expect(() => store.create({ ...record('conflict'), sourceTimes: [first, second] })).toThrow(TypeError)
+    expect(store.get(MemoryId('conflict'))).toBeUndefined()
   })
 })

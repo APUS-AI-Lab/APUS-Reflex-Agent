@@ -82,6 +82,8 @@ This section explains how the tools enforce authority and render output; the obs
 | [`src/wrapup.ts`](src/wrapup.ts) | Closing-message instruction for terminal autonomous updates |
 | — | No runtime invariant companion is published; this model-facing adapter owns no independent state or event protocol; accepted mutations are checked by the goal domain and authority behavior is package-tested. |
 
+When tool-body evidence is enabled, authority checks report the native start of the open turn they read. `get_goal` also reports the last native change to the durable goal view, including an admitted round that did not advance the revision. Neither reference records the agent's live activation. A successful `create_goal` or `update_goal` also reports the exact Session record committed by that mutation, not a nearby event or a later query result.
+
 ### Tool output
 
 All three tools share one canonical output: the compact JSON `{ goal: null }` or `{ goal: { id, revision, objective, phase, roundsStarted, maxGoalRounds, blockedReason? }, activation }`. `activation` in a result is a live observation and never becomes replay authority. UI clients receive pure generic cards — read for `get_goal`, other for mutations.

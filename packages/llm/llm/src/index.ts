@@ -51,7 +51,10 @@ export * from './assistant-stream.ts'
 export * from './message.ts'
 export * from './retry-policy.ts'
 export { BlockAssembler } from './assembler.ts'
-export { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
+export {
+  agentLoopRequestPrefixEnd, callConfigEquals, isAgentLoopRequest, markAgentLoopRequest,
+  recordAgentLoopRequestPrefixEnd,
+} from './call-config.ts'
 export type { LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -1033,6 +1036,7 @@ export class LlmRuntime extends TypertRemoteService {
   private async * adapterStream(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    observeDispatch?: (request: Readonly<GenerateOptions>) => void,
   ): AsyncGenerator<StreamChunk> {
     let iterator: AsyncIterator<StreamChunk>
     try {
@@ -1084,7 +1088,13 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
+      const request = this.forAdapter(projectedOptions, adapter)
+      if (observeDispatch !== undefined) {
+        try { observeDispatch(request) } catch (error: unknown) {
+          this.ctx.logger.warn('LLM dispatch evidence was not captured', error instanceof Error ? error.name : 'Error')
+        }
+      }
+      const stream = dispatch(request)
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
       yield adapterFailureChunk(error, options.signal)
@@ -1130,21 +1140,23 @@ export class LlmRuntime extends TypertRemoteService {
    * finish chunks; middleware, nested-call, cleanup, and consumer failures
    * remain thrown.
    * @param options - the full request; `options.provider` selects the adapter.
+   * @param observeDispatch - synchronous, non-mutating observation of the adapter request after route projections.
    * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
    */
-  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithRegistration(options)
+  stream(options: GenerateOptions, observeDispatch?: (request: Readonly<GenerateOptions>) => void): AsyncIterable<StreamChunk> {
+    return this.streamWithRegistration(options, undefined, observeDispatch)
   }
 
   private streamWithRegistration(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    observeDispatch?: (request: Readonly<GenerateOptions>) => void,
   ): AsyncIterable<StreamChunk> {
     return this.ctx.waterfall(
       this,
       'llm/stream',
       options,
-      () => this.adapterStream(options, prepared),
+      () => this.adapterStream(options, prepared, observeDispatch),
     )
   }
 }

@@ -385,6 +385,7 @@ export function normalizeSessionLog(
       if ('durationMs' in data) data.durationMs = 0
     }
     normalizeFeedbackClocks(record)
+    normalizeContinuumClocks(record)
     if (record.type === 'goal/change' && record.data !== null && typeof record.data === 'object') {
       const data = record.data as Record<string, unknown>
       if ('createdAt' in data) data.createdAt = 0
@@ -571,6 +572,7 @@ export function scrubSessionSnapshot(rawLog: string): string {
       record.sourceEventSeqs = decodeSeqRanges(record.sourceEventSeqs)
     }
     normalizeFeedbackClocks(record)
+    normalizeContinuumClocks(record)
     return JSON.stringify(record)
   }).join('\n')
 }
@@ -583,6 +585,25 @@ function normalizeFeedbackClocks(record: Record<string, unknown>): void {
   const clocks = item as Record<string, unknown>
   if ('createdAt' in clocks) clocks.createdAt = 0
   if ('updatedAt' in clocks) clocks.updatedAt = 0
+}
+
+/** Normalize service-owned continuum audit clocks without touching user-authored payloads. */
+function normalizeContinuumClocks(record: Record<string, unknown>): void {
+  if (typeof record.type !== 'string' || !record.type.startsWith('continuum/')) return
+  zeroContinuumClocks(record.data)
+}
+
+/** Zero every audit `startedAt`/`endedAt` pair nested in one continuum payload. */
+function zeroContinuumClocks(value: unknown): void {
+  if (value === null || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    for (const member of value) zeroContinuumClocks(member)
+    return
+  }
+  const object = value as Record<string, unknown>
+  if ('startedAt' in object) object.startedAt = 0
+  if ('endedAt' in object) object.endedAt = 0
+  for (const member of Object.values(object)) zeroContinuumClocks(member)
 }
 
 /** Which independent model-request payloads a scrubber replaces. */

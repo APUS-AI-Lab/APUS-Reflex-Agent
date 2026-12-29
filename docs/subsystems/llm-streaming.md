@@ -83,7 +83,11 @@ Where a message came from is itself a merge-extensible sum type:
  * producer's kind, and consumers fall through unknown kinds.
  */
 interface MessageSourceMap {
-  user: { kind: 'user' }
+  user: {
+    kind: 'user'
+    /** Trusted submission channel; older records and sources without a channel omit it. */
+    readonly entrypoint?: 'web' | 'sdk'
+  }
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource
@@ -1069,9 +1073,10 @@ async prepareCall(config: LlmCallConfig, signal?: AbortSignal): Promise<Prepared
  * finish chunks; middleware, nested-call, cleanup, and consumer failures
  * remain thrown.
  * @param options - the full request; `options.provider` selects the adapter.
+ * @param observeDispatch - synchronous, non-mutating observation of the adapter request after route projections.
  * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
  */
-stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+stream(options: GenerateOptions, observeDispatch?: (request: Readonly<GenerateOptions>) => void): AsyncIterable<StreamChunk>
 ```
 
 Types: [FileAttachmentRef](attachment.md)

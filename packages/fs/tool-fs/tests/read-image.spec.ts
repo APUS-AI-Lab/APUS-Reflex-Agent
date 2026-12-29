@@ -101,6 +101,7 @@ interface SetupOptions {
   llm?: boolean
   storeConfig?: { maxImageBytes?: number; maxImagePixels?: number; maxImageDimension?: number; maxMessageImageBytes?: number }
   toolMode?: ToolConfig['mode']
+  isolateFs?: boolean
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -110,8 +111,9 @@ async function setup(options: SetupOptions = {}) {
   if (options.toolMode === 'ptc' || options.toolMode === 'both') {
     await ctx.plugin(FakeRuntime)
   }
-  await ctx.plugin(LocalFileSystem, { cwd: dir })
-  await ctx.plugin(FsPolicy)
+  const scope = options.isolateFs ? ctx.isolate('fs') : ctx
+  await scope.plugin(LocalFileSystem, { cwd: dir })
+  await scope.plugin(FsPolicy)
   if (options.attachments !== false) {
     await ctx.plugin(LocalAttachmentStore, { dshHome: home, ...options.storeConfig })
   }
@@ -123,7 +125,7 @@ async function setup(options: SetupOptions = {}) {
       { provider: 'visual', id: 'legacy-model', name: 'Legacy' },
     ], options.resolvedModels))
   }
-  await ctx.plugin(ToolFs)
+  await scope.plugin(ToolFs)
   return ctx
 }
 
@@ -206,6 +208,18 @@ describe('imageRefFromValue', () => {
 })
 
 describe('read_image happy path', () => {
+  it('retains an isolated filesystem through attachment-gated registration', async () => {
+    await writeFile(join(dir, 'red.png'), PNG_1X1)
+    const ctx = await setup({ isolateFs: true })
+    try {
+      const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+      expect(result.isError).toBe(false)
+      expect(result.content.some(block => block.type === 'image')).toBe(true)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('commits the bytes durably and renders the envelope beside an image block', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()

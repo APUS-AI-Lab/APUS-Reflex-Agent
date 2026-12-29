@@ -90,6 +90,14 @@ interface DirtyState {
   pending: number
   /** Interval trigger armed at the first dirty event after a clean write. */
   timer: ReturnType<typeof setTimeout> | undefined
+  /** A checkpoint write is running for this session; new requests join it as {@link queued}. */
+  inFlight: boolean
+  /** A newer checkpoint was requested while {@link inFlight}; one fused write follows. */
+  queued: boolean
+  /** Rows of the last cut, reused for units that did not advance. */
+  lastRows: ProjectionCheckpoint | undefined
+  /** Trigger of the most recent request, so a fused pass reports the latest cause. */
+  trigger: string
 }
 
 /**
@@ -254,7 +262,8 @@ export class SessionProjectionCache extends Service {
    * @returns resolution after durability and event emission.
    */
   async write(session: Session): Promise<void> {
-    const rows = this.ctx.sessionProjections.checkpoint(session)
+    const state = this.dirtyState(session)
+    const rows = this.checkpointReusing(state, session)
     this.markClean(session)
     // Durability barrier: the checkpoint cut was taken above, so flushing
     // AFTER it guarantees every event inside the cut is durably logged
@@ -317,8 +326,7 @@ export class SessionProjectionCache extends Service {
         void this.flushSoft(session, 'turn/end')
         return
       }
-      const state = this.dirty.get(session) ?? { pending: 0, timer: undefined }
-      this.dirty.set(session, state)
+      const state = this.dirtyState(session)
       state.pending += 1
       if (state.pending >= this.config.writeEveryEvents) {
         void this.flushSoft(session, 'count threshold')
@@ -339,13 +347,22 @@ export class SessionProjectionCache extends Service {
     })
 
     // Detach (the live-to-cold moment): the final mandatory point. After
-    // this write the cold-read ladder serves the session from the cache.
-    // flushSoft's synchronous prefix reads and resets the dirty state, so
-    // dropping it (timer already cleared by markClean) right after is safe.
+    // this write the cold-read ladder serves the session from the cache. A
+    // write already in flight folds this request into one final pass, so the
+    // last durable record still includes every event of the disposed log; the
+    // per-session bookkeeping survives until that pass completes.
     this.ctx.on('session/disposed', (session: Session) => {
-      void this.flushSoft(session, 'detach')
-      this.markClean(session)
-      this.dirty.delete(session)
+      const state = this.dirty.get(session)
+      if (state === undefined) {
+        void this.flushSoft(session, 'detach', true)
+        return
+      }
+      state.pending += 1
+      if (state.timer !== undefined) {
+        clearTimeout(state.timer)
+        state.timer = undefined
+      }
+      void this.flushSoft(session, 'detach', true)
     })
 
     // With the plugin (their sessions outlive the cache): clear pending
@@ -365,13 +382,56 @@ export class SessionProjectionCache extends Service {
    * One fail-soft durable checkpoint. Every caller has work by construction:
    * the throttle triggers only fire dirty (markClean clears the timer with
    * the counter) and the mandatory points write unconditionally.
+   *
+   * At most one write runs per session. A request arriving mid-write only
+   * marks the session `queued`, and the running pass repeats once with the
+   * then-current state. This bounds in-flight snapshots to one per session
+   * regardless of how fast the log grows, which is what keeps a long replay
+   * from stacking whole-projection clones faster than the store drains them.
+   * @param session - the live session to checkpoint.
+   * @param trigger - the point that requested this write, for the warning text.
+   * @param retire - drop this session's bookkeeping once its final pass ends.
    */
-  private async flushSoft(session: Session, trigger: string): Promise<void> {
-    try {
-      await this.write(session)
-    } catch (error) {
-      this.ctx.logger.warn(`session projection cache: ${trigger} write for "${session.id}" failed (cache stays stale): ${String(error)}`)
+  private async flushSoft(session: Session, trigger: string, retire = false): Promise<void> {
+    const state = this.dirtyState(session)
+    state.trigger = trigger
+    if (state.inFlight) {
+      state.queued = true
+      return
     }
+    state.inFlight = true
+    try {
+      state.queued = false
+      do {
+        const cause = state.trigger
+        try {
+          await this.write(session)
+        } catch (error) {
+          this.ctx.logger.warn(`session projection cache: ${cause} write for "${session.id}" failed (cache stays stale): ${String(error)}`)
+        }
+      } while (this.takeQueued(state))
+    } finally {
+      state.inFlight = false
+      if (retire) this.dirty.delete(session)
+    }
+  }
+
+  /** Read and clear one follow-up request after a pass; a request made during its write sets it again. */
+  private takeQueued(state: DirtyState): boolean {
+    const queued = state.queued
+    state.queued = false
+    return queued
+  }
+
+  /** The live bookkeeping for one session, created on first touch. */
+  private dirtyState(session: Session): DirtyState {
+    const existing = this.dirty.get(session)
+    if (existing !== undefined) return existing
+    const created: DirtyState = {
+      pending: 0, timer: undefined, inFlight: false, queued: false, lastRows: undefined, trigger: '',
+    }
+    this.dirty.set(session, created)
+    return created
   }
 
   /** Reset one session's dirty bookkeeping (its checkpoint is being written). */
@@ -383,6 +443,27 @@ export class SessionProjectionCache extends Service {
       clearTimeout(state.timer)
       state.timer = undefined
     }
+  }
+
+  /**
+   * Take this session's checkpoint cut, reusing the last durable clone of every
+   * unit whose state did not advance since that write.
+   *
+   * The registry reports each unit's `observedSeq`; an unchanged sequence means
+   * the unit received no `apply` since the previous cut, so its stored value is
+   * still the exact folded state and can be reshared instead of cloned again.
+   * Cloning every unit on every write is what let a long replay accumulate whole
+   * projection copies; units that did advance are cloned exactly as before.
+   * @param state - live bookkeeping that remembers the previous cut.
+   * @param session - the session to checkpoint.
+   * @returns the checkpoint rows, each a detached clone or the last durable one.
+   */
+  private checkpointReusing(state: DirtyState, session: Session): ProjectionCheckpoint {
+    // Units whose version and observed sequence still match the last cut get
+    // their previous detached value back, so only advanced units are cloned.
+    const rows = this.ctx.sessionProjections.checkpoint(session, state.lastRows)
+    state.lastRows = rows
+    return rows
   }
 
   /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */

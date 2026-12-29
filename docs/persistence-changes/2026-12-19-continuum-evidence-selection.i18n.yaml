@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-19-continuum-evidence-selection.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-19-continuum-evidence-selection.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-19-continuum-evidence-selection:
+  en: 61b5d6d5e0dfb756
+  zh: 4be4b0339beeacb9
+/2026-12-19-continuum-evidence-selection/summary:
+  en: 8bf3decd68f6eb94
+  zh: 2db977312ed4a1b5
+/2026-12-19-continuum-evidence-selection/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-19-continuum-evidence-selection/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-19-continuum-evidence-selection/compatibility:
+  en: 615bfbf13a277383
+  zh: 6d25703841cdf71e
+/2026-12-19-continuum-evidence-selection/verification:
+  en: 0c6f630906910431
+  zh: 2b609fe148e25381
+/2026-12-19-continuum-evidence-selection/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

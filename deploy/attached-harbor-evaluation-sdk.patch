@@ -1,0 +1,32 @@
+--- a/service.py
++++ b/service.py
+@@ -38,2 +38,3 @@
+ from .api import DeepSeekHarness, DeepSeekHarnessConfig, SESSION_RELEASE_CAPABILITY
++from .attached_terminalbench import AttachedHarborEvaluation
+ from .client import _HISTORY_DIAGNOSTIC_PERIOD, _JsonObjectResponse, _write_history_diagnostic
+@@ -837,4 +838,6 @@
+         self._attached_preset = ""
+         self._attached_cad_origin = ""
++        self._attached_harbor: AttachedHarborEvaluation | None = None
+         if config.runtime_socket is not None:
++            self._attached_harbor = AttachedHarborEvaluation.from_environment()
+             if not Path(config.runtime_socket).is_absolute() or not config.cwd or not Path(config.cwd).is_absolute():
+@@ -856,3 +859,5 @@
+         if self._attached_cad_origin and not self._api_token:
+             raise ValueError("attached CAD requires service authentication")
++        if self._attached_harbor is not None and not self._api_token:
++            raise ValueError("attached Harbor evaluation requires service authentication")
+         # Where each finished event is reported. Separate from the result
+@@ -1816,5 +1821,11 @@
+                 and hashlib.sha256(instruction.strip().encode()).hexdigest() == _TB41_CAD_INSTRUCTION_SHA256
+             )
+-            if not cad:
++            policy = self._attached_harbor
++            harbor = policy is not None and policy.allows(
++                task=task, exec_endpoint=exec_endpoint, callback_url=callback_url,
++                instruction=instruction, history=history, request_id=request_id,
++                evaluation_id=evaluation_id, requested_session=requested_session,
++            )
++            if not cad and not harbor:
+                 if (
+                     task.get("llm") is not None or exec_endpoint

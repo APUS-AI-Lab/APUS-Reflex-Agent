@@ -16,6 +16,7 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
 import { Session, SessionId, type SessionEvent, type SurfaceEvent } from '@deepseek-ai/dsh-session'
+import ContinuumMemory from '@deepseek-ai/dsh-continuum'
 
 /**
  * CBR-001 regression through the real loop. A replacement checkpoint has a high
@@ -236,6 +237,27 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
         type: 'turn/end',
         data: { reason: { kind: 'completed' } },
       })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('runs the real loop without summary compaction when the request policy refuses it', async () => {
+    const { ctx } = await harness(8)
+    ctx.provide('jev', {})
+    await ctx.plugin(ContinuumMemory, {
+      enabled: true, mode: 'active', admission: 'user-message', scopes: ['workspace'],
+    })
+    try {
+      const agent = await ctx.agentLoop.create(SessionId('bounded-no-summary'), { provider: 'mock', model: 'mock' })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'do work without summary compaction' }], source: { kind: 'user' } }))
+      await waitForIdle(ctx, agent)
+
+      const events = agent.session.snapshotEvents()
+      expect(events.some(event => event.type === 'compaction/start')).toBe(false)
+      expect(events.some(event => event.type === 'compaction/summary')).toBe(false)
+      expect(events.filter(event => event.type === 'assistant/message')).toHaveLength(9)
+      expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
     } finally {
       await ctx.fiber.dispose()
     }

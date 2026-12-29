@@ -7,11 +7,21 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 import type { Context } from '@deepseek-ai/cordis'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { isRecurringScheduleRecord, renderReminderFraming, renderRecurringReminderBatchFraming, resolveRecurringOccurrence } from './domain.ts'
 import type { DeliveryRetentionBounds, RecurringScheduleRecord } from './types.ts'
 import type { ScheduleTask } from './storage.ts'
 import { appendDelivery } from './delivery-history.ts'
+
+interface ScheduleRunRegistry {
+  assign(session: Session, identity: { runId: string; triggerKind: 'schedule' }): () => void
+}
+
+interface ScheduledRunMonitor {
+  trackTurn(session: Session, identity: { runId: string; triggerKind: 'schedule'; traceUserId: string }, messageId: string): Promise<void>
+  finish(runId: string, status: 'cancelled' | 'failed'): Promise<void>
+}
 
 /** Largest delay Node timers represent without clamping. */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -77,6 +87,10 @@ export class ScheduleRuntime {
     await this.running?.catch(() => undefined)
   }
 
+  private isStopping(): boolean {
+    return this.stopping
+  }
+
   private clearTimer(): void {
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
@@ -119,10 +133,37 @@ export class ScheduleRuntime {
         const message = createUserMessage({
           content: [{ type: 'text', text }], source: { kind: 'schedule' },
         })
-        // followup synchronously appends the inbox splice before flush observes the Session.
-        resolved.agent.followup(message)
-        const flushed = await this.ctx.sessions.flush(resolved.agent.session)
-        if (!flushed) throw new Error('Session persistence did not acknowledge the reminder')
+        const runId = String(message.id)
+        const monitor = this.ctx.get('sessionNativeMonitor') as ScheduledRunMonitor | undefined
+        let registered = false
+        if (monitor !== undefined && resolved.agent.session.header.origin !== 'subagent') {
+          if (resolved.agent.status !== 'idle') throw new Error('native monitor cannot register a reminder while the Session is busy')
+          const traceUserId = new Date(now).toISOString().slice(0, 13).replace(/[^0-9]/g, '')
+          await monitor.trackTurn(resolved.agent.session, { runId, triggerKind: 'schedule', traceUserId }, runId)
+          registered = true
+        }
+        if (this.isStopping()) {
+          if (registered) await monitor?.finish(runId, 'cancelled')
+          return
+        }
+        const registry = this.ctx.get('sessionRunContext') as ScheduleRunRegistry | undefined
+        const withdrawRun = monitor === undefined ? registry?.assign(resolved.agent.session, {
+          runId, triggerKind: 'schedule',
+        }) : undefined
+        try {
+          try {
+            resolved.agent.followup(message)
+          } catch (error: unknown) {
+            if (registered) await monitor?.finish(runId, 'failed').catch((failure: unknown) => {
+              this.ctx.logger.warn(`schedule: could not settle the native monitor: ${String(failure)}`)
+            })
+            throw error
+          }
+          const flushed = await this.ctx.sessions.flush(resolved.agent.session)
+          if (!flushed) throw new Error('Session persistence did not acknowledge the reminder')
+        } finally {
+          withdrawRun?.()
+        }
         const deliveredAt = new Date(Date.now()).toISOString()
         if (!isRecurringScheduleRecord(task.record)) {
           await this.commit({

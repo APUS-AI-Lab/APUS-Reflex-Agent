@@ -14,7 +14,7 @@ import AgentRegistry, { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import GoalService, { GoalId, applyGoalProjection, foldGoal, goalProjectionDefinition } from '@deepseek-ai/dsh-goal'
@@ -162,6 +162,7 @@ describe('goal projection unit', () => {
     }
     const state: GoalProjectionState = {
       current,
+      sourceSeq: SessionSeq(0),
       seenGoalIds: [current.goal.id],
       failure: null,
     }
@@ -187,6 +188,7 @@ describe('goal projection unit', () => {
     } as never
     expect(applyGoalProjection(state, admittedRound)).toEqual({
       ...state,
+      sourceSeq: SessionSeq(1),
       current: { ...current, roundsStarted: 1 },
     })
     const queuedUser = {

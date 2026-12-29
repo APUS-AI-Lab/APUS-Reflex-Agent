@@ -1,0 +1,111 @@
+# LongMemEval v7 开启臂。先加载 Web 开启臂或 evaluation.patch.yml，再加载本层。
+# Cordis 按 id 替换整个 config，因此这里必须保留会话隔离、外发限制和原有环境覆盖。
+# 每实例 8 题，使用独立的文件索引；不要把资源配额当成整台机器的总额。
+- id: jev
+  config:
+    endpoint: !!js 'process.env.JEV_ENDPOINT?.trim()'
+    model: !!js 'process.env.JEV_MODEL?.trim()'
+    timeoutMs: !!js 'process.env.APUS_LONG_TASK === "1" ? Number(process.env.APUS_LONG_JEV_TIMEOUT_MS ?? 45000) : undefined'
+    apiKeyEnv: JEV_API_KEY
+    protocol: !!js 'process.env.JEV_PROTOCOL?.trim() || "openjev"'
+    questionsPerRequest: 4
+    stopOnProviderFailure: true
+    strictStructuredDecision: true
+    maxConcurrentRequests: !!js 'Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 16)'
+    maxConcurrentPerSession: !!js 'Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION ?? 8)'
+    maxInputTokens: !!js 'process.env.JEV_MAX_INPUT_TOKENS ? Number(process.env.JEV_MAX_INPUT_TOKENS) : undefined'
+    maxBatchTokens: !!js 'process.env.JEV_MAX_BATCH_TOKENS ? Number(process.env.JEV_MAX_BATCH_TOKENS) : undefined'
+    maxRequestBytes: !!js 'Number(process.env.JEV_MAX_REQUEST_BYTES ?? 131072)'
+    maxInFlightBytes: !!js 'Number(process.env.JEV_MAX_IN_FLIGHT_BYTES ?? 67108864)'
+    chatTemplateKwargs:
+      enable_thinking: !!js 'process.env.JEV_ENABLE_THINKING === "true"'
+- id: continuum-normalization
+  config:
+    python: !!js 'process.env.CONTINUUM_RANKING_PYTHON || "/workspace/.python-venv/bin/python"'
+    maxPendingRequests: !!js 'Number(process.env.CONTINUUM_RANKING_MAX_PENDING_REQUESTS ?? 192)'
+    workerCount: !!js 'Number(process.env.CONTINUUM_RANKING_WORKERS ?? 40)'
+    reservedQueryWorkers: !!js 'Number(process.env.CONTINUUM_RANKING_QUERY_WORKERS ?? 8)'
+    queueTimeoutMs: !!js 'Number(process.env.CONTINUUM_RANKING_QUEUE_TIMEOUT_MS ?? 3000)'
+    startupTimeoutMs: 3000
+    timeoutMs: 6000
+    requestTimeoutMs: 6000
+- id: continuum-memory
+  config:
+    enabled: !!js 'process.env.CONTINUUM_MEMORY_ENABLED !== "false"'
+    mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
+    admission: !!js 'process.env.CONTINUUM_MEMORY_ADMISSION || "user-message"'
+    candidatePool: hybrid
+    maxPostingRows: !!js 'Number(process.env.CONTINUUM_MEMORY_MAX_POSTING_ROWS ?? 1000)'
+    userPartition: !!js 'process.env.CONTINUUM_MEMORY_USER_PARTITION?.trim()'
+    indexPath: !!js 'process.env.CONTINUUM_MEMORY_INDEX_PATH?.trim()'
+    conflict: { presentation: true }
+    sharing: session
+    sessionIndexPool: { maxOpen: 16, maxReaders: 8, maxWriters: 8 }
+    evidenceRecall: true
+    evidenceCoverageMode: active
+    evidencePlan:
+      mode: active
+      groupedEvidence: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE !== "0"'
+      disabledEnhancements: !!js 'process.env.CONTINUUM_DISABLED_ENHANCEMENTS?.split(",").map(value => value.trim()).filter(Boolean)'
+      verifyPremises: !!js 'process.env.CONTINUUM_VERIFY_PREMISES !== "0"'
+      supplementalCues: !!js 'process.env.CONTINUUM_SUPPLEMENTAL_CUES === "1"'
+      scanRefs: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE === "0" ? 200 : 512'
+      pointBudget: 16
+      maxRetainedRefs: 200
+      pageRows: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE === "0" ? 128 : 200'
+    workContext:
+      mode: active
+      maxRefs: 128
+      maxBytes: 16384
+      maxAgeMs: 86400000
+      advice: true
+      longTaskEvidence: !!js 'process.env.CONTINUUM_WORK_CHAIN === undefined ? (process.env.APUS_LONG_TASK === "1" ? true : undefined) : process.env.CONTINUUM_WORK_CHAIN === "1"'
+      recallBudgetRanges: true
+      historyRetainRange: { min: 4096, max: 16384 }
+    maxEvidencePasses: 2
+    maxSourceReads: 4
+    maxCandidates: 128
+    maxRerankCandidates: 128
+    maxTotalBytes: 262144
+    protectLexicalRecall: true
+    maxPool: 200
+    scopes: !!js 'JSON.parse(process.env.CONTINUUM_MEMORY_SCOPES || "[\"workspace\"]")'
+    executionAdmission: !!js 'process.env.CONTINUUM_EXECUTION_ADMISSION || "verified"'
+    historyReplayConcurrency: !!js 'Number(process.env.CONTINUUM_HISTORY_REPLAY_CONCURRENCY || 16)'
+    trace: true
+    requireSelector: true
+- id: continuum-jev
+  config:
+    mode: !!js 'process.env.CONTINUUM_JEV_MODE || "active"'
+    selection: rank
+    workDecision:
+      mode: active
+      maxQuestions: 128
+      maxWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_WORK_MAX_WAIT_MS ?? 4000)'
+      historyWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_HISTORY_MAX_WAIT_MS ?? 60000)'
+      logOdds: 2
+      ruleVersion: work-v1
+    recallPacing: !!js 'process.env.APUS_LONG_TASK === "1" ? ({ initialMs: 45000, refillMs: 600, minimumMs: 12000 }) : undefined'
+    recallClock: !!js 'process.env.CONTINUUM_JEV_RECALL_CLOCK ?? "elapsed"'
+    maxRecallQuestions: !!js 'process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS === undefined ? undefined : Number(process.env.CONTINUUM_JEV_MAX_RECALL_QUESTIONS)'
+    batchTagScoring: true
+    singleQuestionTags: true
+    noMatchTags: true
+    batchTagConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_BATCH_TAG_CONCURRENCY ?? 4)'
+    relevanceConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RELEVANCE_CONCURRENCY ?? 2)'
+    compactNativeTags: true
+    nativeWriteFacets: !!js 'process.env.CONTINUUM_JEV_NATIVE_WRITE_FACETS === "1"'
+    compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
+    tagsPath: !!js 'process.env.CONTINUUM_MEMORY_TAGS_PATH || "/workspace/packages/experimental/continuum-jev/config/l1-memory-tags-interface-children.json"'
+    evidenceSelection: true
+    protectLexicalRecall: true
+    minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'
+    recallTimeoutMs: 450000
+    timeoutMs: 180000
+    maxRequestBytes: 131072
+    privacyPolicy:
+      mode: cloud-approved
+      cloudApproval: true
+      approvedRemoteIds: [system-one]
+      approvedRemoteDataClasses: [workspace]
+    sessionDataClasses: [workspace]

@@ -33,23 +33,32 @@ kind: "package-library"
 
 ### SDK 方法
 
-两个协议端共享同一套方法：三个客户端到服务端请求与四个服务端到客户端通知。
+两个协议端共享同一套方法：七个客户端到服务端请求与四个服务端到客户端通知。
 
 | 方向 | 方法 | 载荷类型 |
 |---|---|---|
 | client→server | `initialize` | `InitializeParams` → `InitializeResult` |
 | client→server | `session/prompt` | `SessionPromptParams` → `SessionPromptResult`（入队回执；不确认持久化 flush） |
+| client→server | `session/cancel` | `SessionCancelParams` → `SessionCancelResult`（结算确认） |
+| client→server | `debug/session/replay-history` | `DebugHistoryReplayParams` → `DebugHistoryReplayResult`（仅在创建 Session 时重放记录历史；需要 `debugHistoryReplay`，可选参数 `historyReplayConcurrency` 还需要 `replay-concurrency-v1`） | 声明 `history-seed-v1` 的服务会在成功的回放结果中返回 `receiptSeq`，即持久化回执本身的序号，可用作新分支的 `sourceThroughSeq`。
+| client→server | `session/release` | `SessionReleaseParams` → `SessionReleaseResult`（持久会话释放；需要 `session-release/v1`） |
+| client→server | `session/dispatches` | `SessionDispatchesParams` → `SessionDispatchesResult`（已记录的派发事实；需要 `request-view/dispatch-v1`） |
+| client→server | `session/request-view` | `SessionRequestViewParams` → `SessionRequestViewResult`（一次派发重建后的模型输入；需要 `request-view/dispatch-v1`） |
 | client→server | `shutdown` | 无参数 → `{}` |
 | server→client | `session.event` | `SessionEventNotification`（运行时内每个会话，不过滤） |
-| server→client | `session.status` | `SessionStatusNotification`（整个 agent（智能体）的 `running`/`idle` 转换） |
+| server→client | `session.status` | `SessionStatusNotification`（整个 agent（智能体）的 `running`/`idle` 转换；`idle` 可带可选 `settlement` 结果） |
 | server→client | `subagent.started` | `SubagentStartedNotification` |
 | server→client | `subagent.finished` | `SubagentFinishedNotification`（仅进程内运行） |
 
 `HarnessSdkRequestMap` 与 `HarnessSdkNotificationMap` 按方法名索引这些结构；包根与传输一起导出它们。
 
+`DebugHistoryReplayParams` 携带进程内 `replayId`、目标 `sessionId`、有序来源消息和可选创建设置。`DebugHistoryReplayResult` 报告来源与准入计数、原文／索引持久化、历史模式，以及独立当前 query 是否可继续。运行时授权与失败关闭行为由 [SDK server](../server/README.zh.md#debug-history-replay) 定义。运行时声明 `history-reuse-v1` 时，可选 `settledReuse` 提供独立的 `sourceSessionId`、`sourceReplayId`，并选择持久化回执序号 `sourceThroughSeq` 或截至旧成功回执的连续原生 `sourceEvents`。服务端先核对消息、时间线、身份和提问前边界，再重新绑定已结算记忆证据。旧答案、工具结果、评分和索引确认不能冒充新执行事实。
+
+只有显式传入 `historySnapshot: true` 才请求 `history-snapshot-v1`。单独提交历史时，成功回执中的 `snapshotId` 标识只读基线；分支用来源的 `sourceThroughSeq` 和两个来源编号引用该基线。客户端须在提问前核对 `snapshotId` 一致，并在 `session/prompt` 传入 `historySnapshotId`，防止重启后误建空会话。普通回放省略此选项，不创建快照。
+
 ### 载荷语义
 
-`SessionPromptResult.messageId` 标识已排队的用户消息；它不标识后续的助手消息、轮次结束或提示词结果。`SdkPromptContentBlock` 接受普通持久内容以及 `SdkEncodedImageBlock { type: "image", data, mimeType }`；服务器在入队前把编码图像转换为持久引用。`InitializeParams.reasoningEffort` 是所选提供方／模型路由可选的非空适配器自有标识符；省略时保留该模型的默认值。`InitializeParams.maxTokens` 是可选的正安全整数，用于限制 SDK 创建的 agent 及其进程内后代的每次对话模型输出；省略时应用所选适配器的确切模型默认值。服务器会在初始化期间解析确切路由，并在握手成功前拒绝 `session/prompt`，因此缺少适配器、模型不可用或推理强度不受支持时，不会回退到构造期默认值。`SubagentFinishedNotification.lastAssistantMessage` 携带子 agent 最后一条非空 assistant 消息；若不存在这类消息，则携带其累积的 assistant 文本；子 agent 两种输出均未产生时，该字段缺省。`serverInfo.name` 的协议值固定为 `deepseek-harness-sdk-runtime`。通知载荷依赖 `SessionEvent`（`dsh-session`）、`ContentBlock`（`dsh-llm`）与 `SubagentStopReason`（`dsh-subagent`），因此会话词汇是协议格式约定的一部分。
+`SessionPromptResult.messageId` 标识已排队的用户消息；它不标识后续的助手消息、轮次结束或提示词结果。`session/cancel` 停止指定会话的在途和排队工作，确认不再有活动后才返回 `SessionCancelResult { sessionId, cancelled: true }`。其他会话和运行时进程继续运行。取消到达时仍在传输的提示请求会被拒绝，之后发送的请求可在原会话中开始新工作。可选字段 `SessionStatusNotification.settlement` 为 `settled` 时，运行时会在发送 `idle` 前等派发结算记录、记忆准入队列和会话日志写入完成；为 `failed` 时，表示其中某项失败或等待超时，`idle` 只表示循环已停止。不执行这项等待的运行时会省略该字段。`SessionCancelParams.sessionId` 必须是非空字符串；运行时失败或拒绝请求时返回 JSON-RPC 错误，而非 `cancelled: false`。只有运行时声明 `session-release/v1` 时才可调用 `session/release`；若会话仍在运行或有待处理输入，运行时会拒绝释放；它会先确认完整日志可从持久化存储读取，再释放内存中的 Agent 与 Session。释放未知或已释放的会话会返回相同的成功结果。未挂载会话持久化和查询服务时，运行时不声明此能力。`SdkPromptContentBlock` 接受普通持久内容以及 `SdkEncodedImageBlock { type: "image", data, mimeType }`；服务器在入队前把编码图像转换为持久引用。`InitializeParams.reasoningEffort` 是所选提供方／模型路由可选的非空适配器自有标识符；省略时保留该模型的默认值。`InitializeParams.maxTokens` 是可选的正安全整数，用于限制 SDK 创建的 agent 及其进程内后代的每次对话模型输出；省略时应用所选适配器的确切模型默认值。服务器会在初始化期间解析确切路由，并在握手成功前拒绝 `session/prompt`，因此缺少适配器、模型不可用或推理强度不受支持时，不会回退到构造期默认值。`SubagentFinishedNotification.lastAssistantMessage` 携带子 agent 最后一条非空 assistant 消息；若不存在这类消息，则携带其累积的 assistant 文本；子 agent 两种输出均未产生时，该字段缺省。`serverInfo.name` 的协议值固定为 `deepseek-harness-sdk-runtime`。`InitializeResult.capabilities` 列出可选能力令牌；缺省表示没有可选接口，`request-view/dispatch-v1` 控制两个只读派发方法是否可用。`session/dispatches` 返回已记录的派发事实（`dispatchSeq`、`prefixEnd`、`turn`、`step`、可选 `settlementSeq`），不含任何请求内容。`session/request-view` 返回一次派发重建后的 `header`、`messages`、`tools`、`toolHistory`，以及重建所用的 `projectionTypes`；它是 loop 级请求，不是提供方映射后的线上请求体。运行时无法生成的视图以 JSON-RPC 错误到达，其 `data.code` 为 `SESSION_NOT_FOUND`、`DISPATCH_NOT_FOUND`、`PREFIX_UNAVAILABLE` 或 `UNSUPPORTED_PROJECTION`——绝不作为近似成功返回。通知载荷依赖 `SessionEvent`（`dsh-session`）、`ContentBlock`（`dsh-llm`）与 `SubagentStopReason`（`dsh-subagent`），因此会话词汇是协议格式约定的一部分。`DebugHistoryReplayParams.historyMessages` 为新会话按顺序提供 user/assistant 消息；每项 `content` 可以是完整文本，也可以是带有持久引用的现有 text/image/file 块序列；`SessionPromptParams.contentBlocks` 只承载独立的当前 user 输入。普通 `session/prompt` 会拒绝 `historyMessages` 以及已停用的 `history` 和 `messages` 字段，不会静默遗漏历史。
 
 -----
 
@@ -111,8 +120,9 @@ kind: "package-library"
 这些限制说明协议未覆盖或未承诺的内容。它们是当前包约束，不是与其他协议格式的对比或任务积压。
 
 - **无协议版本协商**——握手只携带 `serverInfo.version`（`0.0.1`，客户端不校验）；处于预发布阶段，无兼容承诺。
-- **无取消与会话关闭方法**——客户端放弃轮次的方式是关闭运行时进程；见 [JSON-RPC 服务插件](../server/README.zh.md)。
+- **没有逐提示词结果或逐提示词取消**——`session/prompt` 只确认用户消息已进入收件箱；取消与释放都作用于整个会话。持久会话只有在空闲且日志可读回后才能释放，之后可从持久化存储恢复。
 - **server→client 请求是未使用的能力**——传输层支持，但服务器从不发送；Python SDK 的应答接口为未来审批流程预留。
+- **请求视图受能力门控且止于 loop 级**——未声明 `request-view/dispatch-v1` 的运行时拒绝两个派发方法；返回的视图也从不描述提供方映射后的 HTTP 请求体，提供方级输入需要另行观察。
 
 <a id="dev-note"></a>
 ### 开发备注

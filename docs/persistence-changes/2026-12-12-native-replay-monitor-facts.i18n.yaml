@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-12-native-replay-monitor-facts.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-12-native-replay-monitor-facts.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-12-native-replay-monitor-facts:
+  en: e6222df197da9d8b
+  zh: 2499055a5bbceeab
+/2026-12-12-native-replay-monitor-facts/summary:
+  en: 786301fc81440410
+  zh: bdff7af8579140bf
+/2026-12-12-native-replay-monitor-facts/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-12-native-replay-monitor-facts/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-12-native-replay-monitor-facts/compatibility:
+  en: cff084c185672d0a
+  zh: dc5a1f16de215e5e
+/2026-12-12-native-replay-monitor-facts/verification:
+  en: c4056d18db3332fc
+  zh: f3ff953ab369d2d8
+/2026-12-12-native-replay-monitor-facts/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

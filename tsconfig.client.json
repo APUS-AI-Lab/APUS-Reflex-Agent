@@ -30,6 +30,7 @@
     // Client package outside packages/client with a local CSS module face.
     "packages/extensions/ui-cordis/src/css-modules.d.ts",
     "packages/client/tsdown.client.ts",
+    "scripts/artifact-digest.ts",
     "scripts/client-build-environment.ts",
     "scripts/bundle-input-isolation.ts",
     "scripts/*.client.spec.ts",

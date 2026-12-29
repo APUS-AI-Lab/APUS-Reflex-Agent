@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-15-web-session-trace-scope.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-15-web-session-trace-scope.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-15-web-session-trace-scope:
+  en: b94f096d8b0a19e4
+  zh: 70249553f3314b63
+/2026-12-15-web-session-trace-scope/summary:
+  en: 1d1efa76763ac2dc
+  zh: de64d59c91362bb6
+/2026-12-15-web-session-trace-scope/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-15-web-session-trace-scope/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-15-web-session-trace-scope/compatibility:
+  en: a36aa1b126e3b78c
+  zh: e5bbf059302f5d51
+/2026-12-15-web-session-trace-scope/verification:
+  en: 8f6b0daba19527f1
+  zh: 71c387b0bbae1ed7
+/2026-12-15-web-session-trace-scope/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

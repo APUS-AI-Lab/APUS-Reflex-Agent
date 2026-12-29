@@ -371,6 +371,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     return defineTool({
       name: 'bash',
       description: bashDescription(),
+      // Names this package as the call's owner, so execution evidence and
+      // `tool/result` carry a real attribution instead of "unattributed".
+      pluginOwner: '@deepseek-ai/dsh-tool-bash',
       parameters: {
         command: { type: 'string', required: true, description: 'The bash command to execute.' },
         description: {
@@ -489,6 +492,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         const dshEnv = ctx.shellEnv.collect(exec)
         const request: ShellExecRequest = {
           command: args.command,
+          // The agent this call runs for: an executor that runs commands
+          // outside this process needs it to pick the right environment.
+          ...exec.agent === undefined ? {} : { agentId: exec.agent.id },
           ...workdir !== undefined ? { workdir } : {},
           ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
           dshEnv,

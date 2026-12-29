@@ -79,6 +79,18 @@ class MemoryKvUnit implements KvUnit {
     return { tables, global: this.medium.global }
   }
 
+  async getRecord(table: string, key: string): Promise<unknown> {
+    this.assertOpen()
+    if (!this.descriptor.tables.includes(table)) throw new Error(`undeclared table '${table}'`)
+    return this.medium.tables.get(table)?.get(key)
+  }
+
+  async listRecordKeys(table: string): Promise<readonly string[]> {
+    this.assertOpen()
+    if (!this.descriptor.tables.includes(table)) throw new Error(`undeclared table '${table}'`)
+    return [...(this.medium.tables.get(table)?.keys() ?? [])]
+  }
+
   async putRecord(table: string, key: string, value: unknown): Promise<void> {
     this.assertOpen()
     this.pool.consumeInjectedFailure()
@@ -94,6 +106,11 @@ class MemoryKvUnit implements KvUnit {
     this.assertOpen()
     this.pool.consumeInjectedFailure()
     this.medium.tables.get(table)?.delete(key)
+  }
+
+  async getGlobal(): Promise<unknown> {
+    this.assertOpen()
+    return this.medium.global
   }
 
   async setGlobal(value: unknown): Promise<void> {

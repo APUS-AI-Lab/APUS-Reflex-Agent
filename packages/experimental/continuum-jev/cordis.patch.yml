@@ -6,8 +6,10 @@
     - id: continuum-jev
       name: ./lib/index.js
       config:
-        mode: off
-        selection: threshold
+        mode: active
+        selection: rank
+        evidenceSelection: true
+        protectLexicalRecall: true
         minRelevance: 0.7
         routeAbove: 16
         minRouteProbability: 0.5
@@ -15,16 +17,24 @@
         maxQueryChars: 500
         maxRequestBytes: 65536
         privacyPolicy:
-          mode: local-only
+          mode: controlled
+          approvedRemoteIds: [system-one]
+          approvedRemoteDataClasses: [workspace]
+        sessionDataClasses: [workspace]
     - id: continuum-memory
       name: ./lib/product-memory.js
       config:
-        enabled: false
+        enabled: true
         mode: active
-        admission: compaction
-        candidatePool: all
+        admission: user-message
+        executionAdmission: verified
+        candidatePool: lexical
+        sharing: session
+        evidenceRecall: true
+        protectLexicalRecall: true
+        maxRerankCandidates: 128
         scopes: [workspace]
-        maxCandidates: 8
+        maxCandidates: 128
         maxPool: 200
         maxExcerptBytes: 2048
-        maxTotalBytes: 8192
+        maxTotalBytes: 262144

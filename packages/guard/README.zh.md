@@ -9,7 +9,7 @@ kind: "package-group"
 
 ## 概述
 
-`guard/` 组通过监视两种常见失败模式来保持 agent loop（智能体循环）高效。`repeat-tool-reminder` 会在模型重复完全相同的工具调用时提醒它改变方法或结束任务，让卡住的循环不再浪费时间和 token。`timeout-policy` 为声明了限时的工具调用设置时间上限，让挂起的调用向模型返回清晰的超时错误，而不是拖住整个会话。两者都在 `dsh` 基础组合包中默认启用；组合可以调优或移除它们。
+`guard/` 中的三个插件帮助智能体应对工具调用异常。`repeat-tool-reminder` 在调用完全重复时提醒模型改变做法或结束任务。`timeout-policy` 在声明了时限的调用超时时返回错误。`retry-policy` 只重试明确声明可重复执行的失败调用，并记录每次重试。`dsh` 基础组合包默认启用这三个插件，具体配置可以调整或移除它们。
 
 ## 目录
 
@@ -22,12 +22,13 @@ kind: "package-group"
 <a id="packages"></a>
 ## 包
 
-两个小插件分别覆盖两种模式；下文每个 README 都说明何时保留、调优或移除它。
+下列三个插件的说明分别介绍何时保留、调整或移除插件。
 
 | 包 | 提供什么 |
 |---|---|
 | [`repeat-tool-reminder/`](repeat-tool-reminder/README.zh.md) | 在模型重复完全相同的工具调用时提醒它，使其改变方法或结束任务 |
 | [`timeout-policy/`](timeout-policy/README.zh.md) | 为声明了限时的工具调用设置超时，让模型得到清晰错误而不是无限等待 |
+| [`retry-policy/`](retry-policy/README.zh.md) | 仅重试声明可重复执行的工具调用，并记录每次重试 |
 
 -----
 

@@ -33,12 +33,28 @@ state(): ReturnType<ContinuumMemoryController['state']>
 controller(agent: Agent): ContinuumMemoryController
 
 /**
+ * Settle missing memory admission for recorded history before its current query.
+ * @param agent - Agent whose Session contains the recorded turns.
+ * @param scope - owner and lower sequence boundary of a resumable replay, if present.
+ * @param write - optional native source writer; live admission is deferred while it appends replay sources.
+ * @param signal - caller cancellation for the current replay, not the Agent's live queue.
+ * @returns a promise that settles after replay admissions have settled.
+ */
+admitReplayedHistory(agent: Agent, scope?: ReplayAdmissionScope, write?: () => Promise<void>, signal?: AbortSignal): Promise<void>
+
+/** Check whether the current mode and admitter support concurrent replay admission.
+ * @returns Whether the service can publish and admit a fresh replay turn.
+ */
+supportsReplayTurnAdmission?(): boolean
+
+/**
  * Admit and persist one source-backed record in the Agent's Session.
  * @param agent - Agent whose Session receives the record event.
  * @param record - Source-backed record to admit.
- * @returns The created immutable record.
+ * @param publication - Optional host-confirmed classification, restricted to the configured audience.
+ * @returns The created immutable record. Hybrid indexing is queued; use `whenSettled()` to await its terminal outcome.
  */
-create(agent: Agent, record: NewMemoryRecord): MemoryRecord
+create(agent: Agent, record: NewMemoryRecord, publication?: MemoryPublication): MemoryRecord
 
 /**
  * Supersede and persist one record correction.
@@ -58,6 +74,57 @@ supersede(agent: Agent, id: MemoryId, expectedRevision: number, replacement: New
  * @returns The deactivated immutable record.
  */
 deactivate(agent: Agent, id: MemoryId, expectedRevision: number): MemoryRecord
+
+/**
+ * Wait for this Agent's queued admissions and hybrid index writes, without a cross-Session barrier.
+ * @param agent - Agent whose queue to drain.
+ * @returns a promise that settles when the Agent's current admissions have settled.
+ */
+whenSettled(agent: Agent): Promise<void>
+
+/**
+ * Resolve exact hybrid record revisions from their durable source Sessions.
+ * @param agent - requesting Agent whose configured user and scopes authorize the read.
+ * @param keys - at most `maxPool` record identities selected by the current query.
+ * @param signal - cancellation for source Session reads.
+ * @returns one result per input key; unresolved results never substitute another revision.
+ */
+resolveRecordKeys(agent: Agent, keys: readonly RecordKey[], signal: AbortSignal): Promise<readonly ContinuumRecordResolution[]>
+
+/** Build the metadata and seven-window draft from one pinned SQLite snapshot.
+ * @param agent - Agent whose Session owns the recall.
+ * @param ticket - Current read authorization for the requesting principal and scopes.
+ * @param query - Text used to retrieve matching records.
+ * @param turn - Turn requesting the draft.
+ * @param step - Step within that turn.
+ * @param signal - Cancellation for this recall.
+ * @param readbacks - Optional candidates to recheck against the source and index snapshot.
+ * @returns A draft for category selection, or undefined if no authorized draft is available.
+ */
+beginHybridRecall(agent: Agent, ticket: ContinuumMemoryReadTicket, query: string, turn: number, step: number, signal: AbortSignal, readbacks?: readonly MemoryCandidate[]): Promise<ContinuumHybridDraftStage | undefined>
+
+/** Filter and combine candidates from the draft, then project exact excerpts.
+ * @param agent - Agent whose Session and readable scopes must still match the draft.
+ * @param stage - Draft and request captured by beginHybridRecall.
+ * @param categories - Settled L1 categories, if classification ran.
+ * @param signal - Cancellation for this recall.
+ * @returns Bounded candidates, route evidence and the selection plan for the same draft.
+ */
+completeHybridRecall(agent: Agent, stage: ContinuumHybridDraftStage, categories: L1QueryCategories | undefined, signal: AbortSignal): Promise<ContinuumHybridCompletion>
+
+/** Record bounded hybrid route facts separately from the Session log.
+ * @param agent - Agent that performed the recall.
+ * @param input - Recall ID, snapshot version and serialized route facts.
+ */
+recordHybridRecall(agent: Agent, input: { readonly recallId: string readonly snapshotVersion: number readonly payloadJson: string }): Promise<void>
+
+/** Prepare a secondary classification without activating it or changing the source record.
+ * @param agent - Agent whose Session owns the records and classifications.
+ * @param maxRecords - Maximum original messages to judge in this call.
+ * @param signal - Cancellation for preparation and its provider requests.
+ * @returns Coverage of current in-scope records, including missing source or incomplete classifications.
+ */
+prepareTaxonomy(agent: Agent, maxRecords: number, signal: AbortSignal): Promise<ContinuumTaxonomyPreparation>
 ```
 
 Types: [Agent](core.zh.md)

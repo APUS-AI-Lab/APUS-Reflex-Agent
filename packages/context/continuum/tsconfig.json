@@ -49,6 +49,12 @@
     },
     {
       "path": "../../core/tools"
+    },
+    {
+      "path": "../../goal/goal"
+    },
+    {
+      "path": "../../llm/token-meter"
     }
   ]
 }

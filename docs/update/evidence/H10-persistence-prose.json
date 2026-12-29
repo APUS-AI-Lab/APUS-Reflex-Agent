@@ -1,0 +1,12 @@
+{
+  "en": {
+    "summary": "Records pressure replay evidence, missing-selector and capacity facts, producer attribution, and the declared endpoint and job event roots.",
+    "compatibility": "New fields on history projection, recall decisions, replay progress and monitor intents are optional. Existing logs keep their original bytes; a missing capacity or identity fact does not certify it. The endpoint and job additions are separate event roots.",
+    "verification": "The native SDK, query, monitor and Continuum regression passed locally. A controlled native replay produced 36 compactions and one current query, and AutoEval projected its original reports. The generated inventory was checked from the same source checkout."
+  },
+  "zh": {
+    "summary": "登记压力重放、选择器缺失与容量、监控生产者身份，以及已有声明的执行端点和作业事件。",
+    "compatibility": "历史投影、召回决策、重放进度和监控意图只增加可选字段。既有日志保留原字节；缺少容量或身份字段时，不据此认定已经核实。端点与作业属于独立的事件类型。",
+    "verification": "原生 SDK、会话查询、监控和 Continuum 的相关本地回归已通过。受控重放产生 36 次压缩和一次当前问题，AutoEval 投影了实际原生报文。从同一源码检查生成目录。"
+  }
+}

@@ -6,8 +6,27 @@
  */
 
 import type { ContentBlock, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { SdkPromptContentBlock } from '@deepseek-ai/dsh-sdk-protocol'
+import type {
+  DebugHistoryReplayParams,
+  DebugHistoryReplayResult,
+  SdkDispatchRecord,
+  SdkPromptContentBlock,
+  SdkRequestView,
+  SdkRequestViewRefusal,
+  SessionDispatchesResult,
+  SessionRequestViewResult,
+} from '@deepseek-ai/dsh-sdk-protocol'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+
+export type {
+  DebugHistoryReplayParams,
+  DebugHistoryReplayResult,
+  SdkDispatchRecord,
+  SdkRequestView,
+  SdkRequestViewRefusal,
+  SessionDispatchesResult,
+  SessionRequestViewResult,
+}
 
 /** One server-to-client notification as received off the wire. */
 export interface HarnessNotification {

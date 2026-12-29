@@ -186,6 +186,12 @@ Goal service (`ctx.goals`) backed exclusively by the owning session log.
  */
 @Remote('get') get(agent: Agent): GoalView | undefined
 
+/** Read the goal together with its last applied native Session event.
+ * @param agent - owning live agent.
+ * @returns The goal view and the event sequence for its durable part, including a clear.
+ */
+readCurrent(agent: Agent): { value: GoalView | undefined; sourceSeq: SessionSeq | null }
+
 /**
  * Remove process-local continuation authority without changing durable goal
  * phase or revision. Lifecycle owners use this before unloading a driver;
@@ -255,6 +261,12 @@ block(agent: Agent, ref: GoalRef, reason: GoalBlockReason): GoalView
  */
 @Remote('clear') clear(agent: Agent, ref: GoalRef): GoalRef
 
+/** Resolve a native write from the exact view returned by a successful mutation.
+ * @param result - the original mutation result, not a query result or a copy.
+ * @returns The owner's committed event if this service produced the result.
+ */
+committedEvent(result: GoalView): SessionEvent | undefined
+
 /**
  * Create one Goal through the remote boundary.
  * @param agent - exact live Agent resolved from the wire identity.
@@ -264,7 +276,7 @@ block(agent: Agent, ref: GoalRef, reason: GoalBlockReason): GoalView
 @Remote('create') remoteExportCreate(agent: Agent, request: CreateGoalRequest): CreateGoalResult
 ```
 
-Types: [Agent](core.md)
+Types: [Agent](core.md) · [SessionEvent](session.md) · [SessionSeq](session.md)
 
 Source: [`packages/goal/goal/src/index.ts`](../../packages/goal/goal/src/index.ts)
 

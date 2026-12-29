@@ -48,6 +48,10 @@ MCP 服务器需要主动配置。在目标 Cordis 作用域中，为每台服�
 
 -----
 
+<a id="mcpconnectionfact"></a>
+
+握手成功、单次连接失败或停止重试时，客户端通过 `mcp/connection` 发出一条 [`McpConnectionFact`](../../packages/mcp/mcp-client/src/connection.ts)。其中标明配置的服务器名称、传输方式、连续失败次数与重试上限，成功时附握手信息，失败时附错误说明。连接可以跨会话持续存在，因此观察者直接接收通知，不从会话日志读取。
+
 <a id="protocol-and-results"></a>
 ## 协议与结果
 
@@ -136,6 +140,27 @@ register(server: string, provider: McpResourceProvider): () => void
 ```
 
 Source: [`packages/mcp/mcp-resources/src/index.ts`](../../packages/mcp/mcp-resources/src/index.ts)
+
+<a id="mcp-events"></a>
+
+### `mcp/*` events
+
+<a id="mcpconnection--emit"></a>
+
+#### `mcp/connection` — emit
+
+One MCP connection lifecycle fact.
+
+```ts cordis-catalog
+/**
+ * One MCP connection lifecycle fact.
+ * @param fact - server identity, status, attempt budget and failure text.
+ * @mode emit
+ */
+'mcp/connection'(fact: McpConnectionFact): void
+```
+
+Source: [`packages/mcp/mcp-client/src/connection.ts`](../../packages/mcp/mcp-client/src/connection.ts)
 
 <a id="mcp-client-events"></a>
 

@@ -71,7 +71,7 @@ The two layouts share atomic publication but assign state ownership differently.
 
 - **`single` keeps memory authoritative.** Each write changes the in-memory unit, serializes its complete state, and atomically replaces `<unit>.json`. A failed publish restores the prior in-memory value.
 - **`per-record` keeps the directory authoritative.** Each put or delete changes one `<unit>/<table>/<key>.json` document, and `loadAll()` rereads the tree. Each document stamps the unit version and carries one record value.
-- **Publication is durable per call.** A write uses a temporary file, fsync, atomic `rename()` replacement, and a parent-directory fsync on POSIX. The domain layer's write chain supplies ordering across calls.
+- **Publication is durable per document.** A write uses a temporary file, fsync, atomic `rename()` replacement, and a parent-directory fsync on POSIX. For a bounded `per-record` batch, `putRecordsOrdered()` stages the temporary files together and publishes them in order. Failure may leave a published prefix; the group is not an all-or-nothing transaction. Callers serialize separate groups.
 
 ### File formats
 

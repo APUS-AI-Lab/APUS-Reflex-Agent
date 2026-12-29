@@ -12,7 +12,7 @@ import './control-row-dom.ts'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { $getRoot, $isTextNode } from 'lexical'
 import {
   bindSnapshotSelector, conversationSnapshot as conversationFixture, makeTranslate, RemoteError,
@@ -104,6 +104,10 @@ interface BenchOptions {
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
+  terminalBench?: InputBarProps['terminalBench']
+  terminalBenchVersion?: string
+  terminalBenchTrace?: InputBarProps['terminalBenchTrace']
+  terminalBenchTraceVersions?: readonly string[]
 }
 
 /** One pending queue row (the runtime snapshot shape, as the dock tests build it). */
@@ -209,6 +213,10 @@ function bench(over?: BenchOptions) {
     useNotices: bindSnapshotSelector(shell.notices),
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(menuLauncher),
+    useTerminalBenchVersion: bindSnapshotSelector(createSnapshotStore<string | undefined>(over?.terminalBenchVersion)),
+    useTerminalBenchTraceVersions: bindSnapshotSelector(createSnapshotStore<readonly string[]>(over?.terminalBenchTraceVersions ?? [])),
+    ...(over?.terminalBenchTrace === undefined ? {} : { terminalBenchTrace: over.terminalBenchTrace }),
+    ...(over?.terminalBench === undefined ? {} : { terminalBench: over.terminalBench }),
     stop,
     // Mirrors the real lookup chain (conversation namespace, then common).
     t: over?.t ?? makeTranslate(zh, commonZh),
@@ -277,6 +285,118 @@ function editableOf(input: HTMLElement): boolean {
 function writeDraft(shell: SessionInputShell, text: string): void {
   act(() => { shell.setDraft(text) })
 }
+
+describe('TerminalBench composer mode', () => {
+  it('waits for the accepted job’s session and leaves the ordinary chat draft untouched', async () => {
+    const jobId = 'a'.repeat(32)
+    const sessionId = `session-${jobId}` as SessionId
+    const submit = vi.fn(async () => ({ jobId, sessionId }))
+    const status = vi.fn(async () => 'ready' as const)
+    const open = vi.fn()
+    const { view, shell, sink } = bench({ draft: 'Chat draft', terminalBenchVersion: 'TB40', terminalBench: { submit, status, open } })
+    fireEvent.click(view.getByRole('button', { name: 'TerminalBench TB40' }))
+    const query = view.getByRole('textbox', { name: 'TerminalBench 官方题面' })
+    fireEvent.change(query, { target: { value: '# Official query\n\nKeep this line.' } })
+    fireEvent.click(view.getByRole('button', { name: '运行评测' }))
+    await waitFor(() => { expect(open).toHaveBeenCalledWith(sessionId) })
+    expect(submit).toHaveBeenCalledWith('# Official query\n\nKeep this line.', expect.stringMatching(/^[0-9a-f]{32}$/))
+    expect(status).toHaveBeenCalledWith(jobId, expect.any(AbortSignal))
+    expect(shell.snapshot.draft).toBe('Chat draft')
+    expect(sink).not.toHaveBeenCalled()
+  })
+
+  it('reuses an unconfirmed request and keeps the ordinary draft separate', async () => {
+    const jobId = 'b'.repeat(32)
+    const sessionId = `session-${jobId}` as SessionId
+    const submit = vi.fn(async () => ({ jobId, sessionId }))
+    submit.mockRejectedValueOnce(new Error('network failure'))
+    const open = vi.fn()
+    const { view, shell } = bench({ draft: 'Unsent chat', terminalBenchVersion: 'TB41', terminalBench: {
+      submit, open, status: async () => 'ready',
+    } })
+    fireEvent.click(view.getByRole('button', { name: 'TerminalBench TB41' }))
+    const query = view.getByRole('textbox', { name: 'TerminalBench 官方题面' })
+    fireEvent.change(query, { target: { value: 'Official query' } })
+    fireEvent.keyDown(query, { key: 'Enter', shiftKey: true })
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.keyDown(query, { key: 'Enter' })
+    await view.findByRole('alert')
+    expect((query as HTMLTextAreaElement).value).toBe('Official query')
+    fireEvent.click(view.getByRole('button', { name: '返回聊天' }))
+    expect(shell.snapshot.draft).toBe('Unsent chat')
+    fireEvent.click(view.getByRole('button', { name: 'TerminalBench TB41' }))
+    fireEvent.click(view.getByRole('button', { name: '运行评测' }))
+    await waitFor(() => { expect(open).toHaveBeenCalledWith(sessionId) })
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0])
+  })
+
+  it('checks readiness again without sending the accepted job twice', async () => {
+    const jobId = 'c'.repeat(32)
+    const sessionId = `session-${jobId}` as SessionId
+    const submit = vi.fn(async () => ({ jobId, sessionId }))
+    const status = vi.fn(async () => 'ready' as const)
+    status.mockRejectedValueOnce(new Error('status unavailable'))
+    const open = vi.fn()
+    const { view } = bench({ terminalBenchVersion: 'TB40', terminalBench: { submit, open, status } })
+    fireEvent.click(view.getByRole('button', { name: 'TerminalBench TB40' }))
+    const query = view.getByRole('textbox', { name: 'TerminalBench 官方题面' })
+    fireEvent.change(query, { target: { value: 'Official query' } })
+    fireEvent.click(view.getByRole('button', { name: '运行评测' }))
+    fireEvent.click(await view.findByRole('button', { name: '重新检查会话' }))
+    await waitFor(() => { expect(open).toHaveBeenCalledWith(sessionId) })
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(status).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not show TerminalBench when the Host does not advertise it', () => {
+    const { view } = bench()
+    expect(view.queryByRole('button', { name: /TerminalBench/ })).toBeNull()
+  })
+})
+
+describe('TerminalBench free-execution composer', () => {
+  it('opens only the accepted trace session and never sends the ordinary chat draft', async () => {
+    const traceId = 'd'.repeat(32)
+    const sessionId = `trace-${traceId}` as SessionId
+    const receipt = { traceId, sessionId, datasetVersion: 'TB40', caseId: 'sample' }
+    const submit = vi.fn(async () => ({ kind: 'accepted' as const, receipt }))
+    const status = vi.fn(async () => ({ state: 'ready' as const }))
+    const open = vi.fn()
+    const { view, shell, sink } = bench({
+      draft: 'Keep chat', terminalBenchTraceVersions: ['TB40'],
+      terminalBenchTrace: { submit, status, open, cancel: vi.fn() },
+    })
+    fireEvent.click(view.getByRole('button', { name: 'TB 自由执行' }))
+    fireEvent.change(view.getByRole('textbox', { name: 'TerminalBench 完整官方题面' }), { target: { value: 'Official query' } })
+    fireEvent.click(view.getByRole('button', { name: '开始自由执行' }))
+    await waitFor(() => { expect(open).toHaveBeenCalledWith(sessionId) })
+    expect(submit).toHaveBeenCalledWith('Official query', expect.stringMatching(/^[0-9a-f]{32}$/), undefined)
+    expect(status).toHaveBeenCalledWith(traceId, expect.any(AbortSignal))
+    expect(shell.snapshot.draft).toBe('Keep chat')
+    expect(sink).not.toHaveBeenCalled()
+  })
+
+  it('selects a duplicate version without creating a second request identity', async () => {
+    const traceId = 'e'.repeat(32)
+    const receipt = { traceId, sessionId: `trace-${traceId}` as SessionId, datasetVersion: 'TB41', caseId: 'sample' }
+    const candidates = [{ datasetVersion: 'TB40', caseId: 'sample' }, { datasetVersion: 'TB41', caseId: 'sample' }]
+    const submit = vi.fn()
+      .mockResolvedValueOnce({ kind: 'ambiguous', candidates })
+      .mockResolvedValueOnce({ kind: 'accepted', receipt })
+    const { view } = bench({
+      terminalBenchTraceVersions: ['TB40', 'TB41'],
+      terminalBenchTrace: { submit, status: async () => ({ state: 'ready' as const }), open: vi.fn(), cancel: vi.fn() },
+    })
+    fireEvent.click(view.getByRole('button', { name: 'TB 自由执行' }))
+    fireEvent.change(view.getByRole('textbox', { name: 'TerminalBench 完整官方题面' }), { target: { value: 'Shared query' } })
+    fireEvent.click(view.getByRole('button', { name: '开始自由执行' }))
+    fireEvent.click(await view.findByRole('button', { name: 'TB41 / sample' }))
+    await waitFor(() => { expect(submit).toHaveBeenCalledTimes(2) })
+    expect(submit.mock.calls[0]?.[1]).toBe(submit.mock.calls[1]?.[1])
+    expect(submit.mock.calls[1]?.[2]).toEqual(candidates[1])
+  })
+})
 
 describe('composer focus handoff', () => {
   it('focus() returns the keyboard to the editor through Lexical, not a bare DOM focus', () => {

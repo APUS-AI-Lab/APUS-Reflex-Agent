@@ -36,6 +36,7 @@ interface TurnProcessState {
   readonly messageCount: number
   readonly toolCallCount: number
   readonly subagentCount: number
+  readonly timeoutRetry?: NonNullable<TurnProcessSpec['timeoutRetry']> & { readonly retryId: string; readonly step: number }
 }
 
 type ConversationEvent = Parameters<ConversationNodeDefinition['match']>[0]
@@ -133,6 +134,7 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
         .reduce((total, [, count]) => total + count, 0),
     toolCallCount: state.toolCallCount,
     subagentCount: state.subagentCount,
+    ...(state.timeoutRetry === undefined ? {} : { timeoutRetry: state.timeoutRetry }),
   }
   if (answer === null) {
     return {
@@ -169,6 +171,25 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
 
 function updateProcessState(state: TurnProcessState, event: ConversationEvent): TurnProcessState {
   let current = state
+  if (event.type === 'llm/retry' && event.data.failure.code === 'TIMEOUT') {
+    const { retryId, step, retry } = event.data
+    const maxRetries = event.data.mode === 'normal' ? event.data.maxRetries : undefined
+    current = {
+      ...current,
+      timeoutRetry: { retryId, step, retry, started: false, ...(maxRetries === undefined ? {} : { maxRetries }) },
+    }
+  } else if (current.timeoutRetry !== undefined) {
+    const timeoutRetry = current.timeoutRetry
+    if (event.type === 'llm/retry-started'
+      && event.data.retryId === timeoutRetry.retryId && event.data.retry === timeoutRetry.retry
+      && event.data.step === timeoutRetry.step) {
+      current = { ...current, timeoutRetry: { ...timeoutRetry, started: true } }
+    } else if (event.type === 'llm/retry' || event.type === 'turn/end'
+      || ((event.type === 'assistant/message' || event.type === 'step/end') && event.data.step === timeoutRetry.step)) {
+      const { timeoutRetry: _finished, ...rest } = current
+      current = rest
+    }
+  }
   if (event.type === 'assistant/message'
     && event.surfaceOp === 'append'
     && hasAssistantReplyContent(toAssistantBlocks(event.data.message.content))) {
@@ -218,6 +239,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       || event.type === 'tool/call'
       || event.type === 'tool/result'
       || event.type === 'llm/retry'
+      || event.type === 'llm/retry-started'
       || event.type === 'step/start'
       || event.type === 'step/end'
       || event.type === 'turn/end') {
@@ -260,6 +282,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.timeoutRetry === state.timeoutRetry
       && turn.status !== 'closed'
       && latestStep?.status !== 'closed') return previous
     const spec = processSpec(state, turn)
@@ -288,6 +311,7 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.timeoutRetry === state.timeoutRetry
       && turn.status !== 'closed'
       && turn.steps.at(-1)?.status !== 'closed'
       && current.location === (context.start?.location ?? context.matches[0]?.location)) return current

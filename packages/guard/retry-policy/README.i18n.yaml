@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/guard/retry-policy/README.md
+/:
+  en: ed8eff2552930fbf
+  zh: 946e790df3223fd4
+/deepseek-ai-dsh-tool-call-retry-policy:
+  en: e1a01ced3f569f03
+  zh: d87b97c977c8d45f
+/deepseek-ai-dsh-tool-call-retry-policy/summary:
+  en: a67e77e0a0e8795f
+  zh: f680c8f3290e6c55
+/deepseek-ai-dsh-tool-call-retry-policy/table-of-contents:
+  en: 76368b6b1da79c80
+  zh: ddafa933c150c4d1
+/deepseek-ai-dsh-tool-call-retry-policy/use-this-package:
+  en: ab0593b0d9192b3d
+  zh: 73e3a331a43484da
+/deepseek-ai-dsh-tool-call-retry-policy/use-this-package/when-to-choose-it:
+  en: 7e20a70895b6f13a
+  zh: 8462a0eaf628db0f
+/deepseek-ai-dsh-tool-call-retry-policy/understand-the-implementation:
+  en: 5763b9cd10b3139f
+  zh: 5eb0df2194a488d3
+/deepseek-ai-dsh-tool-call-retry-policy/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-tool-call-retry-policy/model-experience/retried-tool-calls:
+  en: f3698eda20ef6466
+  zh: 8a0dc7af26164b54
+/deepseek-ai-dsh-tool-call-retry-policy/model-experience/retried-tool-calls/what-the-model-sees:
+  en: 9c97a60dee704204
+  zh: 162e80d10591f06e
+/deepseek-ai-dsh-tool-call-retry-policy/model-experience/retried-tool-calls/token-effect:
+  en: 8a37aefc02e99cc3
+  zh: 65d0e4b87667cb14
+/deepseek-ai-dsh-tool-call-retry-policy/model-experience/retried-tool-calls/kv-cache-effect:
+  en: 435fd6017418a3e3
+  zh: 31a9b32198a4457e
+/deepseek-ai-dsh-tool-call-retry-policy/known-limitations-and-deferred-work:
+  en: 77106af4e17d4d34
+  zh: c841c8c8963dd54e
+/deepseek-ai-dsh-tool-call-retry-policy/known-limitations-and-deferred-work/dev-note:
+  en: 0a1253c6f7b5e8b9
+  zh: 9f56528562c7c914

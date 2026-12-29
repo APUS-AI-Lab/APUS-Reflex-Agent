@@ -121,6 +121,18 @@ describe('canonical event payload acceptance', () => {
     })
   }
 
+  it('accepts blockedReason only on a blocked turn/end', () => {
+    const session = Session.create(id)
+    session.append('turn/start', { turn: 1 })
+    expect(() => session.append('turn/end', {
+      turn: 1, reason: { kind: 'completed' }, blockedReason: 'why',
+    })).toThrow(/turn\/end blockedReason requires a blocked reason/)
+    expect(() => session.append('turn/end', {
+      turn: 1, reason: { kind: 'blocked' }, blockedReason: 'why',
+    })).not.toThrow()
+    expect(session.eventAt(SessionSeq(1))?.data).toEqual({ turn: 1, reason: { kind: 'blocked' }, blockedReason: 'why' })
+  })
+
   it('preserves nested header, source, and data extras without normalizing accepted events', () => {
     const message = createSystemMessage('prompt')
     const events: SessionEvent[] = [
@@ -306,6 +318,17 @@ describe('canonical event-local surface metadata', () => {
       } as unknown as SessionEvent
       for (const accept of Object.values(entryPaths)) expect(() => accept(event)).toThrow(/not surface-eligible/)
     }
+  })
+
+  it('does not write an ignorable marker on model-visible messages', () => {
+    const session = Session.create(id)
+    const event = session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: 'message' }], source: { kind: 'user' } }),
+      { surfaceOp: 'append', ignorable: true } as never,
+    )
+    expect(event.ignorable).toBeUndefined()
+    expect(session.deriveMessages()).toEqual([event.data])
   })
 
   it('requires system placement and preserves system data and source-event references on head replacements', () => {

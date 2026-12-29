@@ -13,6 +13,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as jsonrpc from '../src/index.ts'
 
 /**
@@ -72,6 +73,8 @@ async function mountPlugin(
   options: {
     writeDelayMs?: number
     failFlush?: boolean
+    recordLlmDispatch?: boolean
+    debugHistoryReplay?: boolean
     beforeServer?: (ctx: Context) => Promise<void> | void
   } = {},
 ): Promise<ApplyHarness> {
@@ -123,6 +126,8 @@ async function mountPlugin(
     input,
     output,
     exit,
+    ...options.recordLlmDispatch === true ? { recordLlmDispatch: true } : {},
+    ...options.debugHistoryReplay === true ? { debugHistoryReplay: true } : {},
   })
 
   const frames = (): Record<string, unknown>[] =>
@@ -179,11 +184,82 @@ describe('dsh-sdk-jsonrpc-server plugin apply', () => {
       expect(response).toEqual({
         jsonrpc: '2.0',
         id: 'init-1',
-        result: { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } },
+        result: {
+          serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' },
+          capabilities: ['native-history/open-v1', 'history-timeline-v1'],
+          runtimeFeatures: { memory: false, decisions: false },
+        },
       })
       expect(harness.exits()).toEqual([])
     } finally {
       await harness.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('passes the debug history replay opt-in through the real stdio plugin', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-apply-debug-replay-'))
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    const harness = await mountPlugin(storageDir, { debugHistoryReplay: true })
+    try {
+      harness.send({ jsonrpc: '2.0', id: 'init-debug', method: 'initialize', params: { cwd: storageDir, provider: 'deepseek-official', model: 'apply-model' } })
+      await harness.waitForFrame(frame => frame.id === 'init-debug', 'debug initialize response')
+      harness.send({ jsonrpc: '2.0', id: 'replay-debug', method: 'debug/session/replay-history', params: {
+        replayId: 'replay-apply', sessionId: 'debug-apply', historyMessages: [
+          { role: 'user', content: 'Recorded fact.' },
+        ],
+      } })
+      const response = await harness.waitForFrame(frame => frame.id === 'replay-debug', 'debug replay response')
+      expect(response).toMatchObject({
+        jsonrpc: '2.0', id: 'replay-debug',
+        result: {
+          replayId: 'replay-apply', sessionId: 'debug-apply', replayedMessages: 1,
+          sourcePersistence: 'durable', historyMode: 'native', canPrompt: true,
+        },
+      })
+    } finally {
+      await harness.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads the same replay receipt after a real JSONL restart without recreating the Agent', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-replay-restart-'))
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    const params = {
+      replayId: 'replay-restart', sessionId: 'debug-restart',
+      historyMessages: [{ role: 'user', content: 'Durable historical fact.' }],
+    }
+    let firstResult: unknown
+    const first = await mountPlugin(storageDir, { debugHistoryReplay: true })
+    try {
+      first.send({ jsonrpc: '2.0', id: 'init-first', method: 'initialize', params: { cwd: storageDir, provider: 'deepseek-official', model: 'apply-model' } })
+      await first.waitForFrame(frame => frame.id === 'init-first', 'first initialize')
+      first.send({ jsonrpc: '2.0', id: 'replay-first', method: 'debug/session/replay-history', params })
+      const response = await first.waitForFrame(frame => frame.id === 'replay-first', 'first replay')
+      firstResult = response.result
+      expect(firstResult).toMatchObject({ canPrompt: true, sourcePersistence: 'durable' })
+    } finally {
+      await first.dispose()
+    }
+
+    const second = await mountPlugin(storageDir, { debugHistoryReplay: true })
+    try {
+      second.send({ jsonrpc: '2.0', id: 'init-second', method: 'initialize', params: { cwd: storageDir, provider: 'deepseek-official', model: 'apply-model' } })
+      await second.waitForFrame(frame => frame.id === 'init-second', 'second initialize')
+      second.send({ jsonrpc: '2.0', id: 'replay-second', method: 'debug/session/replay-history', params })
+      const replayed = await second.waitForFrame(frame => frame.id === 'replay-second', 'second replay')
+      expect(replayed.result, JSON.stringify(replayed)).toEqual(firstResult)
+      expect(second.ctx.agents.get(SessionId('debug-restart'))).toBeUndefined()
+
+      second.send({ jsonrpc: '2.0', id: 'replay-conflict', method: 'debug/session/replay-history', params: {
+        ...params, historyMessages: [{ role: 'user', content: 'Different historical fact.' }],
+      } })
+      const conflict = await second.waitForFrame(frame => frame.id === 'replay-conflict', 'restart conflict')
+      expect(conflict).toMatchObject({ error: { message: 'replayId "replay-restart" was already used with different history parameters' } })
+      expect(second.ctx.agents.get(SessionId('debug-restart'))).toBeUndefined()
+    } finally {
+      await second.dispose()
       await rm(storageDir, { recursive: true, force: true })
     }
   })
@@ -279,6 +355,90 @@ describe('dsh-sdk-jsonrpc-server plugin apply', () => {
         jsonrpc: '2.0',
         params: { sessionId: 'main', status: 'idle' },
       })
+    } finally {
+      await harness.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('serves recorded dispatch facts and request views through the real stdio plugin when enabled', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-apply-request-view-'))
+    const llmServer = await mockCompletionServer()
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    vi.stubEnv('DEEPSEEK_BASE_URL', llmServer.url)
+    const harness = await mountPlugin(storageDir, { recordLlmDispatch: true })
+    try {
+      harness.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { cwd: storageDir, provider: 'deepseek-official', model: 'dsagent-model' } })
+      const initialized = await harness.waitForFrame(frame => frame.id === 1, 'initialize response')
+      expect((initialized.result as { capabilities?: string[] }).capabilities).toEqual(['native-history/open-v1', 'request-view/dispatch-v1', 'history-timeline-v1'])
+
+      harness.send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/prompt',
+        params: { sessionId: 'rv', contentBlocks: [{ type: 'text', text: 'view me' }] },
+      })
+      await harness.waitForFrame(frame => frame.id === 2, 'prompt response')
+      await harness.waitForFrame(
+        frame => frame.method === 'session.status'
+          && (frame.params as { status?: string } | undefined)?.status === 'idle',
+        'idle session status',
+      )
+
+      harness.send({ jsonrpc: '2.0', id: 3, method: 'session/dispatches', params: { sessionId: 'rv' } })
+      const listed = await harness.waitForFrame(frame => frame.id === 3, 'dispatch list response')
+      expect(listed.error).toBeUndefined()
+      const dispatches = (listed.result as { dispatches: { dispatchSeq: number }[] }).dispatches
+      expect(dispatches).toHaveLength(1)
+
+      harness.send({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'session/request-view',
+        params: { sessionId: 'rv', dispatchSeq: dispatches[0]!.dispatchSeq },
+      })
+      const viewed = await harness.waitForFrame(frame => frame.id === 4, 'request view response')
+      const view = viewed.result as { messages: { role: string; content: { type: string; text?: string }[] }[] }
+      expect(JSON.stringify(view.messages)).toContain('view me')
+      // This slice reconstructs the LOOP-level request. The provider's mapped
+      // HTTP body (which moves the system prompt to its own field and applies
+      // route-specific transforms) is a separate layer and is not claimed here.
+      const wireMessages = (llmServer.requests[0] as { messages: { role: string; content: { type: string; text?: string }[] }[] }).messages
+      expect(view.messages.at(-1)?.role).toBe('user')
+      expect(view.messages.at(-1)?.content).toEqual(wireMessages.at(-1)?.content)
+
+      // A log-only dispatch record is streamed as an ordinary session event.
+      expect(harness.frames().some(frame =>
+        frame.method === 'session.event'
+        && (frame.params as { event?: { type?: string } } | undefined)?.event?.type === 'llm/dispatch')).toBe(true)
+
+      // A refusal keeps its classified code on the wire, not just in the message.
+      harness.send({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'session/request-view',
+        params: { sessionId: 'rv', dispatchSeq: 999_999 },
+      })
+      const refused = await harness.waitForFrame(frame => frame.id === 5, 'refusal response')
+      expect(refused.error).toMatchObject({ data: { code: 'DISPATCH_NOT_FOUND' } })
+    } finally {
+      await harness.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not advertise or serve request views with the default configuration', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-apply-request-view-off-'))
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    const harness = await mountPlugin(storageDir)
+    try {
+      harness.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { cwd: storageDir, provider: 'deepseek-official', model: 'model' } })
+      const initialized = await harness.waitForFrame(frame => frame.id === 1, 'initialize response')
+      expect((initialized.result as { capabilities?: string[] }).capabilities).toEqual(['native-history/open-v1', 'history-timeline-v1'])
+
+      harness.send({ jsonrpc: '2.0', id: 2, method: 'session/dispatches', params: { sessionId: 'none' } })
+      const refused = await harness.waitForFrame(frame => frame.id === 2, 'refusal response')
+      expect((refused.error as { message: string }).message).toMatch(/does not support read-only request views/)
     } finally {
       await harness.dispose()
       await rm(storageDir, { recursive: true, force: true })

@@ -40,6 +40,8 @@ kind: "package-reference"
 
 成功的 `Agent.followup()` 是 webhook 操作的提交点。消息使用 `source.kind: "webhook"`，并携带提供方、来源、交付与规则来源信息。运行时不等待 idle、不执行特殊 flush、不检查回复，也不发布完成状态；之后完全由普通 Agent 与会话行为接管。
 
+挂载原生监控时，运行时在交付消息前登记已验证的条件触发。监控跟踪认领该消息的轮次；监控登记失败不会取消 webhook 操作。
+
 <a id="composition"></a>
 ## 组合
 

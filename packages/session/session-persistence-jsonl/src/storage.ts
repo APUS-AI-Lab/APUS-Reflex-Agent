@@ -86,8 +86,9 @@ export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
   private closing: Promise<void> | undefined
   private observedLength = 0
-  /** Routed live events awaiting their batching deadline (persistence-owned copies). */
+  /** Session-owned immutable appends or detached copies pending validation. */
   private buffered: SessionEvent[] = []
+  private needsValidation = false
   private batchTimer: ReturnType<typeof setTimeout> | undefined
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
@@ -267,12 +268,18 @@ export class JsonlSessionHandle implements SessionHandle {
   /**
    * Buffer one published live session event and arm the bounded batching
    * window when it is idle. The routing installer is the only caller.
-   * @param event - the live event, retained as a persistence-owned copy.
+   * @param event - the published event or a caller-owned input to detach.
    * @param reportBackgroundFailure - observes a deadline-driven drain failure
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
+   * @param session - Publishing Session. Only its own validated, deeply frozen live appends are shareable.
    */
-  enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
-    this.buffered.push(structuredClone(event))
+  enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void, session?: Session): void {
+    if (session?.id === this.id && event.seq >= session.firstLiveSeq && session.containsEvent(event)) {
+      this.buffered.push(event)
+    } else {
+      this.buffered.push(structuredClone(event))
+      this.needsValidation = true
+    }
     if (this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
@@ -281,38 +288,41 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * Durably drain the routed live buffer through the mutation chain;
-   * concurrent callers join one drain, and a failure retains the batch in
-   * order so `session/flush` can retry and reject loudly.
+   * Share each durable batch, not the wait for every subsequent batch.
+   * @param through - Session length required at this checkpoint. Close and service drains wait for the entire buffer.
    */
-  drainLive(): Promise<void> {
-    return this.draining ??= this.drainBuffered().finally(() => {
-      this.draining = undefined
-    })
+  async drainLive(through?: SessionLogOffset): Promise<void> {
+    if (!this.draining && !this.buffered.length) {
+      if (through !== undefined) await this.flush() // Materialize an explicitly flushed empty Session.
+      return
+    }
+    do {
+      await this.drainBatch()
+      if (through !== undefined && this.state.cursor >= through) return
+    } while (this.draining || this.buffered.length)
   }
 
-  private async drainBuffered(): Promise<void> {
-    if (this.batchTimer !== undefined) {
+  private drainBatch(): Promise<void> {
+    if (this.draining) return this.draining
+    this.drainPaused = false
+    this.draining = this.enqueueChain(async () => {
       clearTimeout(this.batchTimer)
       this.batchTimer = undefined
-    }
-    this.drainPaused = false
-    while (this.buffered.length > 0) {
-      // Capture inside the chained turn so events landing while an earlier
-      // batch writes coalesce into the next one, in order.
-      await this.enqueueChain(async () => {
-        // Only this single-flight drain splices the buffer, so the batch the
-        // while-guard saw is still here when the chained turn runs.
-        const batch = this.buffered.splice(0)
-        try {
-          await this.persistContiguous(materializeAppendBatch(batch))
-        } catch (error: unknown) {
-          this.buffered = batch.concat(this.buffered)
-          this.drainPaused = true
-          throw error
-        }
-      })
-    }
+      const batch = this.buffered.splice(0)
+      const validate = this.needsValidation
+      this.needsValidation = false
+      try {
+        await this.persistContiguous(validate ? materializeAppendBatch(batch) : batch)
+      } catch (error: unknown) {
+        this.buffered = batch.concat(this.buffered)
+        this.needsValidation ||= validate
+        this.drainPaused = true
+        clearTimeout(this.batchTimer)
+        this.batchTimer = undefined
+        throw error
+      }
+    }).finally(() => { this.draining = undefined })
+    return this.draining
   }
 
   /** The shared durable-append body: contiguity, ownership, torn-tail repair, storage write, state advance. */
@@ -398,6 +408,14 @@ export class JsonlBackendTracker {
 
   /** @param name - backend label used in in-memory revision tokens and teardown errors. */
   constructor(private readonly name: string) {}
+
+  /**
+   * @param id - Session whose active write lease can benefit from incremental readback.
+   * @returns Whether the tracker owns a constructed writer for this Session.
+   */
+  hasWriter(id: SessionId): boolean {
+    return this.writers.get(id) != null
+  }
 
   /**
    * Claim write ownership and record the created session as pending, making
@@ -535,15 +553,12 @@ export class JsonlBackendTracker {
     ctx.on('session/event', (session: Session, event) => {
       this.writers.get(session.id)?.enqueueLive(event, (error) => {
         ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
-      })
+      }, session)
     })
     ctx.on('session/flush', (session: Session) => {
       const writer = this.writers.get(session.id)
       if (writer === null || writer === undefined) return undefined
-      return (async () => {
-        await writer.drainLive()
-        await writer.flush()
-      })()
+      return writer.drainLive(session.seq)
     })
     ctx.on('session/disposed', (session: Session) => {
       const writer = this.writers.get(session.id)

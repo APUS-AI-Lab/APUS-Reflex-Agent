@@ -34,13 +34,18 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
   const duration = elapsedMs === undefined ? undefined
     : running ? formatLiveRunDuration(elapsedMs, t) : formatRunDuration(elapsedMs, t)
   // Other end reasons retain elapsed time; only cancellation and failure replace it.
+  const timeoutRetry = node.data.timeoutRetry
+  const retryLabel = timeoutRetry === undefined ? undefined : t(
+    timeoutRetry.started ? 'message.timeout.retryStarted' : 'message.timeout.retryWaiting',
+    { retry: timeoutRetry.retry, maximum: timeoutRetry.maxRetries ?? '∞' },
+  )
   const label = running
-    ? duration === undefined ? t('chat.deepDiving') : t('message.turnProcess.deepDivingFor', { duration })
+    ? retryLabel ?? (duration === undefined ? t('chat.deepDiving') : t('message.turnProcess.deepDivingFor', { duration }))
     : reason === 'aborted' ? t('message.stopped')
       : reason === 'error' ? t('message.turnProcess.failed')
         : duration === undefined ? t('message.turnProcess.worked')
           : t('message.turnProcess.took', { duration })
-  const announcement = running ? t('chat.deepDiving')
+  const announcement = running ? retryLabel ?? t('chat.deepDiving')
     : reason === 'aborted' ? t('message.stopped')
       : reason === 'error' ? t('message.turnProcess.failed')
         : t('message.turnProcess.worked')

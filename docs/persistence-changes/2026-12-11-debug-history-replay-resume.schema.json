@@ -1,0 +1,189 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:debug/history-replay-intent",
+      "kind": "event",
+      "event": "debug/history-replay-intent",
+      "surface": false,
+      "digest": "d26f52552c1d7c5f9d903dab86e50a3146536af3435aa9e96526a49664d01a72",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 6,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fingerprint",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "messageCount",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 4,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay-intent"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:debug/history-replay-progress",
+      "kind": "event",
+      "event": "debug/history-replay-progress",
+      "surface": false,
+      "digest": "d9593ff4844ac55d0ec222534cb86edec569ced5499e15f7528b8549ceaddc5c",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 6,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "closedTurn",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "nextMessageIndex",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "throughSeq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 4,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay-progress"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

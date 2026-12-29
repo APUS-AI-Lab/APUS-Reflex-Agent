@@ -91,6 +91,22 @@ export interface KvUnit {
   loadAll(): Promise<{ tables: Record<string, Record<string, unknown>>; global: unknown }>
 
   /**
+   * Read a single record without materializing other records. This does not run legacy whole-unit imports.
+   * @param table - declared table name.
+   * @param key - record key; the backend applies the same key rules as for writes.
+   * @returns the stored value, or `undefined` when the record is absent.
+   */
+  getRecord(table: string, key: string): Promise<unknown>
+
+  /**
+   * Enumerate record keys without loading their values or importing legacy units.
+   * A key may still fail value validation when opened with {@link getRecord}.
+   * @param table - declared table name.
+   * @returns the stored keys in unspecified order.
+   */
+  listRecordKeys(table: string): Promise<readonly string[]>
+
+  /**
    * Upsert one record durably. Overwrite semantics: an existing key is replaced.
    * @param table - Declared table name.
    * @param key - Record key. In the `per-record` layout a key becomes a path
@@ -100,6 +116,14 @@ export interface KvUnit {
    * @returns resolution after durability.
    */
   putRecord(table: string, key: string, value: unknown): Promise<void>
+
+  /**
+   * Publish a caller-bounded group in order. On failure only a prefix may have been published;
+   * all preparation and cleanup must settle before the promise resolves or rejects.
+   * @param table - Declared table name.
+   * @param records - Ordered keys and their JSON-serializable values.
+   */
+  putRecordsOrdered?(table: string, records: readonly { key: string; value: unknown }[]): Promise<void>
 
   /**
    * Delete one record durably. Idempotent: a missing key is a no-op.
@@ -129,6 +153,12 @@ export interface KvUnit {
    * @returns resolution after durability.
    */
   setGlobal(value: unknown): Promise<void>
+
+  /**
+   * Read the global singleton without materializing any records.
+   * @returns the stored value, or `null` when never written or not declared.
+   */
+  getGlobal(): Promise<unknown>
 
   /**
    * Drain this unit's in-flight writes and release it. Idempotent.

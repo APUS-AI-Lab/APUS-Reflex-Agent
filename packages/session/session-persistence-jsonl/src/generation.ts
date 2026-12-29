@@ -202,7 +202,7 @@ export type JsonlGenerationRuntimeOverrides = Partial<Omit<JsonlGenerationIntern
 
 /** Bound generation operations used by production defaults and deterministic tests. */
 export interface JsonlGenerationRuntime {
-  readStable(path: string, signal?: AbortSignal): Promise<StablePhysicalFile>
+  readStable(path: string, signal?: AbortSignal, observed?: (bytes: number) => void): Promise<StablePhysicalFile>
   prepare(options: PrepareJsonlMigrationOptions): Promise<PreparedJsonlMigration>
   verify(
     path: string,
@@ -250,24 +250,28 @@ function identity(value: JsonlPhysicalIdentity): string {
  * instead of starving behind a continuous writer.
  * @param path - the generation file to read.
  * @param signal - optional cancellation for the stat/read work.
+ * @param observed - counts bytes read, including a discarded first read on revision drift.
  * @returns the stable bytes (or the committed prefix) and their stat identity.
  */
 export async function readStableJsonlFile(
   path: string,
   signal?: AbortSignal,
+  observed?: (bytes: number) => void,
 ): Promise<StablePhysicalFile> {
-  return defaultGenerationRuntime.readStable(path, signal)
+  return defaultGenerationRuntime.readStable(path, signal, observed)
 }
 
 async function readStableSnapshot(
   path: string,
   signal: AbortSignal | undefined,
   fs: GenerationFileSystem,
+  observed?: (bytes: number) => void,
 ): Promise<StablePhysicalFile> {
   signal?.throwIfAborted()
   let before = await fs.stat(path)
   for (let attempt = 0; ; attempt += 1) {
     const bytes = await fs.readFile(path, signal)
+    observed?.(bytes.byteLength)
     signal?.throwIfAborted()
     const after = await fs.stat(path)
     if (identity(before) === identity(after)) {
@@ -1020,7 +1024,7 @@ export function createJsonlGenerationRuntime(
 ): JsonlGenerationRuntime {
   const internals = withOverrides(overrides)
   return {
-    readStable: (path, signal) => readStableSnapshot(path, signal, internals.fs),
+    readStable: (path, signal, observed) => readStableSnapshot(path, signal, internals.fs, observed),
     prepare: options => prepareMigration(options, internals),
     verify: (path, compression, expectedId, expectedEventCount, expectedPrefix) => verifyCurrentGeneration(
       path, compression, expectedId, expectedEventCount, internals.fs, expectedPrefix,

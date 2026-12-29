@@ -5,12 +5,13 @@ import { apply, inject } from '../src/client/index.ts'
 import { SettingsSchemaService } from '../src/client/schema.ts'
 import { ConfigForms } from '../src/client/config-form.ts'
 
-function bench() {
+function bench(isLoopback = true) {
   const describeCall = vi.fn().mockResolvedValue({
     ok: true, value: { writable: true, hasDocument: true, namespaces: [] },
   })
   const ctx = new Context()
   const remote = new TestRemote(ctx, { settings: { describe: describeCall } })
+  remote.$host = { home: undefined, isLoopback }
   return { ctx, describeCall, remote, fiber: ctx.plugin({ inject: [...inject], apply }) }
 }
 
@@ -31,6 +32,16 @@ describe('settings domain base plugin', () => {
     await vi.waitFor(() => { expect(describeCall).toHaveBeenCalledTimes(2) })
     ctx.emit('connection/reset')
     await vi.waitFor(() => { expect(describeCall).toHaveBeenCalledTimes(3) })
+  })
+
+  it('reads Host settings from an authenticated non-loopback page too', async () => {
+    const { ctx, describeCall, fiber } = bench(false)
+    await fiber.await()
+    expect(fiber.ctx.configForms.describe().getSnapshot().status).not.toBe('unavailable')
+    await vi.waitFor(() => { expect(describeCall).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(fiber.ctx.configForms.describe().getSnapshot().status).toBe('ready') })
+    expect(fiber.ctx.configForms.get('ui-test').getSnapshot().mode).toBe('host')
+    expect(ctx.get('configForms')).toBeInstanceOf(ConfigForms)
   })
 
   it('fiber disposal retires the service and its invalidation subscriptions', async () => {

@@ -1,0 +1,19 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../../vendor/schemastery" },
+    { "path": "../../compaction/compaction" },
+    { "path": "../../core/session" },
+    { "path": "../session-persistence" },
+    { "path": "../../session-query/session-query" },
+    { "path": "../session-telemetry" },
+    { "path": "../../storage/storage" },
+    { "path": "../../storage/storage-json" }
+  ]
+}

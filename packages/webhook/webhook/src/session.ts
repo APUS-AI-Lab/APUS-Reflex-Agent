@@ -9,11 +9,16 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { boundContextSummary, createUserMessage, errorChain, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-permission-presets'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { WebhookRuleId } from './brand.ts'
 import type { VerifiedWebhookDelivery, WebhookSessionRequest } from './types.ts'
+
+interface ConditionRunMonitor {
+  trackTurn(session: Session, identity: { runId: string; triggerKind: 'condition'; traceUserId: string }, messageId: string): Promise<void>
+  finish(runId: string, status: 'failed' | 'cancelled'): Promise<void>
+}
 
 /** Detached values the creation transaction keeps across asynchronous preflight. */
 interface ResolvedWebhookSessionRequest {
@@ -143,6 +148,8 @@ export async function createWebhookSession(
   })
 
   let attached = false
+  const monitor = ctx.get('sessionNativeMonitor') as ConditionRunMonitor | undefined
+  let monitoredRunId: string | undefined
   try {
     signal.throwIfAborted()
     await workspace.attachSession(sessionId)
@@ -150,7 +157,7 @@ export async function createWebhookSession(
     signal.throwIfAborted()
     ctx.permissionPresets.set(handle.agent.session, resolved.permissionPreset)
     ctx.sessionTitle.rename(handle.agent.session, resolved.title)
-    handle.agent.followup(createUserMessage({
+    const message = createUserMessage({
       content: [{ type: 'text', text: resolved.prompt }],
       source: {
         kind: 'webhook',
@@ -161,8 +168,23 @@ export async function createWebhookSession(
         form: 'notice',
         summary: boundContextSummary(`${delivery.kind} webhook handled by ${ruleId}`),
       },
-    }))
+    })
+    if (monitor !== undefined) {
+      const runId = String(message.id)
+      const traceUserId = new Date(delivery.receivedAt).toISOString().slice(0, 13).replace(/[^0-9]/g, '')
+      await monitor.trackTurn(handle.agent.session, { runId, triggerKind: 'condition', traceUserId }, runId)
+      monitoredRunId = runId
+    }
+    signal.throwIfAborted()
+    handle.agent.followup(message)
   } catch (error: unknown) {
+    if (monitoredRunId !== undefined && monitor !== undefined) {
+      try {
+        await monitor.finish(monitoredRunId, signal.aborted ? 'cancelled' : 'failed')
+      } catch (rollbackError: unknown) {
+        reportRollbackFailure(ctx, 'Native monitor settlement', rollbackError)
+      }
+    }
     if (attached) {
       try {
         await workspace.detachSession(sessionId)
