@@ -126,6 +126,20 @@ function sourceOf(session: Session, record: MemoryRecord): AssistantSource | und
   return source
 }
 
+/** Verify a category-only assistant record against the visible, completed step that admitted it.
+ * @param session - Current owner of the indexed source.
+ * @param record - Same-session record with a matching category and SQLite revision.
+ * @returns Whether the admitted text still matches the unmodified assistant message.
+ */
+export function matchesAssistantSource(session: Session, record: MemoryRecord): boolean {
+  const source = sourceOf(session, record)
+  if (!source || !isDeepStrictEqual(session.deriveEventMessage(source.reply), source.reply.data.message)) return false
+  const blocks = source.reply.data.message.content
+  if (blocks.some(block => block.type !== 'text')) return false
+  const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim()
+  return executionRecordContent(text.slice(0, MAX_EXECUTION_CANDIDATE_CHARS)) === record.content
+}
+
 /** Locate the preceding human question without exposing its text or granting access to it.
  * @param session - Current session.
  * @param record - An independently authorized record in the current revision.

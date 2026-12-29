@@ -63,12 +63,24 @@ export interface IndexWrite {
   readonly sources: readonly [IndexSource, ...IndexSource[]]
 }
 
+/** A verified, immutable SQLite snapshot. Only the host may supply the file and scope grants. */
+export interface HistoryIndexBase {
+  readonly path: string
+  readonly sha256: string
+  readonly sourceSessionId: string
+  readonly sessionId: string
+  /** Pairs of original and branch-local scope keys. */
+  readonly scopes: readonly (readonly [string, string])[]
+}
+
 /** Authorized corpus and optional source location for one query. */
 export interface SnapshotSelector {
   readonly userPartition: string
   readonly algorithmVersion: string
   /** SQLite file backing this derived snapshot; supplied by deployment configuration, never by query text. */
   readonly indexPath: string
+  /** Optional read-only history; indexPath always identifies the private database. */
+  readonly historyBase?: HistoryIndexBase
   readonly scopes: readonly string[]
   readonly snapshotVersion?: number
   /** Scoped input identity at snapshotVersion. Without it the worker requires exact global version equality. */

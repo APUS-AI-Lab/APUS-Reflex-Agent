@@ -13,6 +13,7 @@ import {
   SESSION_FORMAT_VERSION,
   KNOWN_SESSION_EVENT_TYPES,
   SessionLogOffset,
+  SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type {
   SessionEvent,
@@ -346,8 +347,35 @@ function refuseForeignFormatVersion(parsed: object): void {
   )
 }
 
+/** Physical storage reference, separate from the Session header and logical event vocabulary. */
+export interface HistoryPrefix {
+  readonly throughSeq: SessionSeq
+  readonly prefixSha256: string
+}
+
+/**
+ * Decode only the optional JSONL storage wrapper. The catalog still validates the enclosed Session header.
+ * @param value - Parsed first physical row.
+ * @returns A Session header candidate and, only for a reference-backed fork, its required prefix.
+ */
+export function unwrapHistoryHeader(value: unknown): { header: unknown; prefix?: HistoryPrefix } {
+  if (!value || typeof value !== 'object' || !('jsonlHistoryFork' in value)) return { header: value }
+  if (value.jsonlHistoryFork !== 1 || Object.keys(value).length !== 4 || !('header' in value)
+    || !isHeaderLine(value.header) || !value.header.isSeeded || !value.header.parentSession
+    || value.header.parentSession === value.header.id || value.header.version !== SESSION_FORMAT_VERSION
+    || !('throughSeq' in value) || typeof value.throughSeq !== 'number' || value.throughSeq >= Number.MAX_SAFE_INTEGER
+    || !('prefixSha256' in value) || typeof value.prefixSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.prefixSha256)) {
+    throw new Error('invalid JSONL history fork reference')
+  }
+  return { header: value.header, prefix: { throughSeq: SessionSeq(value.throughSeq), prefixSha256: value.prefixSha256 } }
+}
+
 /** Parse one complete header record supplied independently from event rows. */
-function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
+function parseHeaderRecord(record: Buffer): {
+  readonly meta: SessionHeader
+  readonly restore: SessionFormatRestore
+  readonly prefix?: HistoryPrefix
+} {
   if (record.length === 0 || record.at(-1) !== 0x0A || record.indexOf(0x0A) !== record.length - 1) {
     throw new Error('empty or header-less session log')
   }
@@ -357,6 +385,8 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
   } catch {
     throw new Error('corrupt session log: header line is not valid JSON')
   }
+  const { header, prefix } = unwrapHistoryHeader(parsed)
+  parsed = header
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('corrupt session log: first line is not a JSON object')
   }
@@ -375,7 +405,7 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
     /* v8 ignore next -- isHeaderLine matches the current codec; this preserves classification if it tightens. */
     throw new Error('corrupt session log: first line is not a session header')
   }
-  return { meta: fromHeaderLine(parsed).meta, restore }
+  return { meta: fromHeaderLine(parsed).meta, restore, ...(prefix && { prefix }) }
 }
 
 /**
@@ -385,7 +415,9 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
  * copied because a decoder may reuse its output buffer after `write()` returns.
  */
 export class SessionLogScanner {
-  private readonly meta: SessionHeader
+  readonly meta: SessionHeader
+  readonly prefix: HistoryPrefix | undefined
+  private inherited = false
   private readonly restore: SessionFormatRestore
   private eventCount = 0
   private fragments: Buffer[] = []
@@ -406,9 +438,23 @@ export class SessionLogScanner {
   ) {
     const parsed = parseHeaderRecord(headerRecord)
     this.meta = parsed.meta
+    this.prefix = parsed.prefix
     this.restore = parsed.restore
     this.inputBytes = headerRecord.length
     this.committedBytes = headerRecord.length
+  }
+
+  /**
+   * Feed the exact verified, frozen logical source prefix without advancing the child's physical byte cursor.
+   * @param events - Independently validated source log; no rows past the bound cut are consumed.
+   */
+  inherit(events: readonly SessionEvent[]): void {
+    if (!this.prefix || this.eventCount || this.finished || events.length <= this.prefix.throughSeq) {
+      throw new Error('missing or misplaced JSONL history prefix')
+    }
+    for (let index = 0; index <= this.prefix.throughSeq; index++) this.restore.decodeRow(events[index])
+    this.eventCount = Number(this.prefix.throughSeq) + 1
+    this.inherited = true
   }
 
   /**
@@ -474,6 +520,9 @@ export class SessionLogScanner {
    */
   snapshot(): SessionLogScan {
     const artifact = this.restore.finish()
+    if (this.prefix && (!this.inherited || artifact.inheritedEventCount !== Number(this.prefix.throughSeq) + 1)) {
+      throw new Error('JSONL history prefix does not match the inherited marker')
+    }
     assertV6Relationships(artifact, KNOWN_SESSION_EVENT_TYPES)
     return {
       meta: this.meta,

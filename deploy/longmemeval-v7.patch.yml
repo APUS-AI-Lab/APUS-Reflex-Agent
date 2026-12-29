@@ -45,12 +45,14 @@
     evidenceCoverageMode: active
     evidencePlan:
       mode: active
+      groupedEvidence: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE !== "0"'
+      disabledEnhancements: !!js 'process.env.CONTINUUM_DISABLED_ENHANCEMENTS?.split(",").map(value => value.trim()).filter(Boolean)'
       verifyPremises: !!js 'process.env.CONTINUUM_VERIFY_PREMISES !== "0"'
       supplementalCues: !!js 'process.env.CONTINUUM_SUPPLEMENTAL_CUES === "1"'
-      scanRefs: 200
+      scanRefs: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE === "0" ? 200 : 512'
       pointBudget: 16
       maxRetainedRefs: 200
-      pageRows: 128
+      pageRows: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE === "0" ? 128 : 200'
     workContext:
       mode: active
       maxRefs: 128
@@ -80,6 +82,7 @@
       mode: active
       maxQuestions: 128
       maxWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_WORK_MAX_WAIT_MS ?? 4000)'
+      historyWaitMs: !!js 'Number(process.env.CONTINUUM_JEV_HISTORY_MAX_WAIT_MS ?? 60000)'
       logOdds: 2
       ruleVersion: work-v1
     recallPacing: !!js 'process.env.APUS_LONG_TASK === "1" ? ({ initialMs: 45000, refillMs: 600, minimumMs: 12000 }) : undefined'
@@ -97,7 +100,7 @@
     evidenceSelection: true
     protectLexicalRecall: true
     minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'
-    recallTimeoutMs: 360000
+    recallTimeoutMs: 450000
     timeoutMs: 180000
     maxRequestBytes: 131072
     privacyPolicy:

@@ -6,8 +6,10 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import type { RecallBudgetKey, RecallBudgets } from './context.ts'
 import { executionRecordContent, MAX_EXECUTION_RECORD_CHARS } from './source-excerpt.ts'
+import { historyQuote } from './retrieval.ts'
+import { evidenceTerms } from './evidence-recall.ts'
 import { LookupProgress } from './lookup-budget.ts'
-import type { WorkEvidence } from './persistence.ts'
+import type { WorkJudgement } from './persistence.ts'
 import type { WorkPlan } from './request-history.ts'
 
 export interface WorkSettings {
@@ -30,7 +32,9 @@ export interface WorkSettings {
 
 const presets = {
   maxExcerptBytes: [1024, 2048, 8192], maxTotalBytes: [32768, 131072, 262144], lookupLimit: [8, 32, 128],
-  maxSourceReads: [2, 4, 16], maxQueryPairs: [1, 4, 16], maxHistoryLookupSteps: [4, 12, 24],
+  maxGroupMembers: [2, 4, 16], maxGroupBytes: [512, 8192, 32768], maxLinkDepth: [1, 2, 4],
+  maxPointQuestions: [8, 16, 16], maxScanRefs: [32, 200, 512], maxRankRows: [32, 512, 1024], maxDeliveryRows: [4, 128, 200],
+  maxEvidenceGroups: [1, 8, 16], maxSourceReads: [2, 4, 16], maxQueryPairs: [1, 4, 16], maxHistoryLookupSteps: [4, 12, 24],
   memorySearchLimit: [4, 12, 24], maxStalledLookups: [1, 3, 5], maxRefs: [32, 128, 512], maxBytes: [4096, 16384, 65536],
 } as const satisfies Record<RecallBudgetKey, readonly [number, number, number]>
 
@@ -205,6 +209,8 @@ export interface WorkGroup {
   readonly failed?: boolean
   readonly repeatedLookup?: boolean
   readonly resultCandidate?: boolean
+  readonly replayRound?: boolean
+  readonly jointEvidence?: boolean
   readonly readEvidence?: () => boolean
   readonly taskEvidence?: boolean
   readonly taskRole?: string
@@ -415,12 +421,46 @@ export function prepareWork(state: WorkState, messages: readonly Message[], sett
  * @param plan - Eligible original groups.
  * @param messages - Current message surface.
  * @param maxBytes - Combined UTF-8 candidate limit.
+ * @param query - Active user question, used to locate original passages for the decision.
  * @returns Complete bounded quotes with their original identifiers.
  */
-export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes: number) {
+export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes: number, query = '') {
+  const terms = [...evidenceTerms(query)].sort((a, b) => b.length - a.length)
   const byId = new Map<string, Message>(messages.map(message => [message.id, message]))
-  const rows: { ids: readonly string[]; text: string }[] = []
+  const rows: { ids: readonly string[]; text: string; replayRound?: boolean; jointEvidence?: boolean }[] = []
+  const imported = plan.groups.filter(group => group.replayRound)
+  const reserved = Math.floor(maxBytes * imported.length / Math.max(1, plan.groups.length))
+  const historyRows: typeof rows = []
+  const weights = imported.map(group => group.ids.map((id) => {
+    const m = byId.get(id)
+    return m?.role === 'user' ? 2 : 1
+  }))
+  let slots = weights.flat().reduce<number>((total, w) => total + w, 0)
+  let left = reserved
+  for (const [index, group] of imported.entries()) {
+    if (!group.readEvidence?.()) continue
+    const lines: string[] = []
+    for (const [member, id] of group.ids.entries()) {
+      const message = byId.get(id)
+      if (!message || (message.role !== 'user' && message.role !== 'assistant')) break
+      const value = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ')
+      const weight = weights[index]?.[member] ?? 1
+      const width = Math.floor(left * weight / Math.max(1, slots)) - 1
+      slots -= weight
+      const prefix = `${message.role}: `
+      const text = historyQuote(value, terms, width - prefix.length)
+      // A legitimate empty native message still belongs to the round. Never substitute for clipped nonempty text.
+      if (!text.trim() && (value.trim() || width < prefix.length)) break
+      lines.push(prefix + text)
+      left -= prefix.length + Buffer.byteLength(text) + 1
+    }
+    if (lines.length !== group.ids.length) continue
+    const text = lines.join('\n')
+    historyRows.push({ ids: group.ids, text, replayRound: true })
+    maxBytes -= Buffer.byteLength(text)
+  }
   for (const group of plan.groups) {
+    if (group.replayRound) continue
     if (group.readEvidence && !group.readEvidence()) continue
     const quotes: string[] = []
     const ids = new Set<string>()
@@ -447,10 +487,10 @@ export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes:
     const text = quotes.join('\n')
     const bytes = Buffer.byteLength(text)
     if (bytes > maxBytes) continue
-    rows.push({ ids: group.ids, text })
+    rows.push({ ids: group.ids, text, ...(group.jointEvidence ? { jointEvidence: true } : {}) })
     maxBytes -= bytes
   }
-  return rows
+  return [...rows, ...historyRows]
 }
 
 /** Offer a check at an observed failure, a post-change inspection or a repeated observation without requiring a new vote.
@@ -492,12 +532,24 @@ export function taskProgress(plan: WorkPlan): { plan: WorkPlan; notice: UserMess
  * @param advice - Whether to surface decision-specific gaps.
  * @returns Updated priorities and an optional source-dependent notice.
  */
-export function applyWorkAnswers(plan: WorkPlan, evidence: WorkEvidence, advice: boolean): { plan: WorkPlan; notice?: UserMessage } {
+export function applyWorkAnswers(plan: WorkPlan, evidence: WorkJudgement, advice: boolean): { plan: WorkPlan; notice?: UserMessage } {
   const labels = evidence.labels
   if (!labels || labels.length !== evidence.groups.length) return { plan }
   const byGroup = new Map(evidence.groups.map((ids, i) => [JSON.stringify(ids), labels[i]]))
   const matches = plan.groups.filter(g => byGroup.has(JSON.stringify(g.ids)))
   if (byGroup.size !== labels.length || matches.length !== labels.length) return { plan }
+  // A later work receipt must not erase an independent settled window of history.
+  if (plan.evidence && plan.evidence !== evidence && plan.groups.some(g => g.replayRound || g.jointEvidence)) {
+    const historyVotes = [...plan.historyVotes ?? [], plan.evidence].flatMap((previous) => {
+      if (previous.phase !== 'settled' || previous.labels?.length !== previous.groups.length) return []
+      // Preserve the ballot's positions. A joint vote still needs its tag on every member at projection time.
+      const masked = previous.groups.map(ids => byGroup.has(JSON.stringify(ids)))
+      if (!masked.some(Boolean)) return [previous]
+      const labels = previous.labels.map((tags, i) => masked[i] ? [] : tags)
+      return labels.some(tags => tags.length) ? [{ ...previous, labels }] : []
+    })
+    plan = { ...plan, historyVotes }
+  }
   const gaps = new Set<string>()
   const sources: string[] = []
   const groups = plan.groups.map((group) => {

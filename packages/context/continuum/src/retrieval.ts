@@ -400,6 +400,23 @@ function excerptRange(content: PreparedContent, maxBytes: number): { start: numb
   return { start: offsets[start] as number, end: offsets[end] as number }
 }
 
+/** Quote an actual range around a query match or discriminating tail, never a generated summary.
+ * @param value - Authorized message text without its role marker.
+ * @param terms - Query terms in descending specificity.
+ * @param bytes - Available bytes including omission markers.
+ * @returns A contiguous excerpt on code point boundaries.
+ */
+export function historyQuote(value: string, terms: readonly string[], bytes: number): string {
+  if (bytes < 1) return ''
+  if (utf8Bytes(value) <= bytes) return value
+  const lower = value.toLowerCase()
+  const term = terms.find(t => lower.includes(t))
+  const prepared = term ? prepareContent(value, [term]) : anchoredContent(value, { start: value.length - 1, end: value.length })
+  const range = excerptRange(prepared, bytes - 6)
+  if (!range) return ''
+  return (range.start ? '…' : '') + value.slice(range.start, range.end) + (range.end < value.length ? '…' : '')
+}
+
 /** Prepare a byte-bounded excerpt for a record ranked outside legacy lexical recall.
  * @param record - Authorized, active record in the read snapshot.
  * @param score - Score already assigned by the independent route, not by the legacy tokenizer.

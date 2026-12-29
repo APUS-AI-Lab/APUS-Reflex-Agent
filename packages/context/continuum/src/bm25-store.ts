@@ -13,7 +13,8 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
-import type { MemoryTagProjection, DocumentContribution, IndexSource, IndexWrite, RecordKey, WindowOrder } from './bm25-types.ts'
+import type { MemoryTagProjection, DocumentContribution, HistoryIndexBase, IndexSource, IndexWrite, RecordKey, WindowOrder } from './bm25-types.ts'
+import { assertHistoryUnchanged, assertPrivateDelta, attachHistoryIndex } from './bm25-overlay.ts'
 import type { MemoryId } from './records.ts'
 import { Bm25StoreError, ensureUser, openBm25Database, type Bm25JournalMode } from './bm25-schema.ts'
 
@@ -36,6 +37,8 @@ export interface Bm25WriteResult {
 export interface Bm25StoreOptions {
   /** Offload snapshot, candidate source and tag queries to one ordered read-only connection. */
   readonly threadedReads?: boolean
+  /** Private stores may read a host-authorized immutable prefix alongside the delta. */
+  readonly historyBase?: HistoryIndexBase
   readonly userPartition: string
   readonly algorithm: Bm25AlgorithmVersions
   readonly path: string
@@ -205,7 +208,9 @@ function fatalTransactionError(cause: unknown): Bm25StoreError {
  * version failures before the first write.
  */
 export class ContinuumMemoryIndexStore {
-  private readonly options: Required<Bm25StoreOptions>
+  private readonly options: Required<Omit<Bm25StoreOptions, 'historyBase'>> & Pick<Bm25StoreOptions, 'historyBase'>
+  private readonly delta: 'main.' | ''
+  private historyIdentity?: string
   private readonly clock: Clock
   private db: DatabaseSync | undefined
   private readonly termWrites = new Map<number, { postings: StatementSync; frequencies: StatementSync }>()
@@ -227,9 +232,11 @@ export class ContinuumMemoryIndexStore {
    * @param clock - wall clock used for checkpoints; defaults to `Date.now`.
    */
   constructor(options: Bm25StoreOptions, clock?: Clock) {
+    this.delta = options.historyBase ? 'main.' : ''
     this.options = {
       path: options.path,
       threadedReads: options.threadedReads ?? false,
+      ...(options.historyBase ? { historyBase: structuredClone(options.historyBase) } : {}),
       userPartition: options.userPartition,
       algorithm: { algorithmVersion: options.algorithm.algorithmVersion, unicodeVersion: options.algorithm.unicodeVersion,
         regexVersion: options.algorithm.regexVersion },
@@ -266,6 +273,7 @@ export class ContinuumMemoryIndexStore {
   async open(): Promise<Bm25UserState> {
     if (this.closed) throw closedError()
     if (this.db !== undefined) return this.readUserState()
+    if (this.options.historyBase) await assertPrivateDelta(this.options.path, this.options.historyBase)
     const db = await openBm25Database(this.options.path, {
       journalMode: this.options.journalMode,
       busyTimeoutMs: this.options.busyTimeoutMs,
@@ -279,6 +287,9 @@ export class ContinuumMemoryIndexStore {
       } catch (error) {
         db.exec('ROLLBACK')
         throw error
+      }
+      if (this.options.historyBase) {
+        this.historyIdentity = await attachHistoryIndex(db, this.options.historyBase, this.options.userPartition)
       }
       this.db = db
       return state
@@ -427,7 +438,9 @@ export class ContinuumMemoryIndexStore {
           ? `import { register } from ${JSON.stringify(pathToFileURL(createRequire(url).resolve('tsx/esm/api')).href)}; register();` : ''
         const source = `${loader} await import(${JSON.stringify(url)})`
         const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
-          execArgv: [], workerData: { continuumSnapshot: true, options: { ...this.options, threadedReads: false } },
+          execArgv: [], workerData: {
+            continuumSnapshot: true, options: { ...this.options, threadedReads: false }, historyIdentity: this.historyIdentity,
+          },
         })
         worker.on('exit', () => { if (this.snapshotWorker === worker) this.snapshotWorker = undefined })
         this.snapshotWorker = worker
@@ -471,10 +484,13 @@ export class ContinuumMemoryIndexStore {
   static async serveSnapshotReader(): Promise<void> {
     const port = parentPort
     if (isMainThread || !port) throw new Error('Snapshot reads require an index worker')
-    const { options } = workerData as { options: Bm25StoreOptions }
+    const { options, historyIdentity } = workerData as { options: Bm25StoreOptions; historyIdentity?: string }
     const store = new ContinuumMemoryIndexStore(options)
     const { DatabaseSync } = await import('node:sqlite')
     store.db = new DatabaseSync(options.path, { readOnly: true })
+    if (options.historyBase) {
+      store.historyIdentity = await attachHistoryIndex(store.db, options.historyBase, options.userPartition, historyIdentity)
+    }
     port.on('message', (query: ReaderQuery) => {
       const result = query.kind === 'snapshot' ? store.readScopedQueryState(query.scopes)
         : query.kind === 'sources' ? store.readSources(query.scopes, query.keys)
@@ -864,7 +880,10 @@ export class ContinuumMemoryIndexStore {
 
   private async ensureOpen(): Promise<DatabaseSync> {
     if (this.closed) throw closedError()
-    if (this.db !== undefined) return this.db
+    if (this.db !== undefined) {
+      if (this.options.historyBase) await assertHistoryUnchanged(this.options.historyBase, this.historyIdentity)
+      return this.requireDb(closedError)
+    }
     await this.open()
     return this.requireDb(closedError)
   }
@@ -903,10 +922,10 @@ export class ContinuumMemoryIndexStore {
   private applyCreate(write: IndexWrite, contribution: DocumentContribution, verify?: () => boolean): Bm25WriteResult {
     this.assertWriteUser(write)
     this.assertContributionVersions(contribution)
-    const dedupKey = dedupKeyFor(write)
     const db = this.requireDb()
     return this.transact(db, () => {
       requireCurrent(verify)
+      const dedupKey = this.createDedupKey(db, write)
       const result = this.createDocument(db, write, contribution, dedupKey)
       if (!verify) return result
       const repaired = this.verifySources(db, write, dedupKey)
@@ -914,6 +933,21 @@ export class ContinuumMemoryIndexStore {
       return repaired && result.deduplicated
         ? { ...result, snapshotVersion: this.bumpSnapshot(db, undefined, undefined) } : result
     })
+  }
+
+  /** A repeated inherited fact still has its original scope and source session in the durable dedup key. */
+  private createDedupKey(db: DatabaseSync, write: IndexWrite): string {
+    const base = this.options.historyBase
+    if (base) {
+      const original = base.scopes.find(([, target]) => target === write.record.scope)?.[0]
+      if (original) {
+        const inherited = sourceDedupKey(write, original, base.sourceSessionId)
+        if (db.prepare(`
+          SELECT 1 FROM bm25_documents WHERE user_id=? AND scope=? AND dedup_key=? AND status='active'
+        `).get(write.userPartition, write.record.scope, inherited)) return inherited
+      }
+    }
+    return dedupKeyFor(write)
   }
 
   private createDocument(db: DatabaseSync, write: IndexWrite, contribution: DocumentContribution, dedupKey: string): Bm25WriteResult {
@@ -1054,10 +1088,14 @@ export class ContinuumMemoryIndexStore {
       const checkpointId = this.checkpointId(write)
       this.insertCheckpoint(db, write, contribution, dedupKey, checkpointId)
       if (contribution !== undefined && write.record.status === 'active') this.preserveRetiredRevision(db, write, previous)
-      this.deductPrevious(db, previous, contribution === undefined ? 'deactivated' : 'superseded')
+      if (!this.options.historyBase || db.prepare(`
+        SELECT 1 FROM ${this.delta}bm25_documents WHERE user_id = ? AND record_id = ? AND revision = ?
+      `).get(this.options.userPartition, previous.recordId, previous.revision)) {
+        this.deductPrevious(db, previous, contribution === undefined ? 'deactivated' : 'superseded')
+      }
       if (contribution === undefined) {
         db.prepare(`
-          INSERT INTO bm25_documents (
+          INSERT INTO ${this.delta}bm25_documents (
             user_id, scope, algorithm_version, record_id, revision, kind, status, dedup_key,
             write_id, attempt_id, origin, complete, unexamined_json,
             len_2, len_3, len_4, len_5, len_6, len_7, len_8, supersedes, created_at
@@ -1097,7 +1135,7 @@ export class ContinuumMemoryIndexStore {
           'not-found',
         )
       }
-      if (verify && (row['status'] !== 'active' || row['scope'] !== projection.scope || row['complete'] !== 1
+      if ((verify || this.options.historyBase) && (row['status'] !== 'active' || row['scope'] !== projection.scope || row['complete'] !== 1
         || row['algorithm_version'] !== this.options.algorithm.algorithmVersion || !projection.complete)) {
         throw new Bm25StoreError('Tags require a complete active document in the same scope', 'active-conflict')
       }
@@ -1109,11 +1147,11 @@ export class ContinuumMemoryIndexStore {
         if (prior && !matches(prior)) throw new Bm25StoreError('Stored classification differs from this replay', 'version-mismatch')
         if (prior) return { snapshotVersion: this.readUserState().snapshotVersion }
       } else {
-        db.prepare('DELETE FROM bm25_tags WHERE user_id = ? AND record_id = ? AND revision = ?')
+        db.prepare(`DELETE FROM ${this.delta}bm25_tags WHERE user_id = ? AND record_id = ? AND revision = ?`)
           .run(this.options.userPartition, projection.key.recordId, projection.key.revision)
       }
       const insert = () => db.prepare(`
-        INSERT INTO bm25_tags (user_id, scope, record_id, revision, taxonomy_hash, taxonomy_version, tags_json, complete)
+        INSERT INTO ${this.delta}bm25_tags (user_id, scope, record_id, revision, taxonomy_hash, taxonomy_version, tags_json, complete)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         this.options.userPartition, projection.scope, projection.key.recordId, projection.key.revision,
@@ -1255,6 +1293,12 @@ export class ContinuumMemoryIndexStore {
   }
 
   private assertWriteUser(write: IndexWrite): void {
+    const base = this.options.historyBase
+    if (base && (!base.scopes.some(([, target]) => target === write.record.scope)
+      || write.sources.some(source => source.sessionId !== base.sessionId)
+      || write.record.sourceRefs.some(source => source.sessionId !== base.sessionId))) {
+      throw new Bm25StoreError('Write does not belong to this history branch', 'identity-mismatch')
+    }
     if (write.userPartition !== this.options.userPartition) {
       throw new Bm25StoreError(
         `write for user "${write.userPartition}" cannot enter the store for "${this.options.userPartition}"`,
@@ -1407,7 +1451,7 @@ export class ContinuumMemoryIndexStore {
     dedupKey: string,
   ): void {
     db.prepare(`
-      INSERT INTO bm25_documents (
+      INSERT INTO ${this.delta}bm25_documents (
         user_id, scope, algorithm_version, record_id, revision, kind, status, dedup_key,
         write_id, attempt_id, origin, complete, unexamined_json,
         len_2, len_3, len_4, len_5, len_6, len_7, len_8, supersedes, created_at
@@ -1431,7 +1475,7 @@ export class ContinuumMemoryIndexStore {
       }
     }
     db.prepare(`
-      INSERT INTO bm25_corpus (
+      INSERT INTO ${this.delta}bm25_corpus (
         user_id, scope, algorithm_version, document_count,
         total_len_2, total_len_3, total_len_4, total_len_5, total_len_6, total_len_7, total_len_8
       ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
@@ -1459,12 +1503,12 @@ export class ContinuumMemoryIndexStore {
       if (!statements) {
         statements = {
           postings: db.prepare(`
-            INSERT INTO bm25_postings (
+            INSERT INTO ${this.delta}bm25_postings (
               user_id, scope, algorithm_version, window_order, term, record_id, revision, tf, spans_json
             ) VALUES ${Array(count).fill('(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
           `),
           frequencies: db.prepare(`
-            INSERT INTO bm25_doc_freq (user_id, scope, algorithm_version, window_order, term, document_count)
+            INSERT INTO ${this.delta}bm25_doc_freq (user_id, scope, algorithm_version, window_order, term, document_count)
             VALUES ${Array(count).fill('(?, ?, ?, ?, ?, 1)').join(', ')}
             ON CONFLICT(user_id, scope, algorithm_version, window_order, term)
             DO UPDATE SET document_count = document_count + 1
@@ -1493,7 +1537,7 @@ export class ContinuumMemoryIndexStore {
   private preserveRetiredRevision(db: DatabaseSync, write: IndexWrite, previous: RecordKey): void {
     const retiredRevision = previous.revision + 1
     db.prepare(`
-      INSERT INTO bm25_documents (
+      INSERT INTO ${this.delta}bm25_documents (
         user_id, scope, algorithm_version, record_id, revision, kind, status, dedup_key,
         write_id, attempt_id, origin, complete, unexamined_json,
         len_2, len_3, len_4, len_5, len_6, len_7, len_8, supersedes, created_at
@@ -1507,7 +1551,7 @@ export class ContinuumMemoryIndexStore {
       this.clock.now(), this.options.userPartition, previous.recordId, previous.revision,
     )
     db.prepare(`
-      INSERT INTO bm25_sources (
+      INSERT INTO ${this.delta}bm25_sources (
         user_id, scope, record_id, revision, ordinal, session_id, event_seq, time,
         turn, step, root_session_id, partition
       )
@@ -1521,7 +1565,7 @@ export class ContinuumMemoryIndexStore {
     const document = db.prepare(`
       SELECT scope, algorithm_version,
              len_2, len_3, len_4, len_5, len_6, len_7, len_8
-      FROM bm25_documents
+      FROM ${this.delta}bm25_documents
       WHERE user_id = ? AND record_id = ? AND revision = ?
     `).get(this.options.userPartition, previous.recordId, previous.revision) as {
       scope: string
@@ -1535,11 +1579,9 @@ export class ContinuumMemoryIndexStore {
       len_8: number
     }
     const stats = db.prepare(`
-      SELECT document_count FROM bm25_corpus
+      SELECT document_count FROM ${this.delta}bm25_corpus
       WHERE user_id = ? AND scope = ? AND algorithm_version = ?
-    `).get(this.options.userPartition, document.scope, document.algorithm_version) as {
-      document_count: number
-    } | undefined
+    `).get(this.options.userPartition, document.scope, document.algorithm_version)
     if (stats === undefined) {
       throw new Bm25StoreError(
         `corpus statistics for scope "${document.scope}" are missing`,
@@ -1551,14 +1593,14 @@ export class ContinuumMemoryIndexStore {
       document.len_6, document.len_7, document.len_8,
     ]
     const postings = db.prepare(`
-      SELECT window_order, term FROM bm25_postings
+      SELECT window_order, term FROM ${this.delta}bm25_postings
       WHERE user_id = ? AND record_id = ? AND revision = ?
     `).all(this.options.userPartition, previous.recordId, previous.revision) as Array<{
       window_order: number
       term: string
     }>
     db.prepare(`
-      UPDATE bm25_corpus
+      UPDATE ${this.delta}bm25_corpus
       SET document_count = document_count - 1,
           total_len_2 = total_len_2 - ?, total_len_3 = total_len_3 - ?,
           total_len_4 = total_len_4 - ?, total_len_5 = total_len_5 - ?,
@@ -1571,7 +1613,7 @@ export class ContinuumMemoryIndexStore {
     const left = db.prepare(`
       SELECT document_count, total_len_2, total_len_3, total_len_4, total_len_5,
              total_len_6, total_len_7, total_len_8
-      FROM bm25_corpus
+      FROM ${this.delta}bm25_corpus
       WHERE user_id = ? AND scope = ? AND algorithm_version = ?
     `).get(this.options.userPartition, document.scope, document.algorithm_version) as {
       document_count: number
@@ -1589,11 +1631,11 @@ export class ContinuumMemoryIndexStore {
       throw new Bm25StoreError(`deduction made corpus statistics negative in scope "${document.scope}"`, 'corrupt')
     }
     const decrementFrequency = db.prepare(`
-      UPDATE bm25_doc_freq SET document_count = document_count - 1
+      UPDATE ${this.delta}bm25_doc_freq SET document_count = document_count - 1
       WHERE user_id = ? AND scope = ? AND algorithm_version = ? AND window_order = ? AND term = ?
     `)
     const deletePosting = db.prepare(`
-      DELETE FROM bm25_postings
+      DELETE FROM ${this.delta}bm25_postings
       WHERE user_id = ? AND record_id = ? AND revision = ? AND window_order = ? AND term = ?
     `)
     for (const posting of postings) {
@@ -1601,22 +1643,22 @@ export class ContinuumMemoryIndexStore {
       deletePosting.run(this.options.userPartition, previous.recordId, previous.revision, posting.window_order, posting.term)
     }
     db.prepare(`
-      DELETE FROM bm25_doc_freq
+      DELETE FROM ${this.delta}bm25_doc_freq
       WHERE user_id = ? AND scope = ? AND algorithm_version = ? AND document_count <= 0
     `).run(this.options.userPartition, document.scope, document.algorithm_version)
-    db.prepare('DELETE FROM bm25_sources WHERE user_id = ? AND record_id = ? AND revision = ?')
+    db.prepare(`DELETE FROM ${this.delta}bm25_sources WHERE user_id = ? AND record_id = ? AND revision = ?`)
       .run(this.options.userPartition, previous.recordId, previous.revision)
-    db.prepare('DELETE FROM bm25_tags WHERE user_id = ? AND record_id = ? AND revision = ?')
+    db.prepare(`DELETE FROM ${this.delta}bm25_tags WHERE user_id = ? AND record_id = ? AND revision = ?`)
       .run(this.options.userPartition, previous.recordId, previous.revision)
     db.prepare(`
-      UPDATE bm25_documents SET status = ?
+      UPDATE ${this.delta}bm25_documents SET status = ?
       WHERE user_id = ? AND record_id = ? AND revision = ?
     `).run(nextStatus, this.options.userPartition, previous.recordId, previous.revision)
   }
 
   private insertSources(db: DatabaseSync, write: IndexWrite, fillMissing = false): void {
     const insert = db.prepare(`
-      INSERT INTO bm25_sources (
+      INSERT INTO ${this.delta}bm25_sources (
         user_id, scope, record_id, revision, ordinal, session_id, event_seq, time,
         turn, step, root_session_id, partition
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1797,7 +1839,8 @@ export class ContinuumMemoryIndexStore {
     identities: { writeId?: string; attemptId?: string; checkpointId?: string },
   ): Bm25Readback | undefined {
     const checkpoint = db.prepare(`
-      SELECT record_id, revision, write_id, attempt_id FROM bm25_checkpoints
+      SELECT record_id, revision, write_id, attempt_id FROM ${this.options.historyBase
+        ? '(SELECT * FROM main.bm25_checkpoints UNION ALL SELECT * FROM history.bm25_checkpoints)' : 'bm25_checkpoints'}
       WHERE user_id = ? AND (checkpoint_id = ? OR write_id = ? OR attempt_id = ?)
       ORDER BY source_seq DESC LIMIT 1
     `).get(
@@ -1868,19 +1911,23 @@ function isBusy(error: unknown): boolean {
  * @returns lowercase hex SHA-256 of the canonical bytes.
  */
 export function dedupKeyFor(write: IndexWrite): string {
+  return sourceDedupKey(write, write.record.scope)
+}
+
+function sourceDedupKey(write: IndexWrite, scope: string, sourceSessionId?: string): string {
   const sources = [...write.sources]
-    .map(source => [String(source.sessionId), String(source.eventSeq)])
+    .map(source => [sourceSessionId ?? String(source.sessionId), String(source.eventSeq)])
     .sort((left, right) => canonical(left).localeCompare(canonical(right)))
   const derivations = [...(write.record.attachmentDerivations ?? [])]
     .map(evidence => [
-      String(evidence.source.sessionId), String(evidence.source.eventSeq), String(evidence.attachmentId),
+      sourceSessionId ?? String(evidence.source.sessionId), String(evidence.source.eventSeq), String(evidence.attachmentId),
       evidence.mediaType, evidence.bytes, evidence.sha256, evidence.text, evidence.producer.tool,
       evidence.producer.version, evidence.producer.model ?? null, evidence.generatedAt,
       evidence.verification.status, evidence.verification.checkedAt,
     ])
     .sort((left, right) => canonical(left).localeCompare(canonical(right)))
   const bytes = canonical([
-    write.userPartition, write.record.scope, write.record.kind, sources, write.record.content, derivations,
+    write.userPartition, scope, write.record.kind, sources, write.record.content, derivations,
   ])
   return createHash('sha256').update(bytes, 'utf8').digest('hex')
 }

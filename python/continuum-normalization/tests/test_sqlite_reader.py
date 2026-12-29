@@ -144,6 +144,34 @@ class SqliteReaderTest(unittest.TestCase):
                 'candidates': [('a', 1), ('b', 1), ('c', 1), ('z', 1)]}
         return {**base, **overrides}
 
+    def test_fork_frequencies_seek_terms_instead_of_walking_the_user_index(self) -> None:
+        from dsh_continuum_normalization.history_index import _install_views
+
+        db = self.connection
+        db.execute("ATTACH DATABASE ':memory:' AS history")
+        db.execute('CREATE TEMP TABLE grants (original TEXT PRIMARY KEY, target TEXT UNIQUE, session TEXT)')
+        db.execute("INSERT INTO grants VALUES ('base', 'branch', 'child')")
+        for table in ('bm25_documents', 'bm25_doc_freq', 'bm25_postings', 'bm25_tags', 'bm25_sources', 'bm25_corpus'):
+            schema = db.execute('SELECT sql FROM sqlite_master WHERE name=?', (table,)).fetchone()[0]
+            db.execute(schema.replace('CREATE TABLE ', 'CREATE TABLE history.'))
+        db.execute("INSERT INTO history.bm25_doc_freq VALUES ('user','base','v1',2,'needle',2)")
+        db.execute("INSERT INTO history.bm25_postings VALUES ('user','base','v1',2,'needle','a',1,1,'[]')")
+        db.executemany("INSERT INTO history.bm25_doc_freq VALUES ('user','base','v1',2,?,1)",
+                       ((f'unrelated-{i}',) for i in range(10000)))
+        db.executemany("INSERT INTO history.bm25_postings VALUES ('user','base','v1',2,?,'x',1,1,'[]')",
+                       ((f'unrelated-{i}',) for i in range(10000)))
+        _install_views(db)
+        steps = []
+        db.set_progress_handler(lambda: steps.append(1) or 0, 100)
+        terms = ['needle', *(f'missing-{i}' for i in range(48))]
+        scopes = ['branch', *(f'empty-{i}' for i in range(5))]
+        rows = list(db.execute('SELECT term, document_count FROM bm25_doc_freq WHERE user_id=? AND algorithm_version=? '
+                               f'AND window_order=? AND term IN ({",".join("?" for _ in terms)}) '
+                               'AND scope IN (?,?,?,?,?,?)', ('user', 'v1', 2, *terms, *scopes)))
+        db.set_progress_handler(None, 0)
+        self.assertCountEqual(rows, [('needle', 2), ('needle', -1)])
+        self.assertLess(len(steps), 100, 'A scoped term batch must not visit all unrelated postings and frequencies')
+
     def test_reads_one_snapshot_and_only_authorized_scopes(self) -> None:
         snapshot = self.reader.read(self.selector())
         self.assertEqual(snapshot.snapshot_version, 7)

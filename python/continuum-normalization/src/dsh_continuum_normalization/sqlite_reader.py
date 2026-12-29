@@ -8,6 +8,7 @@ from math import log1p
 import re
 import sqlite3
 
+from .history_index import attach_history
 from .ranking import Fused, Gram, Match, ORDERS, RecordKey, Term, competition, fuse_records, score_windows
 
 WINDOW_COLUMNS = tuple(f'total_len_{order}' for order in ORDERS)
@@ -130,6 +131,18 @@ class SqliteSnapshotReader:
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(f'file:{self._path}?mode=ro', uri=True, isolation_level=None)
 
+    def _open_snapshot(self, selector: Mapping) -> sqlite3.Connection:
+        if 'historyBase' not in selector:
+            return self._connect()
+        connection = self._connect()
+        try:
+            attach_history(connection, selector)
+            self._idf_cache.clear()
+            return connection
+        except (OSError, sqlite3.Error, ValueError) as error:
+            connection.close()
+            raise ValueError('Invalid history index') from error
+
     def _read(self, connection: sqlite3.Connection, selector: Mapping) -> Snapshot:
         user = selector['userPartition']
         algorithm = selector['algorithmVersion']
@@ -227,7 +240,7 @@ class SqliteSnapshotReader:
 
     def read(self, selector: Mapping) -> Snapshot:
         """Collect version, corpus totals, DF, postings and lengths from one read transaction."""
-        connection = self._connect()
+        connection = self._open_snapshot(selector)
         try:
             connection.execute('BEGIN')
             snapshot = self._read(connection, selector)
@@ -262,7 +275,7 @@ class SqliteSnapshotReader:
         drops: list[dict] = []
         owned = connection is None
         if connection is None:
-            connection = self._connect()
+            connection = self._open_snapshot(selector)
         try:
             if owned:
                 connection.execute('BEGIN')
@@ -332,7 +345,7 @@ class SqliteSnapshotReader:
         drops: list[dict] = []
         owned = connection is None
         if connection is None:
-            connection = self._connect()
+            connection = self._open_snapshot(selector)
         try:
             if owned:
                 connection.execute('BEGIN')
@@ -416,7 +429,7 @@ class SqliteSnapshotReader:
 
     def draft(self, selector: Mapping, query: Sequence[Gram], candidate_groups: Mapping, limits: Mapping) -> dict:
         """Read statistics, direct routes, metadata and L1 from one SQLite transaction."""
-        connection = self._connect()
+        connection = self._open_snapshot(selector)
         try:
             connection.execute('BEGIN')
             result = self._draft(connection, selector, query, candidate_groups, limits)

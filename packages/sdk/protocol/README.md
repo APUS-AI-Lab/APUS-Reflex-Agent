@@ -40,7 +40,7 @@ Both wire ends share one method set: seven client-to-server requests and four se
 | client→server | `initialize` | `InitializeParams` → `InitializeResult` |
 | client→server | `session/prompt` | `SessionPromptParams` → `SessionPromptResult` (enqueue receipt; no persistence flush confirmation) |
 | client→server | `session/cancel` | `SessionCancelParams` → `SessionCancelResult` (settlement confirmation) |
-| client→server | `debug/session/replay-history` | `DebugHistoryReplayParams` → `DebugHistoryReplayResult` (creation-only recorded history; requires `debugHistoryReplay`; optional `historyReplayConcurrency` requires `replay-concurrency-v1`) |
+| client→server | `debug/session/replay-history` | `DebugHistoryReplayParams` → `DebugHistoryReplayResult` (creation-only recorded history; requires `debugHistoryReplay`; optional `historyReplayConcurrency` requires `replay-concurrency-v1`) | With `history-seed-v1`, a successful response includes `receiptSeq`, the durable receipt event sequence to use as a new branch’s `sourceThroughSeq`.
 | client→server | `session/release` | `SessionReleaseParams` → `SessionReleaseResult` (durable session release; requires `session-release/v1`) |
 | client→server | `session/dispatches` | `SessionDispatchesParams` → `SessionDispatchesResult` (recorded dispatch facts; requires `request-view/dispatch-v1`) |
 | client→server | `session/request-view` | `SessionRequestViewParams` → `SessionRequestViewResult` (one dispatch's rebuilt model input; requires `request-view/dispatch-v1`) |
@@ -53,6 +53,8 @@ Both wire ends share one method set: seven client-to-server requests and four se
 `HarnessSdkRequestMap` and `HarnessSdkNotificationMap` index these shapes by method name; the package root exports them together with the transport.
 
 `DebugHistoryReplayParams` carries the process-local `replayId`, target `sessionId`, ordered source messages, and optional creation settings. `DebugHistoryReplayResult` reports source and admission counts, source/index persistence, history mode, and whether the separate current query may proceed. Runtime authorization and fail-closed behavior belong to the [SDK server](../server/README.md#debug-history-replay). With the `history-reuse-v1` capability, optional `settledReuse` names an independent `sourceSessionId` and `sourceReplayId` plus either `sourceThroughSeq` for a persistence-backed reference or the contiguous native `sourceEvents` through the old successful receipt. The server verifies the messages, timeline, identities and pre-prompt boundary before rebinding settled memory evidence. Old answers, tool results, scores and index confirmations are not reused as new execution facts.
+
+Only `historySnapshot: true` requests `history-snapshot-v1`. On a standalone replay, `snapshotId` in the successful receipt identifies the read-only base. A fork references that base by `sourceThroughSeq` and both source IDs. Clients must match `snapshotId` and pass it as `historySnapshotId` in `session/prompt` to prevent creation of an empty session on restart. Ordinary replay omits the option and creates no snapshot.
 
 ### Payload semantics
 

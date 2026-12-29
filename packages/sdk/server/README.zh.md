@@ -64,7 +64,11 @@ SDK 当前提问可以通过 `monitorContext` 显式指定普通运行或评测�
 
 要监控 Debug 重放，请向 `debug/session/replay-history` 和后续 `session/prompt` 传入同一份 `monitorContext`。普通重放使用 `debug-replay`；评测使用 `evaluation`，并同时提供评测 ID 与题目 ID。服务端先登记监控运行，再写入历史；只有认领当前消息的轮次能结束监控运行。重启后，如果回执还未写入，请用原参数重试重放。当前提问尚未被认领时，服务端可以续接原运行。它根据持久队列的游标从原会话日志补入缺失后缀，并在入队前执行配置的脱敏规则。已受理事件不再发送。当前提问必须等原持久回执许可后才能下发。核对失败时拒绝请求，不另开监控运行。
 
-声明 `history-reuse-v1` 时，重放可额外携带 `settledReuse`：独立的来源 Session、来源重放编号，以及持久化回执序号 `sourceThroughSeq` 或截至旧成功回执的完整原生前缀。SDK 先写入新意图并启动监测，再写入新来源；随后核对旧写入前缀和回执，把每条原始来源映射到新原生序号，并要求 Continuum 按目标 Session 当前授权重新绑定已结算写入证据。历史准入采用失败关闭：缺少已结算判定时直接报错，不会转而请求 Jev。旧 queued/applied 回执不会复制，必须经过本次重放准入和索引核对产生新确认后，`canPrompt` 才能为 true。旧答案、工具结果和评分不会进入此路径。
+声明 `history-seed-v1` 时，成功回放的 RPC 回执含 `receiptSeq`，指向已读回的 `debug/history-replay` 事件，而非会话末尾。调用方可在发送任何问题前结束来源会话。每个分支使用独立会话和回放编号，将这个序号作为 `sourceThroughSeq`。未请求快照时，新分支一次写入已核实的历史前缀，沿用历史判定，并在自身索引确认后才允许提问。
+
+可选的 `history-snapshot-v1` 要求文件型混合索引、独立会话索引池和支持引用分叉的持久化服务。来源和分支都须显式传入 `historySnapshot: true`。分支只接受 `settledReuse` 中的持久化引用，不能用内联事件授权。来源成功回执和分支回执返回相同的 `snapshotId`。服务端在分支接受提问前检查来源权限、原始消息、回执边界和只读索引；缺失或不匹配时拒绝，不重判历史或重建索引。释放来源会话不删除来源日志。提问带 `historySnapshotId` 时必须已有对应分支，恢复监控只接续本分支的事件。
+
+声明 `history-reuse-v1` 时，重放可额外携带 `settledReuse`：独立的来源 Session、来源重放编号，以及持久化回执序号 `sourceThroughSeq` 或截至旧成功回执的完整原生前缀。未请求快照时，SDK 先写入新意图并启动监测，再写入新来源；随后核对旧写入前缀和回执，把每条原始来源映射到新原生序号，并要求 Continuum 按目标 Session 当前授权重新绑定已结算写入证据。历史准入采用失败关闭：缺少已结算判定时直接报错，不会转而请求 Jev。旧 queued/applied 回执不会复制，必须经过本次重放准入和索引核对产生新确认后，`canPrompt` 才能为 true。旧答案、工具结果和评分不会进入此路径。
 
 <a id="debug-history-replay"></a>
 ### Debug 历史重放
@@ -79,7 +83,7 @@ SDK 当前提问可以通过 `monitorContext` 显式指定普通运行或评测�
 
 关闭 debug 重放的原生运行时声明 `native-history/open-v1`。客户端可在新 Session 的当前问题之前调用 `session/open-native-history`，传入 `sessionId`、有序 `historyMessages` 和可选的 `cwd`、`agentPreset`。原生装载不调用历史模型或工具，不执行记忆准入，也不写 debug 回执。已有会话、其他工作区和不可读取的附件引用均会被拒绝。原生装载与 debug 重放共用输入和并发限额。当前问题仍通过 `session/prompt` 提交。
 
-当 `initialize` 返回 `replay-concurrency-v1` 时，可在 `debug/session/replay-history` 请求中传入 `historyReplayConcurrency`，限制本次回放同时进行的记忆判断数。值为 1 到 16 的整数，且不能超过已启用的记忆服务容量。修改参数请使用新的回放编号和会话，重试时须保留原值或原来的省略方式。服务会在创建会话前拒绝不支持的参数。调参不改变跨会话上限 `debugHistoryMaxConcurrent`，也无需重启。支持合批的提供方可用一个名额同时判断多条同角色消息。同一窗口内的进度记录共用写入前后的两次持久化确认，仍按顺序为每个完成的轮次保留一条进度记录。原生压缩压力检查仍逐轮执行。
+当 `initialize` 返回 `replay-concurrency-v1` 时，可在 `debug/session/replay-history` 请求中传入 `historyReplayConcurrency`，限制本次回放同时进行的记忆判断数。默认允许 1 到 16 的整数；服务端显式设置 `DSH_MAX_HISTORY_REPLAY_CONCURRENCY=32` 时上限为 32。请求仍不能超过已启用的记忆服务容量。修改参数请使用新的回放编号和会话，重试时须保留原值或原来的省略方式。服务会在创建会话前拒绝不支持的参数。调参不改变跨会话上限 `debugHistoryMaxConcurrent`，也无需重启。支持合批的提供方可用一个名额同时判断多条同角色消息。同一窗口内的进度记录共用写入前后的两次持久化确认，仍按顺序为每个完成的轮次保留一条进度记录。原生压缩压力检查仍逐轮执行。
 
 启用混合索引重叠时，支持滚动准入的记忆服务在判断名额释放后继续处理新轮次。SDK 按同一题的授权额度调度，未确认的来源消息不超过两个收集窗口，且受序列化字节上限约束。相邻各轮的索引都已确认时，SDK 先将来源一并刷盘，再按顺序逐轮记录进度，最后一次刷盘保存这组进度。SDK 不会为了凑组等待后续索引。启用 `DSH_HISTORY_DIAGNOSTICS=1` 后，`DSH_HISTORY_DIAG_ROLLING` 分列容量等待、名额等待、准入、索引等待和按序提交等待时间。仅首轮报告整组的轮数 `checkpointTurns` 和确认耗时 `checkpointMs`，组内其余轮次的这两项均为零。单轮超出滚动预算时拒绝受理，不能发布进度。较旧服务沿用双窗口模式；断点恢复、逐轮压力检查和单路判断保留串行确认。
 

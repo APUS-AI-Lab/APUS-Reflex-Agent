@@ -18,7 +18,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
 import ContinuumMemory, { ContinuumRequestHistory, MemoryId } from '@deepseek-ai/dsh-continuum'
-import Jev, { validateJevRequest, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
+import Jev, { validateJevRequest, type JevRequest, type JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import ContinuumJev from '../src/index.ts'
 import { bundledTaxonomy, loadTaxonomy } from '../src/taxonomy.ts'
@@ -208,6 +208,98 @@ it.each([false, true])('reconstructs five native groups across oversized respons
     const view = await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })
     expect(view.messages).toEqual(adapter.requests.at(-1)?.messages)
   } finally {
+    recorder?.()
+    await ctx?.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true, 'dates'] as const)('reconstructs independently selected history sets at dispatch (joint: %s)', async (joint) => {
+  const root = await mkdtemp(join(tmpdir(), 'continuum-joint-history-'))
+  let ctx: Context | undefined
+  let recorder: ReturnType<typeof installRequestDispatchRecorder> | undefined
+  try {
+    const configPath = join(root, 'cordis.yml')
+    await writeFile(configPath, JSON.stringify([
+      { id: 'projection', name: 'cordis:projection' }, { id: 'llm', name: 'cordis:llm' }, { id: 'sessions', name: 'cordis:sessions' },
+      { id: 'persistence', name: 'cordis:persistence', config: { root: join(root, 'sessions'), compression: 'none' } },
+      { id: 'prompt', name: 'cordis:prompt' }, { id: 'tools', name: 'cordis:tools' }, { id: 'agents', name: 'cordis:agents' },
+      { id: 'loop', name: 'cordis:loop', config: { agents: [] } },
+      { id: 'jev', name: 'cordis:jev', config: { endpoint: 'http://127.0.0.1:1', model: 'fixture', providerId: 'fixture-provider' } },
+      { id: 'continuum-jev', name: 'cordis:relevance', config: {
+        mode: 'active', selection: 'rank', evidenceSelection: true, sessionDataClasses: ['workspace'],
+        workDecision: { mode: 'active', maxQuestions: 128, maxWaitMs: 4000, historyWaitMs: 60000, logOdds: 2, ruleVersion: 'groups' },
+        privacyPolicy: { mode: 'controlled', approvedRemoteIds: ['fixture-provider'], approvedRemoteDataClasses: ['workspace'] },
+      } },
+      { id: 'continuum-memory', name: 'cordis:memory', config: {
+        enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'],
+        evidencePlan: { mode: 'active', groupedEvidence: true, verifyPremises: true, pointBudget: 16 }, historyRetainTokens: 2048,
+        workContext: { mode: 'active', maxRefs: 128, maxBytes: 16384, maxAgeMs: 86400000, advice: false, recallBudgetRanges: true },
+      } },
+    ]))
+    ctx = await boot('test', configPath, [], (context) => {
+      Object.assign(context.loader.builtins, {
+        projection: SessionProjectionRegistry, llm: LlmRuntime, sessions: SessionStore, persistence: JsonlSessionPersistence,
+        prompt: SystemPrompt, tools: ToolRuntime, agents: AgentRegistry, loop: AgentLoop,
+        jev: Jev, relevance: ContinuumJev, memory: ContinuumMemory,
+      })
+    })
+    recorder = installRequestDispatchRecorder(ctx)
+    const provider = ctx.jev
+    const judge = vi.spyOn(provider, 'decide').mockImplementation(async (request) => {
+      const spec = provider.resolve(request)
+      const answers = Object.fromEntries(Object.entries(request.questions)
+        .map(([key, question]): [string, JevResponse['answers'][string]] => {
+          if (question.type !== 'choice') return [key, { type: 'noul' as const, noul: 0.01 }]
+          const options = Object.keys(question.criteria)
+          const match = joint && key === 'work' && JSON.stringify(request.state).includes('Where did I redeem')
+          const choice = match && options.includes('joint_0_1_2') ? 'joint_0_1_2' : options[0]!
+          const weights = options.map(option => option === choice && choice.startsWith('joint_') ? 30 : 1)
+          const total = weights.reduce<number>((sum, value) => sum + value, 0)
+          const probabilities = Object.fromEntries(options.map((option, i) => [option, weights[i]! / total]))
+          return [key, { type: 'choice' as const, choice, confidence: probabilities[choice]!, probabilities }]
+        }))
+      return { kind: 'ok', spec, response: { model: 'fixture', answers } }
+    })
+    const dated = 'I visited the Elm counter yesterday.'
+    const messages = ['I used Elm Rewards.', 'I redeemed the voucher.', 'I shop at Elm.', 'Note one.', 'Note two.',
+      'Note three.', 'Note four.', joint === 'dates' ? dated : 'Note five.', 'Where did I redeem the voucher?']
+    const adapter = new BoundedAdapter(messages.map(() => textResponse('Understood.')))
+    ctx.llm.registerAdapter(['recording'], adapter)
+    const sessionId = SessionId('complete-optional-group')
+    const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+    const ids: string[] = []
+    for (const text of messages) {
+      const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+      ids.push(message.id)
+      agent.followup(message)
+      await agent.whenIdle()
+      await recorder.whenSettled(sessionId)
+      if (text === dated) {
+        const event = agent.session.snapshotEvents().find(e => e.type === 'user/message' && e.data.id === message.id)
+        if (!event) throw new Error('Missing source statement')
+        const source = { sessionId, eventSeq: event.seq }
+        ctx.continuumMemory.create(agent, { id: MemoryId('visit'), kind: 'fact', scope: 'workspace', content: text,
+          sourceRefs: [source], sourceTimes: [{ source, role: 'user', messageIndex: 0, rawMessageIndex: 0, sourceSessionIndex: 7,
+            statementTime: { raw: '2024-03-01', value: '2024-03-01', precision: 'day', granularity: 'session', zone: 'unspecified' } }] })
+      }
+    }
+    expect(adapter.requests).toHaveLength(messages.length)
+    expect(judge.mock.calls.some(([request]) => request.questions.work?.type === 'choice'
+      && 'joint_0_1_2' in request.questions.work.criteria)).toBe(true)
+    const last = adapter.requests.at(-1)!.messages
+    expect(last.filter(m => m.source?.kind === 'user').map(m => m.id)).toEqual(joint ? ids : ids.slice(3))
+    const hints = last.filter(m => m.source?.kind === 'continuum-work' && m.source.summary === 'Source dates')
+    expect(hints).toHaveLength(joint === 'dates' ? 1 : 0)
+    if (joint === 'dates') {
+      expect(JSON.stringify(hints[0]?.content)).toContain('yesterday=2024-02-29')
+      expect(last.find(m => m.id === ids[7])?.content).toEqual([{ type: 'text', text: dated }])
+    }
+    const dispatch = agent.session.snapshotEvents().findLast(event => event.type === 'llm/dispatch')
+    if (!dispatch) throw new Error('Missing dispatch')
+    expect((await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })).messages).toEqual(last)
+  } finally {
+    vi.restoreAllMocks()
     recorder?.()
     await ctx?.fiber.dispose()
     await rm(root, { recursive: true, force: true })

@@ -26,6 +26,12 @@ export class SessionIndexPool {
   private readonly active = { readers: 0, writers: 0 }
   private closing?: Promise<void>
   private drained?: () => void
+  private readonly waiting = new Set<() => void>()
+
+  private wake(): void {
+    for (const notify of this.waiting) notify()
+    this.waiting.clear()
+  }
 
   /** @param limits - Deployment limits for simultaneous open, reading and writing files. */
   constructor(private readonly limits: IndexPoolLimits) {}
@@ -35,12 +41,21 @@ export class SessionIndexPool {
    * @param path - Trusted, stable file name for this user and session.
    * @param kind - Class of operation whose capacity is reserved.
    * @param open - Opens a fresh handle, or rejects without retaining a partial store.
+   * @param waitLimit - Optional cap for fork callers waiting on a lease release; ordinary calls reject immediately.
    * @returns A lease, or a retryable saturation error if every eligible slot is in use.
    */
-  async acquire(path: string, kind: 'readers' | 'writers', open: () => Promise<ContinuumMemoryIndexStore>): Promise<IndexLease> {
+  async acquire(path: string, kind: 'readers' | 'writers', open: () => Promise<ContinuumMemoryIndexStore>, waitLimit = 0): Promise<IndexLease> {
+    const limit = kind === 'readers' ? this.limits.maxReaders : this.limits.maxWriters
+    if (waitLimit > 0) {
+      while (!this.closing && this.waiting.size < waitLimit) {
+        const current = this.files.get(path)
+        if ((current?.[kind] || this.active[kind] < limit) && (current || this.files.size < this.limits.maxOpen
+          || [...this.files.values()].some(file => !file.readers && !file.writers))) break
+        await new Promise<void>((notify) => { this.waiting.add(notify) })
+      }
+    }
     if (this.closing) throw new Bm25StoreError('Session index pool is closed', 'closed')
     let entry = this.files.get(path)
-    const limit = kind === 'readers' ? this.limits.maxReaders : this.limits.maxWriters
     if (!entry?.[kind] && this.active[kind] >= limit) {
       throw new Bm25StoreError(`Session index pool has no available ${kind}`, 'queue-saturated')
     }
@@ -66,6 +81,7 @@ export class SessionIndexPool {
         this.files.delete(path)
         this.files.set(path, file)
       }
+      if (this.waiting.size) this.wake()
       if (!this.active.readers && !this.active.writers) this.drained?.()
     }
     try {
@@ -80,6 +96,7 @@ export class SessionIndexPool {
   /** @returns Completion of the last lease and all owned SQLite and reader-worker closures. */
   close(): Promise<void> {
     this.closing ??= (async () => {
+      this.wake()
       if (this.active.readers || this.active.writers) await new Promise<void>((resolve) => { this.drained = resolve })
       const stores = [...this.files.values()]
       this.files.clear()

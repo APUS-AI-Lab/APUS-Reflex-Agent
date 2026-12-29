@@ -1,14 +1,15 @@
 import { directionQuestions, evidenceQuestions, writeQuestions } from '../src/evidence-questions.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { ContinuumMemoryController, MemoryId, MemoryRecordStore, installContinuumMemoryControllerContext } from '@deepseek-ai/dsh-continuum'
+import { bindEvidenceGroup, ContinuumMemoryController, MemoryId, MemoryRecordStore,
+  installContinuumMemoryControllerContext } from '@deepseek-ai/dsh-continuum'
 import type { RecallBudgets, WorkEvidence } from '@deepseek-ai/dsh-continuum'
 import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import ContinuumJevPlugin, {
   selectContinuumMemory, recordContinuumMemoryDecision, latestContinuumMemoryDecision, admitContinuumMemory,
   type ContinuumJev, type ContinuumJevConfig, type MemorySelectionCandidate,
 } from '../src/index.ts'
-import { JevConfigurationError, JevDisabledError, JevProtocolError, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
+import { type JevResponse, JevConfigurationError, JevDisabledError, JevProtocolError, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 
@@ -41,7 +42,7 @@ function fake(probabilities = [0.1, 0.9]): ContinuumJev & { calls: JevRequest[] 
 
 async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768,
   failFirst: boolean | 'local' | 'provider' = false,
-  limits: Pick<ContinuumJevConfig, 'recallTimeoutMs' | 'maxRecallQuestions' | 'recallPacing'> & { recallClock?: 'active-time' } = {}) {
+  limits: Pick<ContinuumJevConfig, 'recallTimeoutMs' | 'maxRecallQuestions' | 'recallPacing' | 'selection' | 'evidenceSelection'> & { recallClock?: 'active-time' } = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
@@ -68,7 +69,8 @@ async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = '
       const choice = keys[0]!
       const weights = keys.map((key) => {
         const [field, direction] = key.split('_')
-        return [key, key === choice ? 30 : field && responses[field] === direction ? 10 : 1] as const
+        if (responses[key] === 'zero') return [key, 0] as const
+        return [key, responses[key] === 'yes' ? 28 : key === choice ? 30 : field && responses[field] === direction ? 10 : 1] as const
       })
       const total = weights.reduce((sum, [, weight]) => sum + weight, 0)
       const probabilities = Object.fromEntries(weights.map(([key, weight]) => [key, weight / total]))
@@ -77,8 +79,9 @@ async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = '
     }))
     return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
   }
-  ctx.provide('jev', { ...provider, isReady: () => true, providerInfo: () => ({ id: 'fake', model: 'fake-model',
-    endpoint: 'http://127.0.0.1:1', executionDomain: 'local' }) } as never)
+  ctx.provide('jev', { ...provider, decide: (...args: Parameters<ContinuumJev['decide']>) => provider.decide(...args),
+    isReady: () => true, providerInfo: () => ({ id: 'fake', model: 'fake-model',
+      endpoint: 'http://127.0.0.1:1', executionDomain: 'local' }) } as never)
   ctx.provide('sessionPersistence', { open: async () => ({
     read: async (offset: number, length: number) => ({ events: session.snapshotEvents().slice(offset, offset + length) }),
     [Symbol.asyncDispose]: async () => {},
@@ -111,6 +114,125 @@ describe('bounded recall decisions', () => {
   const ranges = { maxExcerptBytes: range, maxTotalBytes: range, lookupLimit: range, maxSourceReads: range,
     maxQueryPairs: { min: 1, base: 4, max: 16 }, maxHistoryLookupSteps: range, memorySearchLimit: range,
     maxStalledLookups: { min: 1, base: 3, max: 5 }, maxRefs: range, maxBytes: range }
+
+  it('settles an independent joint ballot for adjacent rounds, not a union of individual votes', async () => {
+    const h = await budgetFixture(12)
+    const text = ['My local shop is Elm.', 'I redeemed the coupon.', 'I use Elm Rewards.']
+    const rows = text.map((line, i) => ({ ids: [`u${i}`, `a${i}`], text: line, replayRound: true }))
+    const query = 'Where did I redeem the coupon?'
+    const ask = (revision: string) => h.selector.judgeWork?.(h.agent, { ...h.auth, revision, query, rows }, h.signal)
+    h.responses.joint_0_1_2 = 'yes'
+    const result = await ask('one')
+    expect(result?.evidence.labels).toEqual([['finding', 'joint:0:1:2'], ['joint:0:1:2'], ['joint:0:1:2']])
+    expect((await ask('one'))?.reused).toContainEqual(result?.evidence)
+    delete h.responses.joint_0_1_2
+    expect((await ask('two'))?.evidence.labels).toEqual([['finding'], [], []])
+    expect(h.provider.calls).toHaveLength(2)
+  })
+
+  it('keeps other decisions when a valid choice probability is zero', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['I own a membership.', 'I redeemed a voucher.', 'The store is Elm.']
+      .map((text, i) => ({ ids: [`r${i}`], replayRound: true, text }))
+    Object.assign(h.responses, { g1_finding: 'zero', g1_not_finding: 'zero', g2_not_finding: 'zero', apart_0_1_2: 'zero' })
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, rows, query: 'Where did I redeem my voucher?',
+      revision: 'zero' }, h.signal)
+    expect(result?.evidence.labels).toEqual([['finding', 'joint:0:1:2'], ['joint:0:1:2'], ['finding', 'joint:0:1:2']])
+  })
+
+  it.each([
+    ['Where did I redeem the voucher?', ['I like Elm.', 'I redeemed the voucher at Lake Market.', 'I went to Elm.']],
+    ['How much cashback did I earn on groceries?', ['I spent $80 on groceries.', 'I earn 5% cashback only on fuel.']],
+    ['What is the permit number?', ['The permit number is 53.', 'I filed the permit.', 'I packed a lunch.']],
+    ['Which camera did I buy?', ['I bought a camera.', 'I bought a tent.']],
+  ] as const)('does not spend group space on an unrelated neighbour or complete answer: %s', async (query, lines) => {
+    const h = await budgetFixture(20)
+    const rows = lines.map((text, i) => ({ ids: [`r${i}`], text, replayRound: true,
+      origin: { group: i === 1 && lines.length === 2 ? 'other' : 'one', position: i } }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, query, revision: 'no-extra', rows }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected independent choices')
+    expect(Object.keys(vote.criteria).filter(key => key.startsWith('joint_'))).toEqual([])
+    expect(vote.criteria).toHaveProperty('g0_finding')
+  })
+
+  it('does not treat separately imported conversations as one neighbourhood of exchanges', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['Marble.', 'I redeemed a voucher.', 'Opal.'].map((text, i) => ({
+      ids: [`u${i}`], text, replayRound: true, origin: { group: `source-${i}`, position: i },
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, query: 'Where did I redeem the voucher?', rows,
+      revision: 'one', groupLimit: 8 }, h.signal)
+    const question = h.provider.calls[0]?.questions.work
+    if (question?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(question.criteria).filter(key => key.startsWith('joint_'))).toEqual([])
+  })
+
+  it('does not spend a combination on unrelated statements sharing only pronouns and question framing', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['I saw the harbour.', 'I read the paper.', 'I bought the map.'].map((text, i) => ({
+      ids: [`r${i}`], replayRound: true, text,
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, rows, query: 'What was the temperature?', revision: 'same' }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(k => k.startsWith('joint_'))).toEqual([])
+    expect(vote.criteria).toHaveProperty('g2_finding')
+  })
+
+  it('does not use a repeated session heading or assistant boilerplate as an event anchor', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['Books', 'Lunch', 'Shoes'].map((line, i) => ({ ids: [`r${i}`], replayRound: true,
+      text: `user: Session Date: 2025/11/02 (Sun) 02:13\n${line}\nassistant: Thanks for sharing your details.`,
+      origin: { group: 'one', position: i },
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, rows, query: 'When was the surgery?', revision: 'dates' }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(k => k.startsWith('joint_'))).toEqual([])
+  })
+
+  it('offers finite substitute roles in the same history ballot and carries them independently of single votes', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['I redeemed the voucher.', 'A shop membership.', 'My other shop card.', 'An old shop sign.']
+      .map((text, i) => ({ ids: [`u${i}`], text, replayRound: true }))
+    h.responses.basis_0_1_2__0_1_2_3 = 'yes'
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, query: 'Where did I redeem the shop voucher?', rows,
+      revision: 'one', groupLimit: 8 }, h.signal)
+    expect(h.provider.calls).toHaveLength(1)
+    expect(result?.evidence.labels?.every(tags => tags.includes('basis_0_1_2:0:1:2:3'))).toBe(true)
+  })
+
+  it('limits the number of history combinations separately from individual choices', async () => {
+    const h = await budgetFixture(12)
+    const query = 'Where did I redeem the coupon?'
+    const rows = ['A nearby store.', 'I redeemed the coupon.', 'My rewards card.'].map((text, i) => ({
+      ids: [`u${i}`], text, replayRound: true,
+    }))
+    h.responses.maxEvidenceGroups = 'increase'
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, revision: 'one', query, rows, groupLimit: 1,
+      recallBudgets: { maxEvidenceGroups: { min: 1, base: 4, max: 8 } },
+    }, h.signal)
+    const question = h.provider.calls[0]?.questions.work
+    if (question?.type !== 'choice') throw new Error('Expected the work ballot')
+    expect(Object.keys(question.criteria).filter(key => key.startsWith('joint_'))).toHaveLength(1)
+    expect(result?.recallChoices?.maxEvidenceGroups).toBe('increase')
+  })
+
+  it('uses remaining choice capacity for meaningful ranges without crowding out history', async () => {
+    const h = await budgetFixture(128, 'active', 131072)
+    const rows = Array.from({ length: 45 }, (_, i) => ({ ids: [`u${i}`], text: `Shop ${i} voucher.`, replayRound: true }))
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, query: 'Which shop voucher?', revision: 'ranges',
+      rows, groupLimit: 16, groupMembers: 4, recallBudgets: { ...ranges, maxPointQuestions: { min: 8, base: 16, max: 16 } },
+    }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(vote.criteria).toHaveProperty('g44_finding')
+    expect(vote.criteria).not.toHaveProperty('maxPointQuestions_increase')
+    expect(vote.criteria).toHaveProperty('maxPointQuestions_decrease')
+    expect(Object.keys(vote.criteria).length).toBeLessThanOrEqual(255)
+    expect(result?.recallChoices?.maxTotalBytes).toBe('increase')
+  })
 
   it('never sends a budget request without eligible work and keeps shadow and fixed batches unchanged', async () => {
     const h = await budgetFixture(12)
@@ -245,6 +367,21 @@ describe('bounded recall decisions', () => {
     expect(Object.keys(h.provider.calls[0]!.questions)).toEqual(['work', 'historyBudget'])
   })
 
+  it.each(['no reason', 'missing', 'stalled', 'new lead'] as const)(
+    'requires a current reason for an increased grouped allowance (%s)', async (scenario) => {
+      const h = await budgetFixture(12)
+      h.responses.maxScanRefs = 'increase'
+      if (scenario !== 'no reason') h.responses.budget_missing = 'yes'
+      if (scenario === 'new lead') h.responses.budget_new = 'yes'
+      const answer = await h.selector.judgeWork?.(h.agent, { ...h.auth, groupLimit: 8, revision: 'criteria',
+        used: { steps: 3, searches: 3, stalled: scenario === 'stalled' || scenario === 'new lead' ? 2 : 0 },
+        recallBudgets: { maxScanRefs: range }, rows: [{ ids: ['receipt'], text: 'The order needs an invoice.' }],
+      }, h.signal)
+      expect(answer?.recallChoices?.maxScanRefs).toBe(['missing', 'new lead'].includes(scenario) ? 'increase' : 'default')
+      expect(h.provider.calls).toHaveLength(1)
+      expect(Object.keys(h.provider.calls[0]!.questions)).toEqual(['work'])
+    })
+
   it('uses the complete work distribution for ten independent choices and never reuses those choices', async () => {
     const h = await budgetFixture(12)
     const answer = await h.ask(ranges)
@@ -340,6 +477,420 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(result.evaluation.annotations).toContainEqual({ target: 0, kind: 'context-incomplete', ids: [] })
   })
 
+  it.each(['joint', 'separate', 'exclude', 'short', 'prior', 'followup'] as const)(
+    'requires a separate positive group decision before admitting indirect evidence (%s)', async (scenario) => {
+      const provider = fake()
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers = Object.fromEntries(Object.entries(request.questions)
+          .map(([key, q]): [string, JevResponse['answers'][string]] => {
+            if (q.type !== 'choice') return [key, { type: 'noul' as const, noul: 0.1 }]
+            const keys = Object.keys(q.criteria)
+            const choice = key.startsWith('joint_') ? (scenario === 'separate' ? 'drop' : 'keep')
+              : key === 'm1' && scenario !== 'prior' ? 'keep' : scenario === 'exclude' && key === 'm0' ? 'exclude' : 'drop'
+            return [key, { type: 'choice' as const, choice, confidence: 0.9,
+              probabilities: Object.fromEntries(keys.map(k => [k, choice === k ? 0.9 : 0.1 / (keys.length - 1)])) }]
+          }))
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const query = 'Where did I redeem the voucher?'
+      const rows = ['I use Elm Rewards.', 'I redeemed a voucher.', 'I usually shop at Elm.'].map((excerpt, i) => ({
+        ...first, id: MemoryId(`source-${i}`), role: 'user' as const, excerpt, revision: 1, sourceIdentity: `own${i}`,
+        origin: { group: 'account', position: 10 + i * 2 },
+      }))
+      const prior = scenario === 'prior'
+      const targets = [{ text: scenario === 'followup' ? 'voucher details' : query, purposes: ['fact'] }]
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+        maxRecallQuestions: scenario === 'short' ? 3 : 20 }, { query: prior || scenario === 'followup' ? 'voucher details' : query, targets,
+        ...(scenario === 'followup' ? { originalQuestion: query } : {}),
+        candidates: prior ? [rows[0]!, rows[2]!] : rows, evidencePlan: true, groupedEvidence: true,
+        ...(prior ? { earlier: { targets, candidates: [rows[1]!] } } : {}) })
+      if (scenario === 'separate') {
+        expect(result.evaluation.groupJudgements?.some(item => item.state === 'rejected' && !item.chosen.length)).toBe(true)
+      }
+      if (scenario === 'joint' || prior || scenario === 'followup') {
+        expect(result.selectedIds.toSorted()).toEqual((prior ? [rows[0]!, rows[2]!] : rows).map(r => r.id))
+        const ballot = provider.calls.flatMap(call => Object.entries(call.questions)).find(([key]) => key.startsWith('joint_'))
+        expect(ballot?.[1].instructions).toContain('I redeemed a voucher.')
+        expect(ballot?.[1].instructions).toContain(query)
+        expect(Object.keys(provider.calls[0]!.questions)).toContain(ballot?.[0])
+        expect(result.evaluation.annotations?.some(a => a.kind.startsWith('joint_') && a.ids.length === 3)).toBe(true)
+      } else if (scenario === 'exclude') {
+        expect(result.selectedIds).not.toContain(rows[0]!.id)
+        expect(result.selectedIds).toContain(rows[1]!.id)
+      } else expect(result.selectedIds).toEqual([rows[1]!.id])
+    })
+
+  it.each(['linked', 'unrelated', 'missing', 'over-budget'] as const)(
+    'extends an actually delivered group with a related follow-up without splitting its context (%s)', async (scenario) => {
+      const provider = fake()
+      const query = 'Which benefit applied to my delivery?'
+      const targets = [{ text: query, purposes: ['fact'] }]
+      const prior = { ...first, role: 'user' as const, revision: 1, sourceIdentity: 'delivery', excerpt: 'The parcel was express.' }
+      const current = { ...second, role: 'user' as const, revision: 1, sourceIdentity: 'account', excerpt: 'I used my union account.' }
+      const fresh = { ...first, role: 'user' as const, revision: 1, sourceIdentity: 'policy', id: MemoryId('terms'),
+        excerpt: 'Express costs were waived.', references: [{ id: scenario === 'unrelated' ? 'unknown' : 'a', kind: 'condition' as const }] }
+      const group = bindEvidenceGroup(['a', 'b'], 'fixture-v1', [0], 'keep', 0.9)!
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers: Record<string, JevResponse['answers'][string]> = {}
+        for (const [key, question] of Object.entries(request.questions)) {
+          if (question.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.01 }; continue }
+          const keys = Object.keys(question.criteria)
+          const choice = key === 'joint_m0_v0_v1' ? 'keep' : 'drop'
+          answers[key] = { type: 'choice', choice, confidence: 0.93,
+            probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.93 : 0.07 / (keys.length - 1)])) }
+        }
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+        query: 'waiver', targets, originalQuestion: query, candidates: [fresh], evidencePlan: true, groupedEvidence: true,
+        visibleContext: [current], earlier: { targets, candidates: [prior] }, groupMembers: scenario === 'over-budget' ? 2 : 3,
+        groupLimit: 1, priorGroups: [{ ...group, delivered: scenario === 'missing' ? ['a'] : ['a', 'b'] }],
+      })
+      const ballot = provider.calls.flatMap(request => Object.keys(request.questions)).filter(key => key === 'joint_m0_v0_v1')
+      expect(ballot).toHaveLength(scenario === 'linked' ? 1 : 0)
+      expect(result.selectedIds).toEqual(scenario === 'linked' ? ['terms'] : [])
+      if (scenario === 'linked') expect(result.evaluation.annotations).toContainEqual(expect.objectContaining({ ids: ['terms', 'a', 'b'] }))
+    })
+
+  it.each(['weak', 'explicit', 'missing', 'strong'] as const)(
+    'distinguishes an unconfirmed premise from an unrelated history member (%s)', async (scenario) => {
+      const h = await budgetFixture(20)
+      const rows = ['Elm Rewards.', 'I redeemed the voucher.', 'I buy groceries at Elm.']
+        .map((text, i) => ({ ids: [`r${i}`], text, replayRound: true }))
+      h.responses.joint_0_1_2 = 'yes'
+      if (scenario === 'explicit') h.responses.g2_exclude = 'yes'
+      if (scenario === 'strong') h.responses.g2_finding = 'yes'
+      if (scenario === 'missing') h.responses.joint_0_1_2 = 'zero'
+      const out = await h.selector.judgeWork?.(h.agent, { ...h.auth, revision: 'roles',
+        query: 'Where did I redeem the voucher?', rows }, h.signal)
+      const tags = out?.evidence.labels
+      expect(tags?.every(row => row.includes('joint:0:1:2'))).toBe(scenario === 'weak' || scenario === 'strong')
+      expect(tags?.[0]).toContain('finding')
+      if (scenario === 'explicit') expect(tags?.[2]).toContain('exclude')
+    })
+
+  it('preserves two separate mandatory inputs when either policy witness suffices', async () => {
+    const rows = ['I bought four cartons from Elm.', 'My Elm unit price was $20.',
+      'The Elm rebate was 3% for cartons.', 'Elm rate: 3%.'].map((excerpt, i) => ({ ...first, role: 'user' as const,
+      id: MemoryId(`factor${i}`), sourceIdentity: `ref${i}`, revision: 1, origin: { group: 'order', position: i }, excerpt }))
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.01 }; continue }
+        const names = Object.keys(q.criteria)
+        const choice = names.includes('either_2_3') ? 'either_2_3' : 'drop'
+        answers[key] = { type: 'choice', choice, confidence: 0.95,
+          probabilities: Object.fromEntries(names.map(n => [n, n === choice ? 0.95 : 0.05 / (names.length - 1)])) }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const query = 'How much was the Elm rebate on the cartons?'
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      query, candidates: rows, targets: [{ text: query, purposes: ['fact'] }], groupedEvidence: true, evidencePlan: true,
+      groupLimit: 1, groupMembers: 4, retentionLimit: 3,
+    })
+    expect(result.selectedIds.toSorted()).toEqual(['factor0', 'factor1', 'factor3'])
+    const accepted = result.evaluation.annotations?.find(a => a.group)
+    expect(accepted?.group).toMatchObject({ required: ['factor0', 'factor1'], alternatives: ['factor2', 'factor3'] })
+    const audit = result.evaluation.groupJudgements?.find(item => item.key === accepted?.kind)
+    expect(audit).toMatchObject({ state: 'selected', identity: accepted?.group?.identity, goals: [0],
+      chosen: ['factor0', 'factor1', 'factor3'] })
+    expect(audit?.members.map(m => [m.id, m.role])).toEqual([
+      ['factor0', 'required'], ['factor1', 'required'], ['factor2', 'alternative'], ['factor3', 'alternative'],
+    ])
+    expect(audit?.members.map(m => m.source)).toEqual(['ref0', 'ref1', 'ref2', 'ref3'])
+    expect(JSON.stringify(audit)).not.toContain('cartons')
+    expect(audit?.members[1]?.cues).toContain('unit price')
+    expect(audit?.members[2]?.cues).toContain('rate')
+    expect(provider.calls[0]?.questions.joint_m0_m1_m2_m3?.instructions).toContain('unit price')
+  })
+
+  it.each(['response', 'wrong thread', 'ownership', 'detached'] as const)(
+    'binds a reply to its own question without asserting user ownership (%s)', async (scenario) => {
+      const query = 'Which amplifier did you recommend?'
+      const provider = fake()
+      const candidates = [
+        { ...first, role: 'user' as const, revision: 1, sourceIdentity: 'u', origin: { group: 'one', position: 1 },
+          excerpt: 'Can you suggest an amplifier?' },
+        { ...second, role: 'assistant' as const, revision: 1, sourceIdentity: 'a',
+          origin: { group: scenario === 'wrong thread' ? 'two' : 'one', position: scenario === 'detached' ? 4 : 2 },
+          excerpt: 'I recommend the Pine model.' },
+      ]
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers: Record<string, JevResponse['answers'][string]> = {}
+        for (const [key, q] of Object.entries(request.questions)) {
+          if (q.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.01 }; continue }
+          const keys = Object.keys(q.criteria)
+          const choice = key.startsWith('joint_') ? 'keep' : 'drop'
+          answers[key] = { type: 'choice', choice, confidence: 0.9,
+            probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.9 : 0.1 / (keys.length - 1)])) }
+        }
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+        query, candidates, targets: [{ text: query, purposes: [scenario === 'ownership' ? 'fact' : 'interaction'] }],
+        evidencePlan: true, groupedEvidence: true,
+      })
+      expect(result.selectedIds).toEqual(scenario === 'response' ? ['a', 'b'] : [])
+      if (scenario === 'response') expect(provider.calls[0]?.questions.joint_m0_m1?.instructions).toContain('assistant:')
+    })
+
+  it('keeps an independent answer to another point under group pressure', async () => {
+    const query = 'Which market was it and how much was freight?'
+    const candidates = ['Elm Market.', 'I used the market voucher.', 'Freight cost $19.'].map((excerpt, i) => ({
+      ...first, excerpt, id: MemoryId(`claim-${i}`), role: 'user' as const, revision: 1, sourceIdentity: `s${i}`,
+      origin: { group: i === 2 ? 'delivery' : 'store', position: i }, pointRanks: [{ point: i === 2 ? 2 : 1, rank: i + 1 }],
+    }))
+    const provider = fake()
+    provider.decide = async (request) => {
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.1 }; continue }
+        const options = Object.keys(q.criteria)
+        const choice = ['m0', 'm2', 'joint_m0_m1'].includes(key) ? 'keep' : 'drop'
+        const confidence = key === 'joint_m0_m1' ? 0.99 : 0.72
+        answers[key] = { type: 'choice', choice, confidence,
+          probabilities: Object.fromEntries(options.map(k => [k, k === choice ? confidence : (1 - confidence) / (options.length - 1)])) }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const targets = [query, 'market', 'freight'].map(text => ({ text, purposes: ['fact'] }))
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets, candidates, groupedEvidence: true, retentionLimit: 2, evidencePlan: true })
+    expect(result.selectedIds.toSorted()).toEqual(['claim-0', 'claim-2'])
+  })
+
+  it.each([false, true])('uses an explicit alternative and its actual target under pressure (excluded peer: %s)', async (exclude) => {
+    const candidates = ['River quay permit', 'Original proof of residence at the River quay address.',
+      'River ID', 'River background'].map((excerpt, i) => ({ ...first, excerpt, id: MemoryId(`key${i}`),
+      role: 'user' as const, revision: 1, sourceIdentity: `span${i}`, origin: { group: 'harbour', position: i },
+      pointRanks: [{ point: 1, rank: i + 1 }] }))
+    const provider = fake()
+    const offered: string[] = []
+    provider.decide = async (request) => {
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.01 }; continue }
+        const options = Object.keys(q.criteria)
+        const combined = key === 'joint_m0_m1_m2_m3'
+        if (combined) offered.push(...options)
+        const choice = combined && options.includes('basis_0_1_2') ? 'basis_0_1_2'
+          : exclude && key === 'm1' ? 'exclude' : ['m0', 'm3'].includes(key) ? 'keep' : 'drop'
+        const confidence = combined ? 0.98 : 0.7
+        answers[key] = { type: 'choice', choice, confidence,
+          probabilities: Object.fromEntries(options.map(k => [k, k === choice ? confidence : (1 - confidence) / (options.length - 1)])) }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const query = 'What did I use for the River permit?'
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets: [{ text: query, purposes: ['fact'] }, { text: 'River permit', purposes: ['fact'] }], candidates,
+        groupedEvidence: true, retentionLimit: 2, evidencePlan: true })
+    expect(offered).toContain('basis_0_1_2')
+    expect(result.selectedIds.toSorted()).toEqual(['key0', 'key2'])
+    expect(result.evaluation.annotations?.find(item => item.group)).toMatchObject({ target: 1, ids: ['key0', 'key2'],
+      group: { required: ['key0'], alternatives: ['key1', 'key2'], optional: ['key3'] } })
+  })
+
+  it.each(['members', 'bytes', 'open'] as const)('keeps individual decisions when a group exceeds its %s limit', async (setting) => {
+    const h = await budgetFixture(10)
+    const rows = ['Lens receipt', 'I used a lens voucher.', 'Lens account'].map((text, i) => ({
+      ids: [`r${i}`], replayRound: true, text,
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, revision: setting, query: 'Where was the lens voucher used?', rows,
+      groupMembers: setting === 'members' ? 2 : 4, groupBytes: setting === 'bytes' ? 10 : 4096,
+    }, h.signal)
+    const ballot = h.provider.calls[0]?.questions.work
+    if (ballot?.type !== 'choice') throw new Error('Expected independent work decisions')
+    expect(ballot.criteria).toHaveProperty('g1_finding')
+    expect('joint_0_1_2' in ballot.criteria).toBe(setting === 'open')
+    if (setting === 'members') expect(Object.keys(ballot.criteria).some(k => k.startsWith('joint_'))).toBe(true)
+  })
+
+  it.each([
+    ['How old was I when Jordan was born?', 'Jordan started a class. He’s just 24.', 'I turned 34 last month.'],
+    ['How many credits do I need to earn for a pass?', 'I brought my total to 110 credits.', 'I need a total of 220 credits.'],
+    ['What is the page count of my two novels?', 'I finished a novel with 410 pages.', 'I enjoyed a 330-page novel.'],
+    ['How old was I when I moved?', 'I just turned 41.', 'I have lived in the city for 12 years.'],
+    ['How old was I when I moved?', 'I’m a 41-year-old artist.', 'I’ve been living here for the past six years.'],
+    ['How old was I when I moved?', 'I turned 45, and I want to paint.', 'I’ve lived here for six years, and I wonder if I qualify.'],
+    ['How old was I when Jordan was born?', 'I’ll meet Jordan today. He’s just 24.', 'I turned 34, and I will celebrate soon.'],
+  ])('nominates distinct comparative roles ahead of topical background: %s', async (query, left, right) => {
+    const h = await budgetFixture(12)
+    const rows = ['Jordan asked about a novel and a pass.', 'I talked about novels and credits.', left, right]
+      .map((text, i) => ({ id: `item${i}`, ids: [`r${i}`], text, replayRound: true, origin: { group: `s${i}`, position: i },
+        ...(i === 1 ? { references: [{ id: 'item0', kind: 'subject' as const }] } : {}) }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, query, revision: 'comparison', rows, groupLimit: 1 }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(key => key.startsWith('joint_'))).toEqual(['joint_2_3'])
+  })
+
+  it.each([
+    ['My phone runs out of battery. Any tips?', 'I own a wireless charger and a spare adapter.', 'I use the wireless charger at work.'],
+    ['Should I join my old theatre group?', 'I loved my old theatre group.', 'My old theatre friends moved away.'],
+    ['How much money did I spend at festivals?', 'I paid $50 for the winter festival.', 'I paid $90 for the spring festival.'],
+    ['Where was my music-related event two weeks ago held?', 'I attended a music performance at Birch Hall today.',
+      'I participated in the music workshop on Saturday.'],
+    ['In what order did I visit the galleries?', 'I visited the Bay Gallery.', 'I attended a lecture at the Elm Gallery.'],
+    ['Who gave me a gift last Friday?', 'I got a cedar frame from my aunt today.', 'The cedar frame belonged to my uncle.'],
+    ['When did I visit the garden with a friend?', 'I heard a talk at Fern Garden last month.', 'I visited Lake Garden with a friend.'],
+  ])('reserves a joint vote for complementary event or resource evidence: %s', async (query, left, right) => {
+    const h = await budgetFixture(12)
+    const rows = ['I discussed this question.', 'I discussed this question again.', left, right].map((text, i) => ({
+      ids: [`u${i}`], replayRound: true, text, origin: { group: i < 2 ? 'other' : 'source', position: 2 * i },
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, rows, query, revision: 'events', groupLimit: 1 }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(key => key.startsWith('joint_'))).toEqual(['joint_2_3'])
+  })
+
+  it.each(['Who did I meet first, Dana or Pat?', 'How many days between the feedback I received and the test?'])(
+    'does not infer a transfer question from a person or a receipt verb alone: %s', async (query) => {
+      const h = await budgetFixture(12)
+      const rows = ['I got a blue folder from the library.', 'The blue folder contained receipts.'].map((text, i) => ({
+        ids: [`r${i}`], text, replayRound: true, origin: { group: 'folder', position: 2 * i },
+      }))
+      await h.selector.judgeWork?.(h.agent, { ...h.auth, query, revision: 'not-a-transfer', rows, groupLimit: 1 }, h.signal)
+      const vote = h.provider.calls[0]?.questions.work
+      if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+      expect(Object.keys(vote.criteria).filter(key => key.startsWith('joint_'))).toEqual([])
+    })
+
+  it('nominates the separate restriction with the amount and rate before unrelated purchases', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['I spent $40 on travel.', 'I spent $50 on studio supplies.', 'My Elm program offers 4% cashback.',
+      'The Elm program applies only to studio supplies.'].map((text, i) => ({ ids: [`r${i}`], text, replayRound: true,
+      origin: { group: `s${i}`, position: i } }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, query: 'How much cashback did I earn for studio supplies?',
+      revision: 'eligibility', rows, groupLimit: 1 }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(key => key.startsWith('joint_'))).toEqual(['joint_1_2_3'])
+  })
+
+  it('compares complementary quantities across segments before generic topic matches', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['Membership credits overview.', 'I discussed membership credits.', 'My balance is 41 credits.',
+      'My target is 100 credits.'].map((text, i) => ({ ids: [`u${i}`], text, replayRound: true,
+      origin: { group: `source-${i}`, position: i },
+    }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, query: 'How many membership credits do I still need?',
+      rows, groupLimit: 1, revision: 'operands' }, h.signal)
+    const vote = h.provider.calls[0]?.questions.work
+    if (vote?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(vote.criteria).filter(k => k.startsWith('joint_'))).toEqual(['joint_2_3'])
+  })
+
+  it('fills a single available group with a feasible cross-source condition after an oversized nomination', async () => {
+    const h = await budgetFixture(12)
+    const rows = ['A very long store receipt.'.repeat(40), 'I paid $60 at the market.', 'I kept the receipt.', 'Market card: 5% cashback.']
+      .map((text, i) => ({ ids: [`r${i}`], text, replayRound: true, id: `source-${i}`,
+        origin: { group: i === 3 ? 'terms' : 'shop', position: i },
+        ...(i === 1 ? { references: [{ id: 'source-3', kind: 'condition' as const }] } : {}),
+      }))
+    await h.selector.judgeWork?.(h.agent, { ...h.auth, revision: 'receipt', query: 'Which market paid rewards on the $60 purchase?',
+      rows, groupLimit: 1, groupMembers: 2, groupBytes: 100 }, h.signal)
+    const ballot = h.provider.calls[0]?.questions.work
+    if (ballot?.type !== 'choice') throw new Error('Expected a work ballot')
+    expect(Object.keys(ballot.criteria).filter(k => k.startsWith('joint_'))).toEqual(['joint_1_3'])
+  })
+
+  it.each(['four', 'two', 'none', 'large', 'exact', 'quote', 'fragments'] as const)(
+    'reserves only the last four ranking slots for distinct user messages at the 32-row limit (%s)', async (mode) => {
+      const query = 'Find the orchard accounts.'
+      const users = mode === 'none' ? [] : mode === 'two' ? [33, 35] : [32, 33, 34, 35, 36, 37, 38]
+      const candidates: MemorySelectionCandidate[] = Array.from({ length: 40 }, (_, i) => ({
+        ...first, id: MemoryId(`row-${i}`), excerpt: `Orchard accounts entry ${i}.`,
+        role: users.includes(i) || i === 0 ? 'user' : 'assistant',
+        origin: { group: i === 36 ? 'other' : 'main', position: i === 32 ? 0 : i === 34 || i === 36 ? 33 : i },
+        sourceIdentity: `fragment-${i}`,
+        ...(mode === 'fragments' ? { messageKey: `source-${i >= 28 && i !== 33 ? 0 : i}` } : {}),
+      }))
+      if (mode === 'exact') candidates.splice(32)
+      const provider = fake()
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers = Object.fromEntries(Object.entries(request.questions).map(([key, q]): [string, JevResponse['answers'][string]] => {
+          if (q.type !== 'choice') return [key, { type: 'noul', noul: 0.01 }]
+          const choice = q.instructions?.includes('Orchard accounts entry 33.') ? 'keep' : 'drop'
+          const keys = Object.keys(q.criteria)
+          return [key, { type: 'choice', choice, confidence: 0.9,
+            probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.9 : 0.1 / (keys.length - 1)])) }]
+        }))
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const ids = candidates.map(row => row.id)
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+        maxRequestBytes: 131072 }, { query, targets: [{ text: query, purposes: [mode === 'quote' ? 'quote' : 'fact'] }], candidates,
+        groupedEvidence: true, groupLimit: 0, rankRows: mode === 'large' ? 512 : 32, evidencePlan: true })
+      const judged = result.evaluation.questionBindings?.map(b => b.candidateId) ?? []
+      const tail = mode === 'four' || mode === 'quote' ? [33, 35, 36, 37] : mode === 'two' ? [33, 35, 28, 29]
+        : mode === 'fragments' ? [33] : [28, 29, 30, 31]
+      expect(judged).toEqual(mode === 'large' ? ids : [...ids.slice(0, 28), ...tail.map(i => ids[i])])
+      expect(result.evaluation.unscoredIds).toEqual(ids.filter(id => !judged.includes(id)))
+      expect(result.selectedIds).toEqual(mode === 'none' || mode === 'exact' ? [] : ['row-33'])
+      expect(provider.calls.every(call => Object.keys(call.questions).length <= 16)).toBe(true)
+      expect(result.baselineIds).toEqual(ids)
+    })
+
+  it('reports the unjudged tail when the host reduces the ranking budget', async () => {
+    const query = 'Find the orchard accounts.'
+    const candidates = Array.from({ length: 20 }, (_, i) => ({ ...first, id: MemoryId(`item${i}`),
+      role: 'user' as const, revision: 1, sourceIdentity: `s${i}`, excerpt: `Account ${i}.` }))
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        const fields = q.type === 'choice' ? Object.keys(q.criteria) : []
+        answers[key] = { type: 'choice', choice: 'drop', confidence: 0.9,
+          probabilities: Object.fromEntries(fields.map(k => [k, k === 'drop' ? 0.9 : 0.1 / (fields.length - 1)])) }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets: [{ text: query, purposes: ['fact'] }], candidates, groupedEvidence: true, rankRows: 16, evidencePlan: true })
+    expect(result.evaluation.unscoredIds).toHaveLength(4)
+    expect(result.evaluation.annotations).toContainEqual({ target: 0, kind: 'range-incomplete', ids: [] })
+  })
+
+  it('reserves a scarce joint question for a linked update across segments even on a fact request', async () => {
+    const provider = fake()
+    const query = 'What is the size of the orchard?'
+    const candidates = ['I visited the orchard.', 'My family liked the orchard.', 'I now have forty trees.',
+      'I used to have thirty trees.'].map((excerpt, i) => ({ ...first, id: MemoryId(`id${i}`), excerpt, role: 'user' as const,
+      revision: 1, sourceIdentity: `src${i}`, origin: { group: String(i), position: 1 },
+      ...(i === 2 ? { linked: [{ id: 'id3', kind: 'update' as const, newer: true }] } : {}),
+    }))
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') answers[key] = { type: 'noul', noul: 0.1 }
+        else {
+          const choice = key.startsWith('joint_') || key === 'm2' ? 'keep' : 'drop'
+          const keys = Object.keys(q.criteria)
+          answers[key] = { type: 'choice', choice, confidence: 0.95,
+            probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.95 : 0.05 / (keys.length - 1)])) }
+        }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true },
+      { query, targets: [{ text: query, purposes: ['fact'] }], candidates, groupedEvidence: true, groupLimit: 1, evidencePlan: true })
+    expect(result.selectedIds.toSorted()).toEqual(['id2', 'id3'])
+    const keys = provider.calls.flatMap(call => Object.keys(call.questions))
+    expect(keys).toContain('q0_effective0_1')
+    expect(keys).toContain('q0_effective1_0')
+  })
+
   it('shows both event endpoints in the first keep/drop judgement without treating either as the other', async () => {
     const query = 'How many days passed between intake and release?'
     const targets = [{ text: query, purposes: ['time'] }]
@@ -433,6 +984,63 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(instructions.match(/Initially forty units/gu) ?? []).toHaveLength(evidencePlan ? 1 : 0)
     expect(provider.calls.flatMap(call => Object.keys(call.questions))).toEqual(['m0', 'm1', 'm2', 'm3', 'm4'])
     expect(result.selectedIds).toEqual([])
+  })
+
+  it('keeps a referenced resource change with its earlier user statement in history and long-term judgements', async () => {
+    const query = 'Which items have I replaced?'
+    const rows = [
+      { id: 'later', text: 'I donated my old radio and bought a new one.', date: '2025-06-01',
+        references: [{ id: 'earlier', kind: 'update' as const }] },
+      { id: 'another', text: 'My neighbour bought a radio.', date: '2025-02-03' },
+      { id: 'earlier', text: 'I used a portable radio.', date: '2025-01-01' },
+    ].map((row, i) => ({ ...row, ids: [row.id], replayRound: true, origin: { group: `conversation-${i}`, position: 0 } }))
+    const h = await budgetFixture(20)
+    h.responses.joint_0_2 = 'yes'
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, revision: 'change', query, rows, groupLimit: 1 }, h.signal)
+    expect(result?.evidence.labels?.[0]).toContain('joint:0:2')
+    expect(result?.evidence.labels?.[2]).toContain('joint:0:2')
+    expect(result?.evidence.labels?.[1]).not.toContain('joint:0:2')
+    const provider = fake()
+    const candidates = rows.map(row => ({ ...first, ...row, id: MemoryId(row.id), role: 'user' as const, excerpt: row.text,
+      revision: 1, sourceIdentity: row.id }))
+    await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      query, candidates, targets: [{ text: query, purposes: ['fact'] }], evidencePlan: true, groupedEvidence: true, groupLimit: 1,
+    })
+    const questions = provider.calls[0]?.questions
+    expect(questions?.m0?.instructions).toContain('I used a portable radio.')
+    expect(questions?.m0?.instructions).not.toContain('neighbour')
+    expect(questions?.joint_m0_m2?.instructions).toContain('2025-01-01')
+    expect(questions?.joint_m0_m2?.instructions).toContain('2025-06-01')
+  })
+
+  it('ties a duration to its adjacent user event before either decision can discard it', async () => {
+    const query = 'How many days did I spend touring the coast and the plateau in total?'
+    const source = (id: string, excerpt: string, group: string, position: number) => ({ ...first, id: MemoryId(id),
+      role: 'user' as const, excerpt, revision: 1, sourceIdentity: id, origin: { group, position } })
+    const rows = [source('days', 'Our family had to plan everything for the 10-day trip in advance.', 'island', 4),
+      source('other', 'My family spent nine days on a different tour.', 'elsewhere', 2),
+      source('visit', 'I toured the plateau with my family.', 'island', 2)]
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers = Object.fromEntries(Object.entries(request.questions).map(([key, q]): [string, JevResponse['answers'][string]] => {
+        if (q.type !== 'choice') return [key, { type: 'noul', noul: 0.1 }]
+        const fields = Object.keys(q.criteria)
+        const choice = key === 'joint_m0_m2' ? 'keep' : key === 'm1' ? 'exclude' : 'drop'
+        return [key, { type: 'choice', choice, confidence: 0.9,
+          probabilities: Object.fromEntries(fields.map(k => [k, k === choice ? 0.9 : 0.1 / (fields.length - 1)])) }]
+      }))
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      query, evidencePlan: true, groupedEvidence: true, supplementalCues: false, groupLimit: 1,
+      candidates: rows, targets: [{ text: query, purposes: ['collection', 'time'] }],
+    })
+    const details = provider.calls[0]?.questions.m0?.instructions
+    expect(details).toContain('I toured the plateau with my family.')
+    expect(details).not.toContain('nine days')
+    expect(provider.calls[0]?.questions.joint_m0_m2?.instructions).toContain('10-day trip')
+    expect(result.selectedIds.toSorted()).toEqual(['days', 'visit'])
   })
 
   it('uses an original conversation neighbour even when ranked far apart and no subquery was nominated', async () => {
@@ -560,6 +1168,72 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(Object.keys(provider.calls.at(-1)!.questions).length).toBeLessThanOrEqual(12)
   })
 
+  it('reuses a bound individual vote after an unrelated insertion and still judges the new combination', async () => {
+    const h = await budgetFixture(128, 'active', 32768, false, { evidenceSelection: true, selection: 'rank' })
+    const query = 'Which opening date was confirmed?'
+    const targets = [{ text: query, purposes: ['fact'] }]
+    const scope = {}
+    const common = { query, targets, evidencePlan: true, groupedEvidence: true, retentionLimit: 8,
+      reuseScope: scope, snapshotIdentity: 'same-grant', isCurrent: () => true }
+    const a = { ...first, role: 'user' as const, sourceIdentity: 'a', revision: 1, excerpt: 'The workshop opens on Friday.' }
+    const b = { ...second, role: 'user' as const, sourceIdentity: 'b', revision: 1, excerpt: 'Friday is tentative for this workshop.' }
+    h.provider.decide = async (request) => {
+      h.provider.calls.push(request)
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') answers[key] = { type: 'noul', noul: key === 'd0_fact' ? 0.98 : 0.01 }
+        else {
+          const choice = key === 'm1' ? 'drop' : 'keep'
+          const options = Object.keys(q.criteria)
+          answers[key] = { type: 'choice', choice, confidence: 0.9,
+            probabilities: Object.fromEntries(options.map(k => [k, k === choice ? 0.9 : 0.1 / (options.length - 1)])) }
+        }
+      }
+      return { kind: 'ok', spec: h.provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    await h.selector.direct?.(h.agent, query, 'same-turn', () => true, h.signal, scope)
+    await h.selector.select(h.agent, { ...common, candidates: [a] }, h.signal)
+    const added = await h.selector.select(h.agent, { ...common, candidates: [a, b] }, h.signal)
+    expect(h.provider.calls.filter(request => request.questions.m0)).toHaveLength(1)
+    expect(added.selectedIds).toEqual(['a', 'b'])
+    expect(added.reusedAnswers?.size).toBe(1)
+    const c = { ...b, id: MemoryId('c'), sourceIdentity: 'c', excerpt: 'A separate topic.' }
+    const countPairs = () => h.provider.calls.filter(request => request.questions.joint_m0_m1).length
+    expect(countPairs()).toBe(1)
+    const extended = await h.selector.select(h.agent, { ...common, candidates: [a, b, c] }, h.signal)
+    expect(extended.selectedIds).toContain('b')
+    expect(countPairs()).toBe(1)
+    expect(extended.evaluation?.annotations?.find(row => row.kind === 'joint_m0_m1')?.group?.receipt)
+      .toMatch(/^reuse:\d+:joint_m0_m1$/u)
+    const persisted = latestContinuumMemoryDecision(h.agent.session.snapshotEvents())?.evaluation
+    expect(persisted).not.toHaveProperty('groupJudgements')
+    const reused = extended.evaluation?.annotations?.find(row => row.kind === 'joint_m0_m1')
+    expect(persisted?.annotations).toContainEqual({ kind: reused?.group?.receipt, ids: ['a', 'b'], target: 0 })
+    expect(persisted?.annotations?.some(row => 'group' in row)).toBe(false)
+    expect(persisted?.questionBindings?.filter(row => row.key.startsWith('reuse:')).map(row => row.candidateId)).toEqual(['a', 'b'])
+    await h.selector.select(h.agent, { ...common, candidates: [{ ...a, revision: 2 }, b] }, h.signal)
+    expect(h.provider.calls.filter(request => request.questions.m0)).toHaveLength(2)
+    expect(countPairs()).toBe(2)
+    const next = { ...common, candidates: [a, b], needs: [
+      { target: 0, name: 'event or effective time', state: 'unknown' as const, ids: [], supplied: false },
+      { target: 0, name: 'private-source', state: 'supported' as const, ids: ['never-send-identifier'], supplied: false },
+    ] }
+    await h.selector.select(h.agent, next, h.signal)
+    const active = h.provider.calls.filter(request => request.questions.m0)
+    expect(active.at(-1)?.questions.m0?.instructions).toContain('event or effective time')
+    expect(JSON.stringify(active.at(-1))).not.toMatch(/private-source|never-send-identifier/u)
+    const count = h.provider.calls.length
+    await h.selector.select(h.agent, next, h.signal)
+    expect(h.provider.calls).toHaveLength(count)
+    const restored = await h.selector.select(h.agent, { ...next, needs: [] }, h.signal)
+    const keys = [...restored.reusedAnswers?.keys() ?? []]
+    expect(keys.filter(key => /:m\d+$/u.test(key))).toHaveLength(2)
+    expect(keys.filter(key => key.endsWith(':joint_m0_m1'))).toHaveLength(1)
+    await h.selector.select(h.agent, { ...next, candidates: [{ ...a, revision: 3 }, b], needs: [] }, h.signal)
+    expect(h.provider.calls.filter(request => request.questions.m0).at(-1)?.questions.m0?.instructions)
+      .not.toContain('event or effective time')
+  })
+
   it('asks which necessary comparison input a kept source supports before decoding uncertain votes', async () => {
     const provider = fake()
     provider.decide = async (request) => {
@@ -671,6 +1345,62 @@ describe('Continuum coverage-preserving relevance', () => {
     expect(result.evaluation.unscoredIds).toEqual([])
   })
 
+  it.each([false, true])('delivers the registered selector’s settled combination through the host pre-step (%s)', async (joint) => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('joint-projection'))
+    const agent = { session } as Agent
+    const store = new MemoryRecordStore()
+    const controller = new ContinuumMemoryController(store, { enabled: true, mode: 'active', reflexMounted: true })
+    const source = ctx.sessions.create(SessionId('archived-voucher'))
+    const query = 'At which shop did I redeem the voucher?'
+    const statements = ['I use a Larch voucher account.', 'I redeemed the voucher on Friday.', 'My regular shop is Larch.']
+    for (const [i, content] of statements.entries()) {
+      const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: content }] })
+      const event = source.append('user/message', message, { surfaceOp: 'append' })
+      const ref = { sessionId: source.id, eventSeq: event.seq }
+      controller.observe(store.create({ id: MemoryId(`orig${i}`), kind: 'fact', scope: 'workspace', content,
+        sourceRefs: [ref], sourceTimes: [{ source: ref, role: 'user', sourceSessionIndex: 1, messageIndex: 2 * i,
+          rawMessageIndex: 2 * i, statementTime: null }] }))
+    }
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers: Record<string, JevResponse['answers'][string]> = {}
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') answers[key] = { type: 'noul', noul: 0.02 }
+        else {
+          const keep = key.startsWith('joint_') ? joint && statements.every(text => q.instructions?.includes(text))
+            : q.instructions?.includes(`Candidate ${key}: «${statements[1]}»`)
+          const keys = Object.keys(q.criteria)
+          const choice = keep ? 'keep' : 'drop'
+          answers[key] = { type: 'choice', choice, confidence: 0.95,
+            probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.95 : 0.05 / (keys.length - 1)])) }
+        }
+      }
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    ctx.provide('jev', provider as never)
+    ctx.provide('sessionPersistence', { open: async () => ({
+      read: async (offset: number, length: number) => ({ events: session.snapshotEvents().slice(offset, offset + length) }),
+      [Symbol.asyncDispose]: async () => {},
+    }) } as never)
+    await ctx.plugin(ContinuumJevPlugin, { ...activeConfig, selection: 'rank', evidenceSelection: true })
+    const selector = { ...ctx.get('continuumMemorySelector')!, direct: async () => [{ text: query, purposes: ['fact'] }] }
+    installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }), {
+      maxCandidates: 8, maxRerankCandidates: 8, maxPool: 8, maxExcerptBytes: 256, maxTotalBytes: 4096,
+      evidenceRecall: true, evidencePlan: { mode: 'active', groupedEvidence: true, pointBudget: 8, maxRetainedRefs: 8 },
+    }, () => selector)
+    const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: query }] })]
+    const result = await agentEvents(ctx, agent).waterfall('agent/pre-step', {
+      turn: 1, step: 1, messages, signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter' as const, messages }))
+    const delivered = result.kind === 'enter' ? JSON.stringify(result.messages[1]?.content) : ''
+    expect(statements.map(text => delivered.includes(text))).toEqual([joint, true, joint])
+    expect(delivered.includes('verify the link')).toBe(joint)
+  })
+
   it('gives each subquery a distinct early quote even when the same overview matches every subject', async () => {
     const ctx = new Context()
     contexts.push(ctx)
@@ -749,6 +1479,85 @@ describe('Continuum coverage-preserving relevance', () => {
       candidates: [...candidates, { ...second, excerpt: 'Quartz reading 85.' }] })
     expect(result.selectedIds).toEqual(['b'])
     expect(result.evaluation.unscoredIds).toHaveLength(49)
+  })
+
+  it.each([
+    ['Any tips for extending battery life?', 'Can I take my new portable charger on the train?', 'My friend uses a charger.'],
+    ['How old was I when I moved?', 'I just turned 37.', 'My sister just turned 40.'],
+    ['How many years of formal education did I complete?', 'I earned a diploma at a technical college.', 'I might study at college.'],
+    ['Which items have I replaced?', 'I gave away my old toaster and bought a new one.', 'I might buy a new toaster.'],
+  ])('judges a first-hand lead beyond the cutoff without treating it as a keep: %s', async (query, excerpt, decoy) => {
+    const candidates: MemorySelectionCandidate[] = Array.from({ length: 350 }, (_, i) => ({
+      ...first, role: 'user', id: MemoryId(`sample-${i}`), excerpt: `Reference ${i}: ${query}`,
+    }))
+    candidates[290] = { ...first, role: 'assistant', excerpt }
+    candidates[300] = { ...second, role: 'user', excerpt: decoy }
+    candidates[340] = { ...first, id: MemoryId('lead'), role: 'user', excerpt }
+    const provider = fake()
+    provider.decide = async (request) => {
+      const answers = Object.fromEntries(Object.keys(request.questions).map(key => [key, {
+        type: 'choice' as const, choice: 'drop', confidence: 0.9, probabilities: { keep: 0.05, drop: 0.9, exclude: 0.05 },
+      }]))
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+      maxRequestBytes: 131072 }, { query, targets: [{ text: query, purposes: ['fact'] }], candidates,
+      evidencePlan: true, groupedEvidence: true, rankRows: 32 })
+    const ids = result.evaluation.questionBindings?.map(row => row.candidateId) ?? []
+    expect(ids.slice(0, 16)).toEqual(candidates.slice(0, 16).map(row => row.id))
+    expect(ids).toHaveLength(32)
+    expect(ids).toContain('lead')
+    expect(ids).not.toContain('a')
+    expect(ids).not.toContain('b')
+    expect(result.selectedIds).toEqual([])
+    expect(result.evaluation.unscoredIds).toHaveLength(318)
+  })
+
+  it.each([
+    ['resource', 'Any tips for extending battery life?', 'I own a portable charger.'],
+    ['study', 'How many years of formal education did I complete?', 'I earned a diploma at a technical college.'],
+    ['age', 'How old was I when I moved?', 'I just turned 37.'],
+    ['excluded', 'How old was I when I moved?', 'I just turned 37.'],
+    ['covered', 'How old was I when I moved?', 'I just turned 37.'],
+    ['supplied', 'How old was I when I moved?', 'I just turned 37.'],
+    ['budget', 'How old was I when I moved?', 'I just turned 37.'],
+    ['unrelated', 'How old was I when I moved?', 'My sister just turned 40.'],
+    ['duplicate', 'How old was I when I moved?', 'I just turned 37.'],
+  ])('uses spare questions for an unscheduled first-hand premise, not a whole page (%s)', async (mode, query, excerpt) => {
+    const candidates: MemorySelectionCandidate[] = Array.from({ length: 48 }, (_, i) => ({
+      ...first, role: 'user', id: MemoryId(`report-${i}`), revision: 1, sourceIdentity: `quote-${i}`, messageKey: `source-${i}`,
+      excerpt: i === 0 && mode === 'covered' ? 'I am 37.' : `I checked the ledger for building ${i}.`,
+      ...(i >= 16 && i < 32 ? { linked: [{ id: 'report-0', newer: true, kind: 'update' as const }] } : {}),
+    }))
+    candidates.push({ ...first, id: MemoryId('reply'), role: 'assistant', excerpt, sourceIdentity: 'reply', revision: 1 },
+      { ...first, id: MemoryId('premise'), role: 'user', excerpt, sourceIdentity: 'quote-49', revision: 1,
+        messageKey: mode === 'duplicate' ? 'source-1' : 'source-49' })
+    const provider = fake()
+    provider.decide = async (request) => {
+      provider.calls.push(request)
+      const answers = Object.fromEntries(Object.entries(request.questions).map(([key, q]): [string, JevResponse['answers'][string]] => {
+        if (q.type !== 'choice') return [key, { type: 'noul', noul: 0.1 }]
+        const choice = key === 'm0' ? 'keep' : key !== 'm32' ? 'drop' : mode === 'excluded' ? 'exclude' : 'keep'
+        const confidence = key === 'm0' ? 0.8 : 0.95
+        return [key, { type: 'choice', choice, confidence, probabilities: Object.fromEntries(Object.keys(q.criteria)
+          .map(k => [k, k === choice ? confidence : (1 - confidence) / 2])) }]
+      }))
+      return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+    }
+    const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+      maxRecallQuestions: mode === 'budget' ? 32 : 128, maxRequestBytes: 131072 }, {
+      query, targets: [{ text: query, purposes: ['fact'] }], candidates, evidencePlan: true, groupedEvidence: true,
+      ...(mode === 'supplied' ? { needs: [{ target: 0, state: 'supported', name: 'age', supplied: true, ids: [] }] } : {}),
+      groupLimit: 0, rankRows: 32, supplementRows: 4, supplementalCues: false,
+    })
+    const judged = result.evaluation.questionBindings?.map(row => row.candidateId) ?? []
+    expect(judged.slice(0, 32)).toEqual(candidates.slice(0, 32).map(row => row.id))
+    const nominated = ['resource', 'study', 'age', 'excluded'].includes(mode)
+    expect(judged.slice(32)).toEqual(nominated ? ['premise'] : [])
+    expect(result.selectedIds).toEqual(nominated && mode !== 'excluded' ? ['report-0', 'premise'] : ['report-0'])
+    expect([...judged, ...result.evaluation.unscoredIds].sort()).toEqual(candidates.map(row => row.id).sort())
+    expect(result.evaluation.annotations).toContainEqual({ target: 0, ids: [], kind: 'range-incomplete' })
+    expect(provider.calls.every(req => Object.keys(req.questions).length <= 16)).toBe(true)
   })
 
   it('gives missing subjects and a linked qualifier early decisions without changing the input or tie order', async () => {
@@ -1272,6 +2081,21 @@ describe('Continuum coverage-preserving relevance', () => {
       return { kind: 'ok', spec: fake().resolve(request), response: { model: 'fake-model', answers } }
     } }, { ...activeConfig, evidenceSelection: true }, { query, candidates, targets: [{ text: query, purposes: ['collection'] }] })
     expect(result.evaluation.collections?.[0]?.matched).toEqual(['film-0', 'film-2'])
+  })
+
+  it.each(['two weeks ago', '14 days ago', '两周前'])('keeps the question clock with a split search point (%s)', async (when) => {
+    const provider = fake()
+    const text = `Where was the festival ${when}?`
+    const query = `Current Date: 2024/03/14 (Thu) 10:45\nQuestion: ${text}\nAnswer:`
+    const row = { ...first, role: 'user' as const, date: '2024-02-28', excerpt: 'I went to the festival yesterday.' }
+    await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true }, {
+      query, evidencePlan: true, candidates: [row], targets: [{ text, purposes: ['time'] }],
+    })
+    const details = provider.calls[0]?.questions.m0?.instructions
+    expect(details).toContain('Question date: 2024-03-14')
+    expect(details).toContain(`${when}=2024-02-29`)
+    expect(details).toContain('yesterday=2024-02-27')
+    expect(details).not.toContain('yesterday=2024-03-13')
   })
 
   it('keeps question-relative months separate from statement-relative days across leap years', async () => {

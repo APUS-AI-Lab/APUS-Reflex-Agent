@@ -116,6 +116,8 @@ def _selector(value: object, query: Sequence[Gram]) -> dict:
         'scopes': list(dict.fromkeys(scopes)),
         'snapshotVersion': selector.get('snapshotVersion'),
         **({'scopeFingerprint': selector['scopeFingerprint']} if 'scopeFingerprint' in selector else {}),
+        **({'historyBase': _object(selector['historyBase']), 'currentSessionId': _text(selector.get('currentSessionId'))}
+           if 'historyBase' in selector else {}),
         'queryNgrams': query,
         'recallNgrams': list({(gram.order, gram.text): gram for gram in query}.values()),
     }

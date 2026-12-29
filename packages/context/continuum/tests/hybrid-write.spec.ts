@@ -201,6 +201,7 @@ async function harness(
     readonly sessionIndexPool?: { maxOpen: number; maxWriters: number; maxReaders: number }
     readonly projectGrant?: string
     readonly coverage?: boolean
+    readonly evidencePlan?: Pick<NonNullable<ContinuumConfig['evidencePlan']>, 'mode' | 'groupedEvidence' | 'scanRefs' | 'pageRows' | 'maxRetainedRefs'>
     readonly compare?: true | 'query'
     readonly recovery?: {
       readonly manifestPath: string
@@ -254,6 +255,7 @@ async function harness(
     ...(reopen?.windowBytes ? { historyReplayOverlapBytes: reopen.windowBytes } : {}),
     ...(reopen?.accessPolicy ? { accessPolicy: reopen.accessPolicy } : {}),
     ...(reopen?.maxPendingWrites ? { maxPendingWrites: reopen.maxPendingWrites } : {}),
+    ...(reopen?.evidencePlan ? { evidencePlan: reopen.evidencePlan } : {}),
     ...(reopen?.coverage ? { evidenceCoverageMode: 'active' as const, historyRetainTokens: 1 } : {}),
     ...(reopen?.compare ? { conflict: { queryMode: 'active' as const, writeMode: reopen.compare === 'query' ? 'off' as const : 'active' as const, singleWriter: true,
       calibrationVersion: 'test', minChoiceConfidence: 0.8, comparisonTimeoutMs: 5000 } } : {}),
@@ -407,6 +409,58 @@ describe('hybrid create indexing', () => {
     expect(JSON.stringify(result)).toContain('I grow basil and mint.')
     expect(h.selector.scoredBatches).toBe(1)
   })
+
+  it.each(['fact', 'collection', 'assistant', 'other taxonomy', 'unmatched', 'reject'] as const)(
+    'offers a category-only original alongside a full lexical page without preselecting it (%s)', async (mode) => {
+      const h = await harness(Promise.resolve(), false, 'user-message', true, {
+        sessionId: 'independent-category', coverage: true, sharing: 'session', executionAdmission: 'verified',
+        limits: { maxCandidates: 2, maxRerankCandidates: 2, maxPool: 8 },
+        evidencePlan: { mode: 'active', groupedEvidence: true, scanRefs: 2, pageRows: 2, maxRetainedRefs: 8 },
+      })
+      const selector: ContinuumMemorySelector = h.selector
+      const settings = h.selector.runtimeConfiguration()
+      selector.runtimeConfiguration = () => ({ ...settings, evidenceSelection: true })
+      selector.direct = async (_, text) => [{ text, purposes: [mode === 'collection' ? 'collection' : 'fact'] }]
+      h.selector.assessCoverage = (_, rows) => ({ missing: [], order: rows.map(row => row.id), notes: new Map() })
+      const wanted = 'I finished a triathlon in spring.'
+      for (const id of ['record-a', 'record-b']) {
+        const source = sourceMessage(h.agent)
+        h.service.create(h.agent, { id: MemoryId(id), kind: 'fact', scope: 'workspace', content: `red green ${id}`,
+          sourceRefs: [{ sessionId: h.agent.session.id, eventSeq: source.seq }] })
+      }
+      if (mode === 'assistant') {
+        const { session } = h.agent
+        session.append('turn/start', { turn: 1 })
+        session.append('step/start', { turn: 1, step: 1 })
+        session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
+          content: [{ type: 'text', text: wanted }], source: { provider: 'fixture', model: 'history' },
+        }) }, { surfaceOp: 'append' })
+        session.append('step/end', { turn: 1, step: 1 })
+        session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      } else h.agent.session.append('user/message', createUserMessage({ source: { kind: 'user' },
+        content: [{ type: 'text', text: wanted }] }), { surfaceOp: 'append' })
+      await Promise.resolve()
+      await h.service.whenSettled(h.agent)
+      const offered: string[] = []
+      h.selector.select = async (_, input) => {
+        const expanded = await input.expandL1?.({ taxonomy: mode === 'other taxonomy'
+          ? { ...settings.taxonomy, sha256: 'b'.repeat(64) } : settings.taxonomy,
+        tags: [mode === 'unmatched' ? 'procedure' : 'preference'] })
+        const rows = expanded?.candidates ?? input.candidates
+        offered.push(...rows.map(row => row.excerpt))
+        const ids = rows.filter(row => row.excerpt === wanted && mode !== 'reject').map(row => row.id)
+        return { mode: 'active', outcome: 'jev', baselineIds: rows.map(row => row.id), selectedIds: ids,
+          evaluation: thresholdEvidence(ids) }
+      }
+      h.agent.session.append('turn/start', { turn: 2 })
+      const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'red green' }] })]
+      const result = await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
+        messages, turn: 2, step: 1, signal: new AbortController().signal,
+      }, () => Promise.resolve({ kind: 'enter' as const, messages }))
+      expect(offered.filter(text => text.startsWith('red green')).length).toBeGreaterThanOrEqual(2)
+      expect(offered.filter(text => text === wanted)).toHaveLength(mode === 'other taxonomy' || mode === 'unmatched' ? 0 : 1)
+      expect(JSON.stringify(result).includes(wanted)).toBe(['fact', 'collection', 'assistant'].includes(mode))
+    })
 
   it('does not cold-build the legacy lexical map and preserves the read user identity', async () => {
     const rebuild = vi.spyOn(MemoryRecordIndex.prototype, 'rebuild')
@@ -1208,6 +1262,99 @@ describe('hybrid create indexing', () => {
     expect(JSON.stringify(sizes[1])).not.toContain('tail')
   })
 
+  it('waits for queued tags on a later automatic hybrid read without blocking the first dispatch', async () => {
+    const h = await harness(Promise.resolve(), false, 'user-message', true, {
+      sessionId: 'next-step-tags', sharing: 'session', withTool: true, coverage: true,
+    })
+    const source = sourceMessage(h.agent)
+    await Promise.resolve()
+    const content = 'red green instrument calibration: channel delta'
+    h.service.create(h.agent, { id: MemoryId('record-a'), kind: 'fact', scope: 'workspace', content,
+      sourceRefs: [{ sessionId: h.agent.session.id, eventSeq: source.seq }] })
+    await h.service.whenSettled(h.agent)
+    const wait = Promise.withResolvers<undefined>()
+    let tagged = false
+    vi.spyOn(TestAdmitter.prototype, 'classifyStoredMessage').mockImplementationOnce(async (_, candidate) => {
+      await wait.promise
+      tagged = true
+      return { id: candidate.id, tags: ['preference'], taxonomy: { version: 'taxonomy-1', sha256: 'a'.repeat(64) } }
+    })
+    const select = h.selector.select.bind(h.selector)
+    const entered = Promise.withResolvers<undefined>()
+    const calls: boolean[] = []
+    h.selector.select = async (agent, input) => {
+      calls.push(tagged)
+      if (!h.adapter.requests.length) return { mode: 'active', outcome: 'jev', baselineIds: [],
+        selectedIds: [], evaluation: thresholdEvidence([]) }
+      const result = await select(agent, input)
+      entered.resolve(undefined)
+      await h.service.whenSettled(agent)
+      return result
+    }
+    let fallback: ReturnType<typeof setTimeout> | undefined
+    try {
+      h.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the instrument.' }] }))
+      await vi.waitFor(() => { expect(h.agent.session.snapshotEvents().some(e => e.type === 'tool/result')).toBe(true) })
+      fallback = setTimeout(() => { entered.resolve(undefined) }, 500)
+      await entered.promise
+    } finally {
+      clearTimeout(fallback)
+      wait.resolve(undefined)
+      await h.agent.whenIdle()
+      await h.service.whenSettled(h.agent)
+    }
+    const memory = h.adapter.requests[1]?.messages.filter(m => m.source?.kind === 'continuum-memory')
+    expect(JSON.stringify(memory)).toContain(content)
+    expect(calls).toEqual([false, true])
+  })
+
+  it('starts an explicit hybrid lookup after the current user tag commit and delivers its selected source', async () => {
+    const h = await harness(Promise.resolve(), false, 'user-message', true, {
+      sessionId: 'concurrent-tags', sharing: 'session', withLookup: true,
+    })
+    const source = sourceMessage(h.agent)
+    await Promise.resolve()
+    const content = 'red green calibration: channel delta'
+    h.service.create(h.agent, { id: MemoryId('record-a'), kind: 'fact', scope: 'workspace', content,
+      sourceRefs: [{ sessionId: h.agent.session.id, eventSeq: source.seq }] })
+    await h.service.whenSettled(h.agent)
+    const wait = Promise.withResolvers<undefined>()
+    let tagged = false
+    vi.spyOn(TestAdmitter.prototype, 'classifyStoredMessage').mockImplementationOnce(async (_, candidate) => {
+      await wait.promise
+      tagged = true
+      return { id: candidate.id, tags: ['preference'], taxonomy: { version: 'taxonomy-1', sha256: 'a'.repeat(64) } }
+    })
+    const calls: boolean[] = []
+    const entered = Promise.withResolvers<undefined>()
+    const select = h.selector.select.bind(h.selector)
+    h.selector.select = async (agent, input) => {
+      if (input.query !== 'red green setting') return { mode: 'active', outcome: 'jev', baselineIds: [],
+        selectedIds: [], evaluation: thresholdEvidence([]) }
+      calls.push(tagged)
+      entered.resolve(undefined)
+      await h.service.whenSettled(agent)
+      return select(agent, input)
+    }
+    let fallback: ReturnType<typeof setTimeout> | undefined
+    try {
+      h.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the instrument.' }] }))
+      await vi.waitFor(() => { expect(h.agent.session.snapshotEvents().some(e => e.type === 'tool/call')).toBe(true) })
+      // A lookup that correctly waits for the writer cannot signal entry before release.
+      fallback = setTimeout(() => { entered.resolve(undefined) }, 500)
+      await entered.promise
+    } finally {
+      clearTimeout(fallback)
+      wait.resolve(undefined)
+      await h.agent.whenIdle()
+      await h.service.whenSettled(h.agent)
+    }
+    const result = h.adapter.requests[1]?.messages.find(m => m.role === 'tool')
+    expect(result).toMatchObject({ isError: false })
+    expect(JSON.stringify(result?.content)).toContain(content)
+    expect(calls).toEqual([true])
+  })
+
   it('delivers the reloaded hybrid lookup as a paired observation in the next request', async () => {
     const h = await harness(Promise.resolve(), false, 'explicit', false, {
       sessionId: 'hybrid-observation', sharing: 'session', withLookup: true,
@@ -1250,12 +1397,14 @@ describe('hybrid create indexing', () => {
         excerptStart: 0, excerptEnd: original.content.length }])
     const stage = await req(record)
     expect(stage?.draft.metadataRoute.rows[0]?.key.recordId).toBe('verified')
+    expect(await stage?.verifiedSources?.([record, { ...record, revision: 2 }])).toEqual(new Set([record]))
     expect(stage?.candidates.map(candidate => candidate.excerpt)).toEqual(['red green'])
     expect((await req({ ...record, content: 'changed' }))?.candidates).toHaveLength(0)
     expect((await req({ ...record, revision: 2 }))?.candidates).toHaveLength(0)
     h.service.deactivate(h.agent, record.id, record.revision)
     await h.service.whenSettled(h.agent)
     expect((await req(record))?.candidates).toHaveLength(0)
+    expect(await stage?.verifiedSources?.([record])).toEqual(new Set())
   })
 
   it('applies K2 after the hybrid selector without filling from the remaining pool', async () => {

@@ -118,7 +118,13 @@ test('the v7 layer bounds each instance and keeps the evaluation session isolate
   const standard = assemble([base])
   for (const key of ['workContext', 'evidencePlan', 'evidenceCoverageMode']) {
     const original = standard('continuum-memory')[key]
-    assert.deepEqual(memory[key], key === 'evidencePlan' ? { ...original, supplementalCues: false, verifyPremises: true } : original)
+    assert.deepEqual(memory[key], key === 'evidencePlan' ? { ...original, supplementalCues: false, verifyPremises: true,
+      groupedEvidence: true, disabledEnhancements: undefined, scanRefs: 512, pageRows: 200 } : original)
+    if (key === 'evidencePlan') {
+      const legacy = assemble([patch('evaluation'), patch('longmemeval-v7')], { CONTINUUM_GROUPED_EVIDENCE: '0' })
+      assert.deepEqual(legacy('continuum-memory')[key], { ...original, supplementalCues: false, verifyPremises: true,
+        groupedEvidence: false, disabledEnhancements: undefined })
+    }
   }
   const rank = config('continuum-normalization')
   assert.deepEqual([rank.workerCount, rank.reservedQueryWorkers, rank.maxPendingRequests], [40, 8, 192])
@@ -127,7 +133,7 @@ test('the v7 layer bounds each instance and keeps the evaluation session isolate
   assert.deepEqual([jev.maxConcurrentRequests, jev.maxConcurrentPerSession, jev.questionsPerRequest], [16, 8, 4])
   assert.equal(jev.stopOnProviderFailure, true)
   const selector = config('continuum-jev')
-  assert.deepEqual(selector.workDecision, standard('continuum-jev').workDecision)
+  assert.deepEqual(selector.workDecision, { ...standard('continuum-jev').workDecision, historyWaitMs: 60000 })
   assert.deepEqual(selector.privacyPolicy, standard('continuum-jev').privacyPolicy)
   assert.equal(selector.noMatchTags, true)
   assert.equal(selector.singleQuestionTags, true)
@@ -172,6 +178,8 @@ test('task work and paired replay do not require long-task pacing or a larger pr
 
 test('the replay profile keeps single-row writes unless explicitly opted into batching', () => {
   const replay = env => assemble([patch('evaluation'), patch('longmemeval-v7')], env)
+  assert.equal(replay({ CONTINUUM_GROUPED_EVIDENCE: '0' })('continuum-memory').evidencePlan.groupedEvidence, false)
+  assert.equal(replay({ CONTINUUM_JEV_HISTORY_MAX_WAIT_MS: '9000' })('continuum-jev').workDecision.historyWaitMs, 9000)
   const split = replay({ CONTINUUM_JEV_NATIVE_WRITE_FACETS: '0' })
   assert.equal(replay({})('continuum-jev').nativeWriteFacets, false)
   assert.equal(replay({ CONTINUUM_JEV_NATIVE_WRITE_FACETS: '1' })('continuum-jev').nativeWriteFacets, true)
@@ -179,10 +187,24 @@ test('the replay profile keeps single-row writes unless explicitly opted into ba
   assert.equal(replay({ CONTINUUM_VERIFY_PREMISES: '0' })('continuum-memory').evidencePlan.verifyPremises, false)
   assert.equal(replay({})('continuum-memory').evidencePlan.pointBudget, 16)
   assert.equal(replay({})('continuum-memory').evidencePlan.maxRetainedRefs, 200)
-  assert.equal(replay({})('continuum-jev').recallTimeoutMs, 360000)
+  assert.equal(replay({})('continuum-jev').recallTimeoutMs, 450000)
+  assert.equal(replay({})('continuum-jev').timeoutMs, 180000)
+  assert.equal(assemble([patch('evaluation')])('continuum-jev').recallTimeoutMs, 360000)
   assert.equal(replay({})('continuum-jev').relevanceConcurrency, 2)
   assert.equal(split('continuum-jev').nativeWriteFacets, false)
   assert.equal(assemble([patch('evaluation')])('continuum-jev').nativeWriteFacets, undefined)
   assert.deepEqual(replay({})('jev'), split('jev'))
   assert.equal(replay({})('jev').questionsPerRequest, 4)
+})
+
+test('an isolated replay can turn off specific enhancements without changing scope or extending deadlines', () => {
+  const layers = [patch('evaluation'), patch('longmemeval-v7')]
+  const baseline = assemble(layers)
+  const selected = assemble(layers, { CONTINUUM_DISABLED_ENHANCEMENTS: 'relations, profiles,historyGroups' })
+  const memory = selected('continuum-memory')
+  assert.deepEqual(memory.evidencePlan.disabledEnhancements, ['relations', 'profiles', 'historyGroups'])
+  assert.equal(memory.evidencePlan.groupedEvidence, true)
+  assert.equal(memory.sharing, 'session')
+  assert.deepEqual(selected('continuum-jev'), baseline('continuum-jev'))
+  assert.deepEqual(selected('jev'), baseline('jev'))
 })

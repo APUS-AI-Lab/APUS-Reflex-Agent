@@ -293,6 +293,7 @@ class DeepSeekHarness:
         history_timeline: JsonObject | None = None,
         history_replay_concurrency: int | None = None,
         history_reuse: JsonObject | None = None,
+        history_snapshot_id: str | None = None,
         replay_id: str | None = None,
         monitor_context: JsonObject | None = None,
         after_history_replay: Callable[[], None] | None = None,
@@ -303,7 +304,10 @@ class DeepSeekHarness:
         ``input``; each content value is complete text or ordered durable blocks.
         ``input`` remains the separate current user turn. ``replay_id``
         supplies the runtime's durable idempotency identity; an omitted value
-        is generated for this call.
+        is generated for this call. Pass the seed receipt's ``snapshotId`` as
+        ``history_snapshot_id`` with a persisted reuse reference to require
+        the same read-only snapshot. When resuming a verified branch without
+        replaying history, pass the ID alone to refuse a missing or different fork.
         """
         return self.start_session(session_id, cwd=cwd, agent_preset=agent_preset).run(
             input, on_notification=on_notification, before_deliver=before_deliver,
@@ -311,6 +315,7 @@ class DeepSeekHarness:
             history_timeline=history_timeline,
             history_replay_concurrency=history_replay_concurrency,
             history_reuse=history_reuse,
+            **({"history_snapshot_id": history_snapshot_id} if history_snapshot_id is not None else {}),
             after_history_replay=after_history_replay,
             **({"monitor_context": monitor_context} if monitor_context is not None else {}),
         )
@@ -354,6 +359,7 @@ class Session:
         history_timeline: JsonObject | None = None,
         history_replay_concurrency: int | None = None,
         history_reuse: JsonObject | None = None,
+        history_snapshot_id: str | None = None,
         replay_id: str | None = None,
         monitor_context: JsonObject | None = None,
         after_history_replay: Callable[[], None] | None = None,
@@ -371,6 +377,8 @@ class Session:
             raise ValueError("history_replay_concurrency requires non-empty history_messages")
         if history_reuse is not None and not history_messages:
             raise ValueError("history_reuse requires non-empty history_messages")
+        if history_snapshot_id is not None and history_messages and history_reuse is None:
+            raise ValueError("history_snapshot_id requires a persisted history_reuse reference")
         content_blocks = normalize_input(input)
         notifications: list[Notification] = []
         events: list[JsonObject] = []
@@ -461,8 +469,11 @@ class Session:
                     **({"history_replay_concurrency": history_replay_concurrency}
                        if history_replay_concurrency is not None else {}),
                     **({"history_reuse": history_reuse} if history_reuse is not None else {}),
+                    **({"history_snapshot": True} if history_snapshot_id is not None else {}),
                     **({"monitor_context": monitor_context} if monitor_context is not None else {}),
                 )
+                if history_snapshot_id is not None and replay.get("snapshotId") != history_snapshot_id:
+                    raise SdkProtocolError("history snapshot does not match the seed; the current query was not sent")
                 if not has_native_pressure and replay["historyMode"] != "continuum-active":
                     raise SdkProtocolError(
                         "debug history replay did not confirm continuum-active history; "
@@ -483,6 +494,7 @@ class Session:
                 notification_subscription=subscription,
                 before_deliver=before_deliver,
                 exec_endpoint=exec_endpoint,
+                **({"history_snapshot_id": history_snapshot_id} if history_snapshot_id is not None else {}),
                 **({"monitor_context": monitor_context} if monitor_context is not None else {}),
             )
 

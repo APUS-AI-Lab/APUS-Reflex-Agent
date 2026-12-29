@@ -33,12 +33,12 @@ import {
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
-import { SESSION_FORMAT_VERSION, SessionId as makeSessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionId as makeSessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
-  parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
-  type JsonlCompression,
+  parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine, unwrapHistoryHeader,
+  type HistoryPrefix, type JsonlCompression,
 } from './format.ts'
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
@@ -129,6 +129,8 @@ interface StoredLogBase extends FrozenStoredEvents {
 /** A decoded current generation that is already durable. */
 interface CurrentStoredLog extends StoredLogBase {
   readonly status: 'current'
+  /** Recheck the parent independently of the child's file revision, including on a cache hit. */
+  readonly history?: HistoryPrefix
 }
 
 /** A migrated historical generation retained until an explicit write open publishes it. */
@@ -171,6 +173,12 @@ function freezeStoredEvents(events: SessionEvent[], newlyValidated: readonly Ses
   for (const event of newlyValidated) freezeStoredEvent(event)
   Object.freeze(events)
   return { eventState: 'shared-frozen', events }
+}
+
+/** Lightweight metadata: only physical reference-backed forks depend on a second file. */
+interface JsonlHeader {
+  readonly header: SessionHeader
+  readonly historySource?: SessionId
 }
 
 /** One authoritative immutable generation selected from a Session directory. */
@@ -302,6 +310,12 @@ class JsonlSessionPersistence extends SessionPersistence {
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, LogRead<PreparedStoredLog>>()
   private readonly currentReads = new Map<SessionId, LogRead<CurrentStoredLog>>()
+  // A prefix read must never wait on a child decode: even a corrupt cycle can only reach an unseeded file.
+  private readonly historyReads = new Map<SessionId, LogRead<CurrentStoredLog>>()
+  private readonly historySources = new Map<SessionId, WeakRef<CurrentStoredLog>>()
+  // Handle reads return sliced arrays. Keep their shared source reachable while a child still holds its first event.
+  private readonly inheritedSources = new WeakMap<SessionEvent, CurrentStoredLog>()
+  private readonly historyDigests = new WeakMap<CurrentStoredLog, HistoryPrefix>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx)
@@ -366,6 +380,65 @@ class JsonlSessionPersistence extends SessionPersistence {
     // session leaves no filesystem footprint at all.
     this.tracker.registerCreated(snapshot, inheritedEventCount)
     return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+  }
+
+  /** Publish a reference and marker in a single exclusive materialization. */
+  override async createHistoryFork(header: SessionHeader, source: SessionId, throughSeq: SessionSeq, prefixSha256: string): Promise<void> {
+    const child = materializeCreateHeader(header)
+    const history = { throughSeq: SessionSeq(throughSeq), prefixSha256 }
+    const count = SessionLogOffset(Number(history.throughSeq) + 1)
+    if (!child.isSeeded || child.parentSession !== source || source === child.id || !/^[0-9a-f]{64}$/.test(prefixSha256)) {
+      throw new TypeError('invalid history fork source or digest')
+    }
+    toHeaderLine(child, count)
+    await this.ensureRootEncoding()
+    if (this.tracker.hasPending(child.id) || await this.findLog(child.id) !== undefined) throw new SessionAlreadyExistsError(child.id)
+    this.tracker.claimWrite(child.id)
+    try {
+      await this.historySource(child, history)
+      const lease = await this.acquireWriteLease(child)
+      try {
+        await this.materialize(child, count, [{
+          type: 'session/end-seed', seq: SessionSeq(count), time: child.createdAt, data: { inherited: true },
+        }], history)
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      this.tracker.releaseClaim(child.id)
+    }
+  }
+
+  /** Match the authorized parent generation and verify a single cut per frozen source graph. */
+  private async historySource(child: SessionHeader, history: HistoryPrefix, signal?: AbortSignal): Promise<CurrentStoredLog> {
+    const id = child.parentSession
+    if (!id || child.id === id) throw new Error('invalid history fork source identity')
+    const selected = await this.findLog(id, signal)
+    if (selected?.sourceVersion !== SESSION_FORMAT_VERSION) throw new Error('missing or unsupported history fork source')
+    const source = await this.readCurrentLog(selected.sourcePath, id, signal, true)
+    if (source.meta.isSeeded || source.meta.parentSession !== undefined || source.meta.cwd !== child.cwd
+      || source.meta.agentPreset !== child.agentPreset || source.meta.origin !== child.origin
+      || (source.meta.delegationDepth ?? 0) !== (child.delegationDepth ?? 0)) {
+      throw new Error('history fork source is not an independent Session in the same workspace and preset')
+    }
+    const first = source.events[0]
+    if (!first || source.events.length <= history.throughSeq) throw new Error('incomplete history fork prefix')
+    let verified = this.historyDigests.get(source)
+    if (verified?.throughSeq !== history.throughSeq) {
+      const hash = createHash('sha256')
+      for (let seq = 0; seq <= history.throughSeq; seq++) hash.update(JSON.stringify(source.events[seq]) + '\n')
+      verified = { throughSeq: history.throughSeq, prefixSha256: hash.digest('hex') }
+      this.historyDigests.set(source, verified)
+    }
+    if (history.prefixSha256 !== verified.prefixSha256) throw new Error('history fork prefix digest mismatch')
+    this.inheritedSources.set(first, source)
+    this.historySources.delete(id)
+    this.historySources.set(id, new WeakRef(source))
+    for (const oldest of this.historySources.keys()) {
+      if (this.historySources.size <= COLD_LOG_MEMO_MAX_ENTRIES) break
+      this.historySources.delete(oldest)
+    }
+    return source
   }
 
   /**
@@ -483,16 +556,17 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
     const selected = await this.findLog(id, options?.signal)
     if (selected === undefined) return undefined
-    const header = await this.readGenerationHeader(selected, id, options?.signal)
-    if (header === undefined) return undefined
+    const metadata = await this.readGenerationHeader(selected, id, options?.signal)
+    if (metadata === undefined) return undefined
     try {
       const identity = await stat(selected.sourcePath, { bigint: true })
       options?.signal?.throwIfAborted()
       return {
-        header,
+        header: metadata.header,
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
           ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
-          : fileRevision(identity),
+          : metadata.historySource === undefined ? fileRevision(identity)
+            : await this.forkRevision(identity, metadata.historySource, options?.signal),
         sizeBytes: Number(identity.size),
       }
     } catch (error: unknown) {
@@ -529,7 +603,8 @@ class JsonlSessionPersistence extends SessionPersistence {
           header: artifact.header,
           revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
             ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
-            : fileRevision(identity),
+            : artifact.historySource === undefined ? fileRevision(identity)
+              : await this.forkRevision(identity, artifact.historySource, signal),
           sizeBytes: Number(identity.size),
         })
       } catch (error: unknown) {
@@ -752,20 +827,35 @@ class JsonlSessionPersistence extends SessionPersistence {
    * @returns the validated stored log with any torn-tail truncation point.
    */
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
+    return this.readCurrentLog(path, expectedId, signal, false)
+  }
+
+  private async readCurrentLog(
+    path: string, expectedId: SessionId, signal: AbortSignal | undefined, sourceOnly: boolean,
+  ): Promise<CurrentStoredLog> {
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
     const memoized = this.coldLogMemo.get(expectedId)
+    const history = this.historySources.get(expectedId)?.deref()
+    const live = this.prefixes.get(expectedId)
+    let cached: CurrentStoredLog | undefined
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
       this.coldLogMemo.set(expectedId, memoized)
-      return memoized
+      cached = memoized
+    } else if (live?.path === path && live.log.revision === probe) cached = live.log
+    else if (history?.revision === probe) cached = history
+    if (cached) {
+      if (cached.history) {
+        if (sourceOnly) throw new Error('a history fork cannot reference another fork')
+        await this.historySource(cached.meta, cached.history, signal)
+      }
+      return cached
     }
-    const live = this.prefixes.get(expectedId)
-    if (live?.path === path && live.log.revision === probe) return live.log
-    return this.shareLogRead(this.currentReads, expectedId, path, probe, signal, async (active) => {
+    return this.shareLogRead(sourceOnly ? this.historyReads : this.currentReads, expectedId, path, probe, signal, async (active) => {
       const timing = process.env.DSH_HISTORY_DIAGNOSTICS === '1' ? { started: performance.now(), readBytes: 0 } : undefined
       const { bytes, identity } = await readStableJsonlFile(path, active, timing ? (count) => { timing.readBytes += count } : undefined)
-      return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), active, timing)
+      return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), active, timing, sourceOnly)
     })
   }
 
@@ -777,8 +867,19 @@ class JsonlSessionPersistence extends SessionPersistence {
     revision: PersistenceRevision,
     signal?: AbortSignal,
     timing?: { started: number; readBytes: number },
+    sourceOnly = false,
   ): Promise<CurrentStoredLog> {
     const loaded = timing ? performance.now() : 0
+    let history: HistoryPrefix | undefined
+    let inherited: readonly SessionEvent[] | undefined
+    const loadPrefix = async (scanner: SessionLogScanner): Promise<void> => {
+      if (!scanner.prefix) return
+      if (sourceOnly) throw new Error('a history fork cannot reference another fork')
+      assertStoredId(expectedId, scanner.meta)
+      history = scanner.prefix
+      inherited = (await this.historySource(scanner.meta, scanner.prefix, signal)).events
+      if (scanner.checkpoint().eventCount === 0) scanner.inherit(inherited)
+    }
     let parsed: {
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
@@ -803,10 +904,12 @@ class JsonlSessionPersistence extends SessionPersistence {
       ? (scanner: SessionLogScanner) => { continuation = scanner } : undefined
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal, resumable, retain)
+        parsed = await this.readZstdPrefix(buffer, signal, resumable, retain, loadPrefix)
       } else {
         signal?.throwIfAborted()
-        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer, resumable?.scanner, retain)
+        const scanner = resumable?.scanner ?? new SessionLogScanner(buffer.subarray(0, buffer.indexOf(0x0A) + 1))
+        if (scanner.prefix) await loadPrefix(scanner)
+        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer, scanner, retain)
         signal?.throwIfAborted()
         parsed = {
           meta,
@@ -842,10 +945,21 @@ class JsonlSessionPersistence extends SessionPersistence {
       const bound = Math.min(events.length, resumable.log.events.length)
       while (reused < bound && events[reused] === resumable.log.events[reused]) reused++
     }
+    if (inherited && history) {
+      const cut = Number(history.throughSeq) + 1
+      // Range decoding may allocate new envelopes. Reuse the parent's already verified and frozen originals.
+      for (let seq = 0; seq < cut; seq++) {
+        const event = inherited[seq]
+        if (!event || events[seq]?.seq !== event.seq) throw new Error('history fork prefix is not contiguous')
+        events[seq] = event
+      }
+      reused = Math.max(reused, cut)
+    }
     const suffix = reused ? events.slice(reused) : events
     validateStoredEvents(parsed.meta, suffix, location)
     const stored: CurrentStoredLog = {
       status: 'current',
+      ...(history && { history }),
       ...rest,
       ...freezeStoredEvents(events, suffix),
       revision,
@@ -995,9 +1109,10 @@ class JsonlSessionPersistence extends SessionPersistence {
   /** Decode complete frames and retain complete JSONL records from a torn final frame. */
   private async readZstdPrefix(
     buffer: Buffer,
-    signal?: AbortSignal,
-    prior?: VerifiedPrefix,
-    retain?: (scanner: SessionLogScanner) => void,
+    signal: AbortSignal | undefined,
+    prior: VerifiedPrefix | undefined,
+    retain: ((scanner: SessionLogScanner) => void) | undefined,
+    loadPrefix: (scanner: SessionLogScanner) => Promise<void>,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1008,7 +1123,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     const offset = prior?.bytes ?? 0
     const { frames, tornStart } = scanZstdFrames(buffer.subarray(offset))
-    if (prior && tornStart !== undefined) return this.readZstdPrefix(buffer, signal)
+    if (prior && tornStart !== undefined) return this.readZstdPrefix(buffer, signal, undefined, undefined, loadPrefix)
     signal?.throwIfAborted()
     if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
 
@@ -1028,6 +1143,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         scanner = new SessionLogScanner(headerFrame.value)
         remainingFrames -= 1
       }
+      if (scanner.prefix) await loadPrefix(scanner)
       for (const plaintext of decodedFrames) {
         signal?.throwIfAborted()
         scanner.write(plaintext)
@@ -1118,31 +1234,45 @@ class JsonlSessionPersistence extends SessionPersistence {
     return hash.digest('hex')
   }
 
+  /** Changes to either file invalidate a cached logical fork, before any body access. */
+  private async forkRevision(child: JsonlPhysicalIdentity, source: SessionId, signal?: AbortSignal): Promise<PersistenceRevision> {
+    const selected = await this.findLog(source, signal)
+    let revision = 'missing'
+    if (selected) {
+      try {
+        revision = `${selected.sourceVersion}:${fileRevision(await stat(selected.sourcePath, { bigint: true }))}`
+      } catch (error: unknown) {
+        if (!isENOENT(error)) throw error
+      }
+    }
+    signal?.throwIfAborted()
+    return SessionPersistenceRevision(`${fileRevision(child)}:history:${revision}`)
+  }
+
   private async listArtifacts(
     signal?: AbortSignal,
-  ): Promise<Array<{ header: SessionHeader; path: string; sourceVersion: number }>> {
+  ): Promise<Array<JsonlHeader & { path: string; sourceVersion: number }>> {
     signal?.throwIfAborted()
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
-    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
+    const artifacts: Array<JsonlHeader & { path: string; sourceVersion: number }> = []
     const ids = new Set<SessionId>()
     for (const selected of await this.listGenerations(signal)) {
       signal?.throwIfAborted()
-      let header: SessionHeader | undefined
+      let metadata: JsonlHeader | undefined
       try {
-        header = await this.readGenerationHeader(selected, undefined, signal)
+        metadata = await this.readGenerationHeader(selected, undefined, signal)
       } catch (error: unknown) {
         if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
         throw error
       }
-      if (header === undefined) {
-        continue
-      }
+      if (metadata === undefined) continue
+      const { header } = metadata
       if (ids.has(header.id)) {
         throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`)
       }
       ids.add(header.id)
-      artifacts.push({ header, path: selected.sourcePath, sourceVersion: selected.sourceVersion })
+      artifacts.push({ ...metadata, path: selected.sourcePath, sourceVersion: selected.sourceVersion })
     }
     signal?.throwIfAborted()
     return artifacts
@@ -1153,7 +1283,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     selected: ResolvedJsonlGeneration,
     expectedId?: SessionId,
     signal?: AbortSignal,
-  ): Promise<SessionHeader | undefined> {
+  ): Promise<JsonlHeader | undefined> {
     let first: string | undefined
     try {
       first = this.compression === 'zstd'
@@ -1167,8 +1297,14 @@ class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     if (first === undefined) return undefined
     let value: unknown
+    let prefix: HistoryPrefix | undefined
     try {
       value = JSON.parse(first)
+      if (selected.sourceVersion === SESSION_FORMAT_VERSION) {
+        const physical = unwrapHistoryHeader(value)
+        value = physical.header
+        prefix = physical.prefix
+      }
     } catch {
       return undefined
     }
@@ -1201,7 +1337,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       expectedId,
       signal,
     )
-    return header
+    return { header, ...(prefix && header.parentSession && { historySource: header.parentSession }) }
   }
 
   /** Convert format-catalog string identities to current branded Session metadata. */
@@ -1242,12 +1378,13 @@ class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
+    history?: HistoryPrefix,
   ): Promise<void> {
     const project = projectDir(this.root, meta.cwd)
     const dir = sessionDir(this.root, meta.cwd, meta.id)
     const finalPath = logPath(this.root, meta.cwd, meta.id, this.compression)
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
-    const content = await this.encodeMaterialization(meta, inheritedEventCount, events)
+    const content = await this.encodeMaterialization(meta, inheritedEventCount, events, history)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
       await this.materializeWin32(project, dir, finalPath, meta.id, content)
@@ -1351,8 +1488,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
+    history?: HistoryPrefix,
   ): Promise<Buffer | string> {
-    const header = JSON.stringify(toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined)) + '\n'
+    const physical = toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined)
+    const header = JSON.stringify(history ? { jsonlHistoryFork: 1, header: physical, ...history } : physical) + '\n'
     if (events.length === 0) {
       return this.compression === 'none' ? header : compressZstdFrame(header)
     }

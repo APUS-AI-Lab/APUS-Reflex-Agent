@@ -1,3 +1,4 @@
+import { HistoryReplayWriter } from '../../../sdk/server/src/history.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { reflexContextMessageProjection } from '@deepseek-ai/dsh-compaction/reflex-context-projection'
 import { Context } from '@deepseek-ai/cordis'
@@ -70,6 +71,147 @@ class CapacityAdapter extends MockAdapter {
 }
 
 describe('Continuum request history', () => {
+  it.each([false, true])('keeps complementary optional rounds together across SDK replay (%s)', async (longTaskEvidence) => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('native-replay'))
+    const source = Array.from({ length: 52 }, (_, i) => [
+      { role: 'user' as const, content: `Statement ${i}` }, { role: 'assistant' as const, content: `Answer ${i}` },
+    ]).flat()
+    source.push({ role: 'assistant', content: 'Second part of the last reply' })
+    const replayId = 'independent'
+    session.append('debug/history-replay-intent', { version: 1, replayId, fingerprint: 'fixture', messageCount: source.length },
+      { ignorable: true })
+    await new HistoryReplayWriter(replayId, source).write(session, [], async () => {})
+    const receipt = { replayId, canPrompt: true, historyMode: 'continuum-active' as const, sessionId: session.id,
+      replayedMessages: source.length, replayedTurns: 52, admittedRecords: 52, deduplicatedRecords: 0, rejectedCandidates: 0,
+      failedCandidates: 0, uncoveredSources: 0, sourcePersistence: 'durable' as const, indexPersistence: 'durable' as const }
+    session.append('debug/history-replay', { version: 1, replayId, fingerprint: 'fixture', receipt })
+    const prior = session.deriveMessages().filter(row => row.role !== 'system')
+    const question = user('What happened to statement 3?')
+    const point = { turn: 53, step: 1 }
+    session.append('turn/start', { turn: point.turn })
+    let allowed = true
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 128, evidenceRecall: true, evidencePlan: { mode: 'active', groupedEvidence: true }, historyAllowed: () => allowed,
+    })
+    const settings = { mode: 'active' as const, maxRefs: 128, maxBytes: 16384, maxAgeMs: 60000, advice: true, longTaskEvidence }
+    const projection = workProjection(settings)
+    const state = session.snapshotEvents().reduce((acc, event) => projection.apply(acc, event),
+      projection.init(session.header, session.inheritedEventCount))
+    const original = session.deriveMessages()
+    const plan = prepareWork(state, original, settings, point, () => true)
+    history.bindWork(session, plan)
+    const ids = (messages = original, ask = question) => history.preview(session, messages, point, [ask])
+      .filter(m => m.role !== 'system' && m.id !== ask.id).map(m => m.id)
+    const required = prior.slice(-11).map(m => m.id)
+    expect(ids()).toEqual(required)
+    expect(history.recentSource(session, prior[3]!.id)).toBe(false)
+    expect(history.recentSource(session, prior[4]!.id)).toBe(true)
+    const older = history.olderEvidence(session, original, point, settings)
+    expect(older).toHaveLength(45)
+    const rows = workRows({ ...plan, groups: older }, original, 4096)
+    expect(rows.filter(row => row.replayRound)).toHaveLength(45)
+    expect(rows.every(row => row.text.includes('user:') && row.text.includes('assistant:'))).toBe(true)
+    const trio = older.slice(1, 4).map(row => row.ids)
+    const settled = { phase: 'settled' as const, groups: trio, requestDigest: 'fixture', ruleVersion: 'test' }
+    const bind = (labels: string[][]) => {
+      history.bindWork(session, applyWorkAnswers({ ...plan, groups: older }, { ...settled, labels }, false).plan)
+    }
+    bind([[], [], []])
+    expect(ids()).toEqual(required)
+    bind([['joint:0:1:2'], ['joint:0:1:2'], ['joint:0:1:2']])
+    expect(ids()).toEqual([...trio.toReversed().flat(), ...required])
+    expect(ids(original.filter(row => row.id !== trio[2]?.[1]))).toEqual(required)
+    const cached = applyWorkAnswers({ ...plan, groups: older }, {
+      ...settled, labels: trio.map(() => ['joint:0:1:2']),
+    }, false).plan
+    history.bindWork(session, applyWorkAnswers(cached, {
+      ...settled, groups: [older[0]!.ids], labels: [[]],
+    }, false).plan)
+    expect(ids()).toEqual([...trio.toReversed().flat(), ...required])
+
+    const fourth = older[0]!.ids
+    const multi = applyWorkAnswers({ ...plan, groups: older }, {
+      ...settled, groups: [...trio, fourth], labels: [...trio.map(() => ['joint:0:1:2']), ['finding']],
+    }, false).plan
+    const refreshed = (index: number) => applyWorkAnswers(multi, {
+      ...settled, groups: [[...trio, fourth][index]!], labels: [['exclude']],
+    }, false).plan
+    history.bindWork(session, refreshed(3))
+    expect(ids()).toEqual([...trio.toReversed().flat(), ...required])
+    history.bindWork(session, refreshed(0))
+    expect(ids()).toEqual([...fourth, ...required])
+    const bundle = older.slice(0, 4).map(row => row.ids)
+    history.bindWork(session, applyWorkAnswers({ ...plan, groups: older }, { ...settled, groups: bundle,
+      labels: bundle.map(() => ['basis_0_1_2:0:1:2:3']) }, false).plan)
+    expect(ids()).toEqual([...bundle[1]!, ...bundle[0]!, ...required])
+    const noFirstWitness = original.filter(row => row.id !== bundle[1]?.[0])
+    expect(ids(noFirstWitness)).toEqual([...bundle[2]!, ...bundle[0]!, ...required])
+    expect(ids(noFirstWitness.filter(row => row.id !== bundle[2]?.[0]))).toEqual(required)
+    const sources = older.slice(0, 6).map(row => row.ids)
+    history.bindWork(session, applyWorkAnswers({ ...plan, groups: older }, { ...settled, groups: sources,
+      labels: sources.map(() => ['pairs_2_3_4_5:0:1:2:3:4:5']) }, false).plan)
+    expect(ids()).toEqual([...sources[4]!, ...sources[2]!, ...sources[1]!, ...sources[0]!, ...required])
+    const withoutFirst = original.filter(row => row.id !== sources[2]?.[0])
+    expect(ids(withoutFirst)).toEqual([...sources[4]!, ...sources[3]!, ...sources[1]!, ...sources[0]!, ...required])
+    expect(ids(withoutFirst.filter(row => row.id !== sources[3]?.[0]))).toEqual(required)
+    expect(ids(original.filter(row => row.id !== sources[0]?.[0]))).toEqual(required)
+    bind([['joint:0:1:2'], ['finding', 'joint:0:1:2'], []])
+    expect(ids()).toEqual([...trio[1]!, ...required])
+    bind(trio.map(() => ['joint:0:1:2']))
+    session.append('step/start', point)
+    session.append('user/message', question, { surfaceOp: 'append' })
+    history.project(session, session.deriveMessages(), point)
+    const prefixEnd = session.snapshotEvents().at(-1)!.seq
+    const confirmed = () => history.deliveredGroups?.(session) ?? []
+    expect(confirmed()).toEqual([])
+    session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+    expect(confirmed()).toEqual([trio.map(ids => `user:${ids[0]}`)])
+    const basis = 'basis_0_1_2:0:1:2:3'
+    const second = { turn: 53, step: 2 }
+    const judgement = { ...settled, groups: bundle, labels: bundle.map(() => [basis]), strengths: { [basis]: 0.88 } }
+    history.bindWork(session, applyWorkAnswers({ ...plan, ...second, groups: older }, judgement, false).plan)
+    history.project(session, session.deriveMessages(), second)
+    const projectionEvent = session.snapshotEvents().findLast(event => event.type === 'continuum/history-projection')
+    expect(projectionEvent?.data.work).toMatchObject({ groups: bundle, labels: judgement.labels })
+    expect(projectionEvent?.data.work).not.toHaveProperty('strengths')
+    const nextPrefix = session.snapshotEvents().at(-1)!.seq
+    expect(history.deliveredChoices?.(session)?.[0]?.ballot).toBe('keep')
+    session.append('llm/dispatch', { ...second, prefixEnd: nextPrefix, sessionId: session.id })
+    expect(history.deliveredChoices(session)).toMatchObject([{
+      ballot: 'basis_0_1_2', confidence: 0.88, version: 'fixture', selected: [0, 1],
+      receipts: [[`user:${bundle[0]![0]}`], [`user:${bundle[1]![0]}`], [], []],
+    }])
+    allowed = false
+    expect(confirmed()).toEqual([])
+    expect(history.deliveredChoices(session)).toEqual([])
+    expect(ids()).toEqual([])
+  })
+
+  it('retains the boundary of an empty input and the complete response during historical selection', () => {
+    const input = user('')
+    const reply = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+      content: [{ type: 'text', text: 'This was the previous reply.' }] })
+    const group = { ids: [input.id, reply.id], priority: 1, replayRound: true, readEvidence: () => true }
+    const plan = { turn: 8, step: 1, current: () => true, groups: [group] }
+    expect(workRows(plan, [input, reply], 256)).toMatchObject([{ ids: group.ids, text: 'user: \nassistant: This was the previous reply.' }])
+    expect(workRows(plan, [input, reply], 5)).toEqual([])
+  })
+
+  it('spends mixed history space on matching original ranges rather than clipping every message at the start', () => {
+    const older = user(`I brought the bag. ${'树'.repeat(160)} I did not return the lantern.`)
+    const newer = user(`I paid yesterday. ${'a'.repeat(260)} My lantern is from Harbor.`)
+    const other = user('Check the exact location.')
+    const groups = [older, newer].map(m => ({ ids: [m.id], priority: 1, replayRound: true, readEvidence: () => true }))
+    const plan = { turn: 5, step: 2, current: () => true, groups: [...groups, { ids: [other.id], priority: 1 }] }
+    const rows = workRows(plan, [older, newer, other], 400, 'Where is the lantern from?')
+    expect(rows.some(row => row.text.includes('did not return the lantern'))).toBe(true)
+    expect(rows.some(row => row.text.includes('lantern is from Harbor'))).toBe(true)
+    expect(rows.reduce((sum, row) => sum + Buffer.byteLength(row.text), 0)).toBeLessThanOrEqual(400)
+  })
+
   it('keeps current input and recall while omitting unrelated older messages', async () => {
     const ctx = new Context()
     contexts.push(ctx)
@@ -147,6 +289,35 @@ describe('Continuum request history', () => {
     const changed = rows.map(row => row.source.kind === 'continuum-memory'
       ? { ...row, content: [{ type: 'text' as const, text: 'Both coatings are wet.' }] } : row)
     expect(history.project(session, changed, point).some(row => row.id === recall.id)).toBe(false)
+  })
+
+  it('uses a dispatched user quote for a tool group only while the same original remains visible', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 4096, evidenceRecall: true, evidencePlan: { mode: 'active', groupedEvidence: true }, historyAllowed: () => true,
+    })
+    const session = ctx.sessions.create(SessionId('joint-lookup'))
+    session.append('turn/start', { turn: 1 })
+    const input = user('The order used the green card.')
+    session.append('user/message', input, { surfaceOp: 'append' })
+    const point = { turn: 1, step: 1 }
+    session.append('step/start', point)
+    history.project(session, [input], point)
+    const prefixEnd = session.snapshotEvents().at(-1)!.seq
+    expect(history.delivered(session, `user:${input.id}`)).toBe(false)
+    const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+    expect(history.delivered(session, `user:${input.id}`)).toBe(true)
+    const [call, result] = workPair('benefit', 'memory_search', {}, 'The green card doubles points.')
+    const reply = session.append('assistant/message', { ...point, prefixEnd, message: call, stream: [] }, { surfaceOp: 'append' })
+    session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+    session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+    history.guardLookup(session, result.toolCallId, () => true, [], undefined, undefined, [], [], [input.id])
+    const next = { turn: 1, step: 2 }
+    expect(history.preview(session, [input, call, result], next)).toContainEqual(result)
+    expect(history.preview(session, [user('Another card'), call, result], next)).not.toContainEqual(result)
+    expect(history.preview(session, [{ ...input, content: [] }, call, result], next)).not.toContainEqual(result)
   })
 
   it('does not project a dependent lookup after its precise prerequisite is clipped or replaced', async () => {
@@ -415,22 +586,28 @@ describe('Continuum request history', () => {
     expect(view(53)).not.toContain(recall.id)
   })
 
-  it.each(['allowed', 'revoked', 'oversized', 'not-selected', 'rejected'] as const)(
+  it.each(['allowed', 'revoked', 'oversized', 'not-selected', 'rejected', 'history_search', 'history_read', 'wrong-source'] as const)(
     'keeps the verified supplement with its tool call, not an arbitrary old result (%s)', async (kind) => {
       const ctx = new Context()
       contexts.push(ctx)
       await ctx.plugin(SessionStore)
       const session = ctx.sessions.create(SessionId('confirmed-lookup'))
+      const native = kind.startsWith('history_') || kind === 'wrong-source'
       const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
         historyRetainTokens: kind === 'oversized' ? 1 : 2048, evidenceRecall: true,
-        evidencePlan: { mode: 'active', verifyPremises: true }, historyAllowed: () => true,
+        evidencePlan: { mode: 'active', verifyPremises: true, groupedEvidence: native }, historyAllowed: () => true,
       })
+      const source = 'I paid the deposit in March.'
+      if (native) session.append('user/message', user(source), { surfaceOp: 'append' })
       session.append('turn/start', { turn: 1 })
       session.append('user/message', user('Compare the revised price with the deposit.'), { surfaceOp: 'append' })
-      const text = 'I paid the deposit in March.'
-      const [call, result] = workPair('receipt', 'memory_search', { query: 'deposit date' }, text)
+      const name = native ? kind === 'history_search' ? kind : 'history_read' : 'memory_search'
+      const args = name === 'history_read' ? { event: 0 } : { query: 'deposit' }
+      const text = !native ? source : name === 'history_search' ? `- event #0 offset 0: …#0 User: ${source}…`
+        : `Source event #0, characters 0–50\n\n#0 User: ${kind === 'wrong-source' ? 'Other' : source}\n\n[end of source event]`
+      const [call, result] = workPair('receipt', name, args, text)
       let allowed = true
-      history.guardLookup(session, result.toolCallId, () => allowed, [], undefined, text, [], kind === 'not-selected' ? [] : ['deposit'])
+      if (!native) history.guardLookup(session, result.toolCallId, () => allowed, [], undefined, text, [], kind === 'not-selected' ? [] : ['deposit'])
       for (let step = 1; step <= 7; step++) {
         const point = { turn: 1, step }
         session.append('step/start', point)
@@ -441,6 +618,7 @@ describe('Continuum request history', () => {
           content: [{ type: 'text', text: 'Checking the contract.' }] })
         const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
         session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+        if (step === 1 && native) session.append('tool/call', { ...point, name, callId: result.toolCallId, arguments: JSON.stringify(args) })
         if (step === 1) session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
         session.append('step/end', point)
       }
@@ -452,9 +630,115 @@ describe('Continuum request history', () => {
         requestDigest: 'test', groups: [[call.id, result.id]], labels: [[]] }, false).plan : plan)
       allowed = kind !== 'revoked'
       const kept = history.project(session, input, point).map(m => m.id)
-      expect(kept.includes(result.id)).toBe(kind === 'allowed')
-      expect(kept.includes(call.id)).toBe(kind === 'allowed')
+      expect(kept.includes(result.id)).toBe(kind === 'allowed' || kind.startsWith('history_'))
+      expect(kept.includes(call.id)).toBe(kind === 'allowed' || kind.startsWith('history_'))
+      if (native) {
+        const question = input.findLast(m => m.source.kind === 'user')!
+        const reads = () => history.deliveredReadbacks(session, question.id, 1, 8)
+        const prefixEnd = session.snapshotEvents().at(-1)!.seq
+        session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+        expect(reads().size).toBe(kind === 'wrong-source' ? 0 : 1)
+        if (kind !== 'wrong-source') {
+          expect([...reads().values()][0]).toMatchObject({ messageId: result.id, receipt: `call:${result.toolCallId}`,
+            start: 0, end: source.length })
+          expect(history.deliveredReadbacks(session, 'different input', 1, 8).size).toBe(0)
+          session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+          expect(reads().size).toBe(0)
+        }
+      }
     })
+
+  it.each(['complete', 'revoked', 'displaced', 'partial', 'older', 'shared'] as const)(
+    'protects both verified readings as one group when neither is independently selected (%s)', async (scenario) => {
+      const ctx = new Context()
+      contexts.push(ctx)
+      await ctx.plugin(SessionStore)
+      const session = ctx.sessions.create(SessionId('two-readings'))
+      const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+        historyRetainTokens: scenario === 'displaced' ? 1 : 2048, evidenceRecall: true,
+        evidencePlan: { mode: 'active', verifyPremises: true, groupedEvidence: true }, historyAllowed: () => true,
+      })
+      session.append('turn/start', { turn: 1 })
+      session.append('user/message', user('Compare the two instruments.'), { surfaceOp: 'append' })
+      let allowed = true
+      const pairs = ['North reading', 'South reading'].map((text, i) => {
+        const pair = workPair(`reading${i}`, 'memory_search', { query: text }, text)
+        history.guardLookup(session, pair[1].toolCallId, () => i === 0 || allowed, [], undefined, text, [], scenario === 'shared' ? [text, 'shared'] : [text])
+        return pair
+      })
+      const final = scenario === 'older' ? 54 : 9
+      for (let step = 1; step < final; step++) {
+        const point = { turn: 1, step }
+        session.append('step/start', point)
+        history.project(session, session.deriveMessages(), point)
+        const prefixEnd = session.snapshotEvents().at(-1)!.seq
+        const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+        const pair = pairs[step - 1]
+        const message = pair?.[0] ?? createAssistantMessage({ source: { provider: 'test', model: 'test' },
+          content: [{ type: 'text', text: 'Checking.' }] })
+        const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+        session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+        if (pair) session.append('tool/result', { ...point, message: pair[1] }, { surfaceOp: 'append' })
+        session.append('step/end', point)
+      }
+      const point = { turn: 1, step: final }
+      const input = session.deriveMessages()
+      const groups = history.olderEvidence(session, input, point, {
+        mode: 'active', maxRefs: scenario === 'shared' ? 3 : 8, maxAgeMs: 60000, maxBytes: 4096, advice: true,
+      })
+      const plan = { ...point, groups, current: () => true }
+      const rows = workRows(plan, input, 4096)
+      expect(rows.filter(row => row.jointEvidence)).toHaveLength(2)
+      history.bindWork(session, applyWorkAnswers(plan, { phase: 'settled', ruleVersion: 'fixture', requestDigest: 'test',
+        groups: rows.map(row => row.ids), labels: [['joint:0:1'], ['joint:0:1']] }, false).plan)
+      allowed = scenario !== 'revoked'
+      const surface = scenario === 'partial' ? input.filter(row => row.id !== pairs[1]?.[1].id) : input
+      const kept = history.project(session, surface, point).map(m => m.id)
+      expect(pairs.flat().filter(m => kept.includes(m.id))).toHaveLength(['complete', 'older', 'shared'].includes(scenario) ? 4 : 0)
+    })
+
+  it('keeps the native answer with the verified result it interpreted, never a detached answer', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('native-result-interpretation'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 2048, evidenceRecall: true, historyAllowed: () => true,
+      evidencePlan: { mode: 'active', groupedEvidence: true, verifyPremises: true },
+    })
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', user('Check the gauge.'), { surfaceOp: 'append' })
+    const [call, tool] = workPair('gauge', 'memory_search', {}, 'Reference pressure: 4 bar.')
+    let authorized = true
+    history.guardLookup(session, tool.toolCallId, () => authorized, [], undefined, 'Reference pressure: 4 bar.', [], ['pressure'])
+    const interpretation = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+      content: [{ type: 'text', text: 'This is the reference, not the live pressure.' }] })
+    for (let step = 1; step <= 7; step++) {
+      const point = { turn: 1, step }
+      session.append('step/start', point)
+      history.project(session, session.deriveMessages(), point)
+      const prefixEnd = session.snapshotEvents().at(-1)!.seq
+      const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+      const message = step === 1 ? call : step === 2 ? interpretation : createAssistantMessage({
+        source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text: 'Reading.' }],
+      })
+      const reply = session.append('assistant/message', { ...point, prefixEnd, message, stream: [] }, { surfaceOp: 'append' })
+      session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+      if (step === 1) session.append('tool/result', { ...point, message: tool }, { surfaceOp: 'append' })
+      session.append('step/end', point)
+    }
+    const point = { turn: 1, step: 8 }
+    const input = session.deriveMessages()
+    const groups = history.olderEvidence(session, input, point, { mode: 'active', maxRefs: 8, maxAgeMs: 60000, maxBytes: 4096, advice: false })
+    const linked = groups.find(group => group.ids.includes(tool.id))
+    expect(linked?.ids).toEqual([call.id, tool.id, interpretation.id])
+    const plan = { ...point, groups, current: () => true }
+    history.bindWork(session, plan)
+    expect(history.preview(session, input, point)).toContainEqual(interpretation)
+    expect(history.preview(session, input.filter(m => m.id !== tool.id), point)).not.toContainEqual(interpretation)
+    authorized = false
+    expect(history.preview(session, input, point)).not.toContainEqual(interpretation)
+  })
 
   it('recovers a task change beyond fifty dispatches without reviving replaced verification', async () => {
     const ctx = new Context()

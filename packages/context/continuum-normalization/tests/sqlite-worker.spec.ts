@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -10,6 +11,7 @@ import { MemoryId, type MemoryRecord } from '@deepseek-ai/dsh-continuum/src/reco
 import { ContinuumMemoryIndexStore } from '@deepseek-ai/dsh-continuum/src/bm25-store.ts'
 import type { HybridRankingLimits, IndexWrite, SnapshotSelector } from '@deepseek-ai/dsh-continuum/src/bm25-types.ts'
 import ContinuumNormalization from '../src/index.ts'
+import { pythonLauncher } from './python-launcher.ts'
 
 const contexts: Context[] = []
 const stores: ContinuumMemoryIndexStore[] = []
@@ -20,16 +22,6 @@ afterEach(async () => {
   await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
-
-/** Launch the real source worker under Python isolated mode without installing a package. */
-async function pythonLauncher(root: string): Promise<string> {
-  const source = fileURLToPath(new URL('../../../../python/continuum-normalization/src/', import.meta.url))
-  const program = `import sys; sys.path.insert(0, ${JSON.stringify(source)}); from dsh_continuum_normalization.worker import main; main()`
-  await writeFile(join(root, 'worker.py'), program)
-  const launcher = join(root, 'python-worker')
-  await writeFile(launcher, '#!/bin/sh\nshift 4\nexec python3 -I -B "$(dirname "$0")/worker.py" "$@"\n', { mode: 0o755 })
-  return launcher
-}
 
 const limits: HybridRankingLimits = {
   maxPool: 16, maxRerankCandidates: 8, maxCandidates: 4, routeAbove: 16, rrfK: 60,
@@ -200,6 +192,102 @@ describe('real Python worker and Node SQLite store', () => {
       calls.mockRestore()
       vi.unstubAllEnvs()
     }
+  })
+
+  it('ranks one immutable history and private changes like a single corpus, including labels and retirements', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-history-'))
+    roots.push(root)
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(ContinuumNormalization, {
+      python: await pythonLauncher(root), maxFrameBytes: 1024 * 1024, maxGrams: 10_000,
+      timeoutMs: 3_000, untaggedLimit: 2,
+    })
+    const ranker = ctx.get('continuumTextRanker')
+    if (!(ranker instanceof ContinuumNormalization)) throw new Error('provider did not register')
+    const signal = new AbortController().signal
+    const userPartition = 'user'
+    function item(session: string, id: string, seq: number, content: string): IndexWrite {
+      const scope = `scope:${session}`
+      const ref = { sessionId: SessionId(session), eventSeq: SessionSeq(seq) }
+      return {
+        userPartition, attribution: { writeId: id, attemptId: id, origin: 'user-message' },
+        record: { id: MemoryId(id), revision: 1, kind: 'fact', scope, content, status: 'active', sourceRefs: [ref] },
+        sources: [{ ...ref, time: seq, rootSessionId: ref.sessionId, partition: scope }],
+      }
+    }
+    const history = item('source', 'a', 1, 'red green red green')
+    const addition = item('child', 'b', 2, 'red green blue')
+    const algorithm = await ranker.indexDocument(history.record, signal)
+    const extra = await ranker.indexDocument(addition.record, signal)
+    const path = join(root, 'history #1.sqlite')
+    const seed = new ContinuumMemoryIndexStore({ userPartition, algorithm, path })
+    stores.push(seed)
+    await seed.enqueue(history, algorithm)
+    const key = { recordId: 'a', revision: 1 }
+    const taxonomy = { version: 'v1', sha256: 'c'.repeat(64) }
+    const tags = { key, userPartition, scope: 'scope:source', tags: ['history'], taxonomy, complete: true }
+    await seed.applyTags(tags)
+    await seed.close()
+    await chmod(path, 0o400)
+    const sha256 = createHash('sha256').update(await readFile(path)).digest('hex')
+    const historyBase = { path, sha256, sourceSessionId: 'source', sessionId: 'child', scopes: [['scope:source', 'scope:child']] as const }
+    const branch = (name: string, base = historyBase) => {
+      const store = new ContinuumMemoryIndexStore({
+        userPartition, algorithm, path: join(root, name), historyBase: base, threadedReads: true,
+      })
+      stores.push(store)
+      return store
+    }
+    const child = branch('delta.sqlite')
+    const scopes = ['scope:child']
+    expect((await child.readScopedQueryState(scopes)).activeRecords).toBe(1)
+    expect(await child.readSources(scopes, [key])).toMatchObject([{
+      sessionId: 'child', eventSeq: 1, rootSessionId: 'child', partition: 'scope:child', key,
+    }])
+    expect(await child.readTags(scopes, [key])).toEqual([{ ...tags, scope: 'scope:child' }])
+    expect((await child.readSnapshot(['scope:source'])).documents).toEqual([])
+    await child.enqueue(addition, extra)
+    const expected = new ContinuumMemoryIndexStore({ userPartition, algorithm, path: join(root, 'reference.sqlite') })
+    stores.push(expected)
+    await expected.enqueue(item('child', 'a', 1, history.record.content), algorithm)
+    await expected.applyTags({ ...tags, scope: 'scope:child' })
+    await expected.enqueue(addition, extra)
+    const select = async (store: ContinuumMemoryIndexStore, overlay = true): Promise<SnapshotSelector> => ({
+      userPartition, indexPath: store.path, algorithmVersion: algorithm.algorithmVersion,
+      scopes, currentSessionId: SessionId('child'), ...await store.readScopedQueryState(scopes),
+      ...(overlay ? { historyBase } : {}),
+    })
+    const rank = (selector: SnapshotSelector) => ranker.rankStored(selector, 'red green', {
+      metadata: [{ sessionId: SessionId('child'), partition: 'scope:child' }],
+      l1: { taxonomy, selectedTagIds: ['history'], untaggedLimit: 0, status: 'settled' },
+    }, limits, signal)
+    const merged = await rank(await select(child))
+    const ordinary = await rank(await select(expected, false))
+    expect(merged).toEqual({ ...ordinary, snapshotVersion: merged.snapshotVersion })
+    expect(merged.candidateKeys.map(row => row.recordId).sort()).toEqual(['a', 'b'])
+    expect(merged.l1Route?.rows[0]?.key).toEqual(key)
+    const delta = new DatabaseSync(child.path, { readOnly: true })
+    try {
+      expect(delta.prepare('SELECT record_id FROM bm25_documents').all()).toEqual([{ record_id: 'b' }])
+      expect(delta.prepare('SELECT DISTINCT record_id FROM bm25_postings').all()).toEqual([{ record_id: 'b' }])
+    } finally { delta.close() }
+    const local = item('child', 'a', 1, history.record.content)
+    await child.transition({ ...local, record: { ...local.record, revision: 2, status: 'deactivated' } }, undefined, key)
+    await child.close()
+    const restored = branch('delta.sqlite')
+    expect((await rank(await select(restored))).candidateKeys).toEqual([{ recordId: 'b', revision: 1 }])
+    expect(await restored.readTags(scopes, [key])).toEqual([])
+    expect((await restored.readQueryState(scopes)).activeRecords).toBe(1)
+    expect((await restored.recover()).pending).toBe(0)
+    expect((await branch('other.sqlite').readSnapshot(scopes)).documents.map(row => row.key)).toEqual([key])
+    expect(createHash('sha256').update(await readFile(path)).digest('hex')).toBe(sha256)
+    await expect(branch('wrong.sqlite', { ...historyBase, sourceSessionId: 'wrong' }).open()).rejects.toThrow()
+    await expect(branch('bad.sqlite', { ...historyBase, sha256: '0'.repeat(64) }).open()).rejects.toThrow()
+    await expect(rank({ ...await select(restored), historyBase: { ...historyBase, sha256: '0'.repeat(64) } })).rejects.toThrow()
+    await expect(rank({ ...await select(restored), currentSessionId: SessionId('sibling'),
+      historyBase: { ...historyBase, sessionId: 'sibling' } })).rejects.toMatchObject({ code: -32602 })
   })
 
   it('indexes, persists, recalls and fuses the same record revision', async () => {

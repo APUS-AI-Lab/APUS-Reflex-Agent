@@ -1,5 +1,5 @@
 /** Binary Jev decisions on source excerpts. No generated text becomes evidence. */
-import type { MemoryTarget, MemoryAnnotation } from '@deepseek-ai/dsh-continuum'
+import { arithmeticPremises, relativeCalendar, type MemoryTarget, type MemoryAnnotation } from '@deepseek-ai/dsh-continuum'
 import { MAX_JEV_QUESTIONS, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import type { MemorySelectionCandidate } from './index.ts'
 import { asksForInterval, evidenceKind, topicTerms } from './evidence-selection.ts'
@@ -351,10 +351,6 @@ function relativeDay(value: string, base: number | undefined): number | undefine
   return offset === undefined ? undefined : base + offset * 86_400_000
 }
 
-function isoDay(value: number): string {
-  return new Date(value).toISOString().slice(0, 10)
-}
-
 /** Bind each relative date to the clock of the text that contains it; never substitute the import date.
  * @param text - Exact question or statement.
  * @param statement - Verified source date for a statement; null for the question.
@@ -363,20 +359,12 @@ function isoDay(value: number): string {
 export function dateHints(text: string, statement: string | null | undefined): string {
   const anchor = statement === null ? referenceDay(text) : day(statement)
   if (anchor === undefined) return ''
-  const hints = new Set<string>()
-  for (const [token] of text.matchAll(/\b(?:yesterday|today|tomorrow|last month|this month)\b|昨天|今天|明天|上个?月|本月/giu)) {
-    const value = relativeDay(token, anchor)
-    if (value !== undefined) hints.add(`${token}=${isoDay(value)}`)
-    else {
-      const start = new Date(anchor)
-      start.setUTCDate(1)
-      if (/^(?:last|上)/iu.test(token)) start.setUTCMonth(start.getUTCMonth() - 1)
-      const end = new Date(start)
-      end.setUTCMonth(end.getUTCMonth() + 1, 0)
-      hints.add(`${token}=${isoDay(start.getTime())}..${isoDay(end.getTime())}`)
-    }
-  }
-  return hints.size ? `${statement === null ? 'Question' : 'Statement'} calendar: ${[...hints].join(', ')}. ` : ''
+  const hints = new Set(relativeCalendar(text, anchor).map(({ token, kind, value }) => {
+    const qualifier = kind === 'day' || kind === 'calendar month' ? '' : ` (${kind})`
+    return `${token}=${value}${qualifier}`
+  }))
+  const clock = statement === null ? `Question date: ${new Date(anchor).toISOString().slice(0, 10)}. ` : ''
+  return clock + (hints.size ? `${statement === null ? 'Question' : 'Statement'} calendar: ${[...hints].join(', ')}. ` : '')
 }
 
 /** Check effective-date constraints independently of statement order and category scores.
@@ -500,7 +488,7 @@ export function evidencePairs(rows: readonly MemorySelectionCandidate[], targets
   // Retrieval order need not place a premise before its conclusion.
   const existing = new Set(pairs.map(([a, b]) => `${a}:${b}`))
   for (const [i, row] of rows.entries()) {
-    for (const link of row.linked ?? []) {
+    for (const link of [...row.linked ?? [], ...row.references ?? []]) {
       const j = positions.get(link.id)
       if (j === undefined || i === j) continue
       const a = Math.min(i, j)
@@ -545,10 +533,11 @@ export function jointQuestions(rows: readonly MemorySelectionCandidate[], target
  * @param fresh - Number of new quotes. Previously visible ones only participate in new relations.
  * @param checkDelivery - In active rank mode, check whether one new quote would mislead without another.
  * @param supplementalCues - Specialize role prompts for inferred evidence needs.
+ * @param grouped - Ask about evidence relationships supplied by the authorized sources even for a plain fact goal.
  * @returns Fixed classification questions and a decoder for their positive responses.
  */
 export function evidenceQuestions(rows: readonly MemorySelectionCandidate[], targets: readonly MemoryTarget[], fresh = rows.length,
-  checkDelivery = false, supplementalCues = true) {
+  checkDelivery = false, supplementalCues = true, grouped = false) {
   const entries: { key: string; annotation: MemoryAnnotation }[] = []
   const questions: Record<string, ReturnType<typeof question>> = {}
   for (const [target, goal] of targets.entries()) {
@@ -563,11 +552,15 @@ export function evidenceQuestions(rows: readonly MemorySelectionCandidate[], tar
     }
     // Use the existing votes to distinguish a complete answer from one necessary input.
     const snapshot = goal.purposes.includes('current') || goal.purposes.includes('exact')
-    const required = !supplementalCues || !checkDelivery || snapshot ? undefined
-      : goal.purposes.includes('compare') ? ['both operands with compatible units', 'one operand']
-        : goal.purposes.includes('time') && asksForInterval(goal.text) ? ['both event endpoints', 'one event endpoint']
-          : goal.purposes.includes('collection') ? ['the complete set for the requested owner and period', 'one qualifying member']
-            : undefined
+    const operands = grouped && arithmeticPremises(goal.text)
+    const required = (!supplementalCues && !grouped) || !checkDelivery || snapshot ? undefined
+      : operands ? [`the ${operands.left} and ${operands.right} under matching conditions`, `only the ${operands.left} or ${operands.right}`]
+        : goal.purposes.includes('compare') ? ['both operands with compatible units', 'one operand']
+          : goal.purposes.includes('time') && asksForInterval(goal.text) ? ['both event endpoints', 'one event endpoint']
+            : goal.purposes.includes('collection') ? ['the complete set for the requested owner and period', 'one qualifying member']
+              : grouped && goal.purposes.includes('preference')
+                ? ['applicable first-hand experience or a current personal constraint', 'a related need without confirming ownership']
+                : undefined
     for (const [i] of rows.slice(0, fresh).entries()) for (const [kind, rule] of Object.entries(roles)) {
       const test = snapshot && kind === 'direct' ? (goal.purposes.includes('exact')
         ? 'Reports a confirmed value for this attribute, not an estimate.'
@@ -586,7 +579,30 @@ export function evidenceQuestions(rows: readonly MemorySelectionCandidate[], tar
         add('requires', relations.requires, [a, b])
         add('requires', relations.requires, [b, a])
       }
-      for (const kind of kinds) {
+      const pair = new Set(kinds)
+      if (grouped) for (const [i, j] of [[a, b], [b, a]] as const) {
+        const row = rows[i]
+        const link = row?.linked?.find(item => item.id === rows[j]?.id)
+        const hints = new Set(row?.facets?.flatMap(span => span.labels))
+        for (const proposed of row?.references ?? []) {
+          if (proposed.id !== rows[j]?.id) continue
+          if (proposed.kind === 'update' || proposed.kind === 'outcome') pair.add('effective')
+          if (proposed.kind === 'conflict' || proposed.kind === 'update') pair.add('dispute')
+          if (proposed.kind === 'repeat') pair.add('same')
+          if (proposed.kind === 'component') pair.add('includes')
+          if (proposed.kind === 'response') pair.add('response')
+          if (proposed.kind === 'sequence' && goal.purposes.includes('time') && !snapshot) pair.add('interval')
+          if (proposed.kind === 'attribute' && goal.purposes.includes('compare')) pair.add('compare')
+          if (['inference', 'supplement', 'condition'].includes(proposed.kind)) pair.add('premise')
+        }
+        if (link?.kind === 'update' || link?.kind === 'correction' || hints.has('change') || hints.has('resource change')) {
+          pair.add('effective')
+          pair.add('dispute')
+        }
+        if (link?.kind === 'retelling' || hints.has('repeat mention')) pair.add('same')
+        if (link?.kind === 'complementary' || hints.has('condition') || hints.has('rate')) pair.add('premise')
+      }
+      for (const kind of pair) {
         add(kind, relations[kind], [a, b])
         if (!['same', 'add', 'average', 'dispute', 'tendency'].includes(kind)) add(kind, relations[kind], [b, a])
       }

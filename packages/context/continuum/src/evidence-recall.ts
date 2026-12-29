@@ -256,6 +256,20 @@ const generic = new RegExp(
   'u',
 )
 
+/** Locate an asserted duration without letting a later question cancel the statement.
+ * @param text - A single authorized original or excerpt.
+ * @returns The duration's exact range, or undefined for plans, questions and negation.
+ */
+export function durationSpan(text: string) {
+  for (const clause of text.matchAll(/[^.!?。！？\n]+[.!?。！？]?/gu)) {
+    const span = durationValue.exec(clause[0])
+    if (!span || proposed.test(clause[0]) || unsupported.test(clause[0])) continue
+    const start = clause.index + span.index
+    return { start, end: start + span[0].length }
+  }
+  return undefined
+}
+
 /** Find an explicit duration in the next human statement from the same verified conversation.
  * @param query - User's duration question, without inferred subjects.
  * @param seeds - Current authorized direct matches.
@@ -266,13 +280,8 @@ export function durationPeer(query: string, seeds: readonly MemoryRecord[], reco
   const group = sourceGroup(record)
   const position = record.sourceTimes?.[0]?.messageIndex
   if (!group || position === undefined || !elapsedQuestion.test(searchSubject(query))) return undefined
-  // A question later in the same message need not qualify the reported duration.
-  const clause = [...record.content.matchAll(/[^.!?。！？\n]+[.!?。！？]?/gu)].find(([part]) =>
-    durationValue.test(part) && !proposed.test(part) && !unsupported.test(part))
-  if (!clause) return undefined
-  const span = durationValue.exec(clause[0])
+  const span = durationSpan(record.content)
   if (!span) return undefined
-  const start = clause.index + span.index
   const terms = evidenceTerms(query).filter(term => !generic.test(term))
   if (!terms.length) return undefined
   const related = seeds.some((seed) => {
@@ -280,7 +289,7 @@ export function durationPeer(query: string, seeds: readonly MemoryRecord[], reco
     return earlier !== undefined && earlier < position && position - earlier <= 2 && sourceGroup(seed) === group
       && evidenceMatches(seed, terms).length > 0 && !durationValue.test(seed.content)
   })
-  return related ? { start, end: start + span[0].length } : undefined
+  return related ? span : undefined
 }
 
 function durationEvidence(hit: EvidenceHit): number {
@@ -330,6 +339,32 @@ const pastAction = new RegExp(
   String.raw`read|ran|sent|flew|drove|ate|born)\b|已经|了|曾经|过|收到|参加|完成`,
   'iu',
 )
+
+/** Prefer reported events and distinct conversations among independently verified category matches.
+ * @param records - Eligible originals not already offered by another route.
+ * @param represented - Conversation identifiers already in the primary pool.
+ * @returns Nomination order only. A classification never supplies a relevance vote.
+ */
+export function categoryLeads(records: readonly MemoryRecord[], represented: ReadonlySet<string>): MemoryRecord[] {
+  const seen = new Set(represented)
+  const distinct: MemoryRecord[] = []
+  const repeated: MemoryRecord[] = []
+  const events: MemoryRecord[] = []
+  const others: MemoryRecord[] = []
+  for (const record of records) {
+    const reported = searchSubject(record.content).split(/(?<=[.!?。！？])\s*|\n/u)
+      .some(part => pastAction.test(part) && !unsupported.test(part) && !proposed.test(part) && /\b(?:I|we|my|our)\b|我/u.test(part))
+    if (reported) events.push(record)
+    else others.push(record)
+  }
+  for (const record of [...events, ...others]) {
+    const group = sourceGroup(record, record.sourceTimes?.[0]?.role)
+    if (group && seen.has(group)) repeated.push(record)
+    else distinct.push(record)
+    if (group) seen.add(group)
+  }
+  return [...distinct, ...repeated]
+}
 
 /** Supplement a time-bounded collection with first-hand reports tied to their own day.
  * @param query - Original question, including its calendar header.

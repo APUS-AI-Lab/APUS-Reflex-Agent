@@ -280,6 +280,8 @@ export interface DebugHistorySettledReuse {
 
 /** Parameters for an explicitly enabled debug history replay or its idempotent continuation. */
 export interface DebugHistoryReplayParams {
+  /** Seal an isolated source or mount its read-only base with settledReuse. Requires history-snapshot-v1. */
+  readonly historySnapshot?: true
   /** Optional verified old replay prefix; target sources and memory identities remain independent. */
   readonly settledReuse?: DebugHistorySettledReuse
   /** Per-replay cap shared by user and assistant memory judgements. Requires replay-concurrency-v1. */
@@ -309,6 +311,10 @@ export interface DebugReplayAttachmentCounts {
 
 /** Observed outcome of one debug history replay. */
 export interface DebugHistoryReplayResult {
+  /** Verified immutable base shared by a source and its explicitly requested forks. */
+  readonly snapshotId?: string
+  /** Sequence of the read-back successful receipt, never the later query or session tail. */
+  readonly receiptSeq?: number
   replayId: string
   sessionId: string
   /** Number of historical source messages accepted into the native Session. */
@@ -364,6 +370,10 @@ export function parseDebugHistoryReplayResult(
     || (indexPersistence !== 'durable' && indexPersistence !== 'pending'
       && indexPersistence !== 'unverified' && indexPersistence !== 'not-applicable')
     || (historyMode !== 'native' && historyMode !== 'continuum-active')) throw malformed()
+  const snapshotId = record.snapshotId
+  if ('snapshotId' in record && (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/u.test(snapshotId)
+    || !canPrompt || historyMode !== 'continuum-active' || indexPersistence !== 'durable' || sourcePersistence !== 'durable'
+    || record.failedCandidates !== 0 || record.uncoveredSources !== 0)) throw malformed()
   let attachments: DebugReplayAttachmentCounts | undefined
   if ('attachments' in record) {
     const section = record.attachments
@@ -378,6 +388,8 @@ export function parseDebugHistoryReplayResult(
   return {
     replayId: expected.replayId,
     sessionId: expected.sessionId,
+    ...(typeof snapshotId === 'string' ? { snapshotId } : {}),
+    ...('receiptSeq' in record ? { receiptSeq: readCount('receiptSeq') } : {}),
     replayedMessages: readCount('replayedMessages'),
     replayedTurns: readCount('replayedTurns'),
     admittedRecords: readCount('admittedRecords'),
@@ -413,6 +425,8 @@ export interface SessionMonitorContext {
 
 /** One user turn on one SDK session. */
 export interface SessionPromptParams {
+  /** Require an existing verified fork of this exact base; never open an empty session. */
+  historySnapshotId?: string
   /** Explicit opt-in; absence leaves existing monitoring ownership unchanged. */
   monitorContext?: SessionMonitorContext
   /** The SDK-side session id; an unknown id lazily creates the agent+session pair. */

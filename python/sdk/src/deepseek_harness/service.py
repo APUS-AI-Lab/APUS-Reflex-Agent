@@ -37,8 +37,11 @@ from .api import DeepSeekHarness, DeepSeekHarnessConfig, SESSION_RELEASE_CAPABIL
 from .attached_terminalbench_trace import AttachedTerminalBenchTrace
 from .client import (
     _HISTORY_DIAGNOSTIC_PERIOD,
-    _MAX_HISTORY_REPLAY_CONCURRENCY,
     _HISTORY_REUSE_CAPABILITY,
+    _HISTORY_SEED_CAPABILITY,
+    _HISTORY_SNAPSHOT_CAPABILITY,
+    _history_replay_limit,
+    _snapshot_id,
     _REPLAY_CONCURRENCY_CAPABILITY,
     _SessionMonitorStatusResponse,
     _write_history_diagnostic,
@@ -241,6 +244,10 @@ class _Run:
     instruction: str
     session_id: str
     history_import: bool = False
+    history_only: bool = False
+    history_snapshot: bool = False
+    confirmed_snapshot_id: str | None = None
+    history_seed_run_id: str | None = None
     # The harness instance this run was bound to. Cancellation must reach the
     # same instance, which is not necessarily the deployment's own route.
     route: tuple[str, ...] = ()
@@ -755,6 +762,32 @@ def _max_tokens_as_success() -> bool:
     return value
 
 
+def _validate_history_receipt(run: _Run, receipt: Any, count: int) -> None:
+    """Only the native runtime can identify the last event of a reusable prefix."""
+    if (not isinstance(receipt, dict) or receipt.get("sessionId") != run.session_id
+            or receipt.get("replayId") != run.request_id or receipt.get("canPrompt") is not True
+            or type(receipt.get("receiptSeq")) is not int or receipt["receiptSeq"] < 0
+            or type(receipt.get("replayedMessages")) is not int or receipt["replayedMessages"] != count
+            or receipt.get("historyMode") != "continuum-active"
+            or receipt.get("sourcePersistence") != "durable" or receipt.get("indexPersistence") != "durable"
+            or any(type(receipt.get(k)) is not int or receipt[k] != 0 for k in ("failedCandidates", "uncoveredSources"))):
+        raise ValueError("history seed lacks a complete durable replay receipt")
+    if run.history_snapshot:
+        _snapshot_id(receipt)
+        if not 0 < receipt["receiptSeq"] < 2**53:
+            raise ValueError("history snapshot requires a valid receipt sequence")
+
+
+def _check_snapshot_scope(benchmark: str, case_id: str, *, source: bool) -> str:
+    """Restrict HTTP snapshot requests to a single BEAM conversation."""
+    parts = case_id.split(":")
+    if (benchmark != "beam" or parts[:1] != ["beam"] or not all(parts)
+            or (source and (len(parts) != 4 or parts[-1] != "history"))
+            or (not source and (len(parts) != 5 or parts[-1] not in ("0", "1")))):
+        raise ValueError("history_snapshot requires a BEAM history seed or a probe of the same conversation")
+    return ":".join(parts[:3])
+
+
 def _status_for_finish(
     result: dict[str, Any],
     max_tokens_as_success: bool,
@@ -768,7 +801,7 @@ def _status_for_finish(
     reason = result.get("finish_reason")
     if reason != "completed" and not (reason == "max-tokens" and max_tokens_as_success):
         return "failed", _finish_error(reason, result.get("events"))
-    if (run is not None and run.evaluation_id and run.case_id
+    if (run is not None and not run.history_only and run.evaluation_id and run.case_id
             and run.benchmark in ("longmemeval", "longmemevalv2", "membench")):
         answer = result.get("final_response")
         if not isinstance(answer, str) or not answer.strip():
@@ -984,6 +1017,7 @@ class HarnessService:
         self._request_digests: dict[str, str] = {}
         # Run ids for settled requests, read from the durable request index.
         self._settled_request_runs: dict[str, str] = {}
+        self._isolated_history_sessions: set[str] = set()
         self._lock = threading.Lock()
         self._session_activity = threading.Condition(self._lock)
         self._accepting_runs = True
@@ -1026,6 +1060,7 @@ class HarnessService:
         session_reserve = int(os.environ.get("DSH_SESSION_OUTBOX_RESERVE_BYTES", str(8 * 1024 * 1024)))
         if session_reserve < 1:
             raise ValueError("DSH_SESSION_OUTBOX_RESERVE_BYTES must be positive")
+        self._max_history_replay_concurrency = _history_replay_limit()
         raw_session_limit = os.environ.get("DSH_MAX_SESSIONS_PER_RUNTIME", "").strip()
         self._max_sessions_per_runtime = (
             int(raw_session_limit)
@@ -1210,6 +1245,10 @@ class HarnessService:
                 "task_id": run.task_id,
                 "session_id": run.session_id,
                 "history_import": run.history_import,
+                **({"history_only": True} if run.history_only else {}),
+                **({"history_snapshot": True} if run.history_snapshot else {}),
+                **({"confirmed_snapshot_id": run.confirmed_snapshot_id} if run.confirmed_snapshot_id else {}),
+                **({"history_seed_run_id": run.history_seed_run_id} if run.history_seed_run_id else {}),
                 "instruction": run.instruction,
                 "callback_url": run.callback_url,
                 "event_url": run.event_url,
@@ -1308,6 +1347,9 @@ class HarnessService:
         ended is *not* settled: recovery rewrites it, and that correction must
         not be skipped just because the deliveries already went out.
         """
+        # A seed remains addressable by run ID for later branches. Its result is just a receipt.
+        if data.get("history_only"):
+            return False
         if not (
             data.get("done") is True
             and data.get("terminal_status") is not None
@@ -1339,6 +1381,8 @@ class HarnessService:
             data = json.loads(path.read_text(encoding="utf-8"))
             if data.get("protocol_version") != "2.0":
                 continue
+            if data.get("history_only") or data.get("history_seed_run_id"):
+                self._isolated_history_sessions.add(data["session_id"])
             # The request index is recovered even for settled runs: a repeated
             # request must stay idempotent and conflicting content must still
             # be refused after its run left memory.
@@ -1402,6 +1446,10 @@ class HarnessService:
                 instruction=data["instruction"],
                 session_id=data["session_id"],
                 history_import=bool(data.get("history_import", False)),
+                history_only=data.get("history_only") is True,
+                history_snapshot=data.get("history_snapshot", False),
+                confirmed_snapshot_id=data.get("confirmed_snapshot_id"),
+                history_seed_run_id=data.get("history_seed_run_id"),
                 request_id=data["request_id"],
                 callback_url=data["callback_url"],
                 event_url=data["event_url"],
@@ -1861,11 +1909,19 @@ class HarnessService:
         except (OSError, RuntimeError, ValueError, TimeoutError):
             return False
 
+    def _supports_history_seed(self, harness: Any) -> bool:
+        features = getattr(harness, "capabilities", None) or ()
+        return (
+            self._run_store is not None and not self._shutdown.is_set()
+            and self._supports_replay_concurrency(harness)
+            and _HISTORY_SEED_CAPABILITY in features and _HISTORY_REUSE_CAPABILITY in features
+        )
+
     def _replay_limits(self) -> dict[str, int]:
         # The pipeline owns per-evaluation scheduling; this service only caps the request.
         return {
             "case_concurrency": min(self._max_runtimes, self._max_sessions_per_runtime, 32),
-            "history_replay_concurrency": _MAX_HISTORY_REPLAY_CONCURRENCY,
+            "history_replay_concurrency": self._max_history_replay_concurrency,
         }
 
     def _replay_options(self, task: dict[str, Any]) -> dict[str, int]:
@@ -1899,8 +1955,141 @@ class HarnessService:
             raise ValueError("task.history_timeline digest mismatch")
         return expected
 
+    def _history_seed(self, run: _Run, reuse: Any) -> _Run:
+        """Check the source and its scope before opening its private replay record."""
+        with self._lock:
+            seed = self._runs.get(run.history_seed_run_id or "")
+        if (seed is None or not seed.history_only or not seed.done.is_set()
+                or seed.terminal_status != "succeeded" or not seed.result or not seed.replay_record
+                or seed.session_id == run.session_id or seed.request_id == run.request_id
+                or not seed.evaluation_id or not seed.run_user or not seed.dataset_sha256
+                or any(getattr(seed, key) != getattr(run, key) for key in (
+                    "evaluation_id", "run_user", "benchmark", "dataset_version", "dataset_sha256",
+                    "model", "cwd", "agent_preset", "trace_user_id_source",
+                ))
+                or (seed.trace_user_id_source == "explicit" and seed.trace_user_id != run.trace_user_id)
+                or (seed.trace_user_id_source == "account-hour"
+                    and seed.trace_user_id.rpartition("-")[0] != run.trace_user_id.rpartition("-")[0])):
+            raise ValueError("history seed is not a successful source in this evaluation and user scope")
+        if seed.history_snapshot is not run.history_snapshot:
+            raise ValueError("history snapshot mode must match the source")
+        if run.history_snapshot:
+            source = _check_snapshot_scope(seed.benchmark, seed.case_id, source=True)
+            if source != _check_snapshot_scope(run.benchmark, run.case_id, source=False):
+                raise ValueError("history snapshot belongs to a different conversation")
+        receipt = seed.result.get("history_receipt")
+        if (not isinstance(receipt, dict) or not isinstance(reuse, dict)
+                or type(reuse.get("source_through_seq")) is not int or reuse != {
+                    "source_session_id": seed.session_id, "source_replay_id": seed.request_id,
+                    "source_through_seq": receipt.get("receiptSeq"),
+                }):
+            raise ValueError("history seed reference does not match the original receipt")
+        return seed
+
+    def _read_seed(self, seed: _Run) -> tuple[list, dict | None]:
+        # Read only after Session admission. Each branch persists a reference, never another full copy.
+        store = self._record_store(seed.run_id)
+        saved, usable = store.get(seed.replay_record) if store is not None else (None, False)
+        if not usable:
+            raise ValueError("history seed replay record is missing or corrupt")
+        timeline = None
+        if seed.history_timeline_sha256 and isinstance(saved, dict):
+            saved, timeline = saved.get("history"), saved.get("timeline")
+            if self._timeline_digest(timeline, saved) != seed.history_timeline_sha256:
+                raise ValueError("history seed timeline does not match")
+        if not isinstance(saved, list) or not saved or seed.result is None:
+            raise ValueError("history seed contains no history")
+        _validate_history_receipt(seed, seed.result.get("history_receipt"), len(saved))
+        return saved, timeline
+
+    def _execute_task(self, run: _Run, harness: Any, deliver: dict[str, Any]) -> dict[str, Any]:
+        """A history-only run stops at the durable native replay receipt, including on recovery."""
+        if type(run.history_snapshot) is not bool or (run.confirmed_snapshot_id is not None and not run.history_snapshot):
+            raise ValueError("invalid stored history_snapshot mode")
+        if run.history_snapshot:
+            _check_snapshot_scope(run.benchmark, run.case_id, source=run.history_only)
+            if not run.history_only and not run.history_seed_run_id:
+                raise ValueError("history snapshot requires a verified seed")
+            if _HISTORY_SNAPSHOT_CAPABILITY not in harness.capabilities:
+                raise RuntimeError("runtime lacks history-snapshot-v1")
+        if run.history_only:
+            if run.history_snapshot:
+                deliver["history_snapshot"] = True
+            if not self._supports_history_seed(harness) or not run.replay_record:
+                raise RuntimeError("history seed requires durable replay storage and history-seed-v1")
+            if run.instruction or not deliver.get("history_messages") or "history_reuse" in deliver:
+                raise ValueError("history seed must contain only the original history")
+            deliver.pop("after_history_replay", None)
+            deliver.pop("before_deliver")()
+            receipt = harness.client.debug_session_replay_history(**deliver)
+            _validate_history_receipt(run, receipt, len(deliver["history_messages"]))
+            return {"session_id": run.session_id, "finish_reason": "completed", "history_receipt": receipt}
+        snapshot_id = None
+        if run.history_seed_run_id and ("history_messages" in deliver or run.history_snapshot):
+            if not self._supports_history_seed(harness) or not run.history_reuse_record:
+                raise RuntimeError("cannot fork history without a persistent source reference")
+            if "history_messages" in deliver:
+                seed = self._history_seed(run, deliver.get("history_reuse"))
+                history, timeline = self._read_seed(seed)
+                deliver["history_messages"] = history
+                if timeline is not None:
+                    deliver["history_timeline"] = timeline
+                if run.history_snapshot:
+                    snapshot_id = _snapshot_id(seed.result["history_receipt"])
+                    deliver["after_history_replay"] = lambda: self._record_query_delivery(run, snapshot_id)
+            else:
+                # A query-pending restart must not repeat the replay. Verify the original binding again.
+                store = self._record_store(run.run_id)
+                saved, usable = store.get(run.history_reuse_record) if store else (None, False)
+                if not usable:
+                    raise ValueError("history snapshot reference is missing or corrupt")
+                seed = self._history_seed(run, saved)
+                snapshot_id = _snapshot_id(seed.result["history_receipt"])
+                if run.confirmed_snapshot_id != snapshot_id:
+                    raise ValueError("history snapshot binding changed before query recovery")
+        if snapshot_id is not None:
+            deliver["history_snapshot_id"] = snapshot_id
+        result = harness.run(run.instruction, **deliver)
+        if snapshot_id is not None and run.confirmed_snapshot_id != snapshot_id:
+            raise ValueError("history snapshot not confirmed before the query")
+        return {
+            **({"history_snapshot_id": snapshot_id} if snapshot_id is not None else {}),
+            "final_response": result.final_response,
+            "finish_reason": result.finish_reason,
+            "session_id": result.session_id,
+            "events": result.events,
+            "notifications": [{"method": n.method, "payload": n.payload} for n in result.notifications],
+        }
+
     def start_run(self, task: dict[str, Any], *, request_bytes: int = 0) -> str:
         """Accept an immutable request identity and execute it once in its own Session."""
+        history_only = task.get("history_only", False)
+        if type(history_only) is not bool:
+            raise ValueError("task.history_only must be a boolean")
+        seed_id = task.get("history_seed_run_id")
+        history_snapshot = task.get("history_snapshot", False)
+        if type(history_snapshot) is not bool:
+            raise ValueError("task.history_snapshot must be a boolean")
+        if history_snapshot:
+            if not (history_only or seed_id) or not isinstance(task.get("case_id"), str):
+                raise ValueError("history_snapshot requires a seed or a verified branch")
+            _check_snapshot_scope(task.get("benchmark", ""), task["case_id"], source=history_only)
+        if "history_seed_run_id" in task:
+            if (not isinstance(seed_id, str) or not seed_id or history_only
+                    or "history_messages" in task or "history_timeline" in task
+                    or not isinstance(task.get("history_reuse"), dict) or "current_user_query" not in task
+                    or not task.get("session_id") or not task.get("request_id")):
+                raise ValueError("history_seed_run_id requires a query and a reference without supplied history")
+        if history_only or seed_id:
+            if task.get("llm") is not None:
+                raise ValueError("history seeds and their branches must use the deployment route")
+            for key in ("evaluation_id", "case_id", "dataset_sha256", "run_user", "session_id", "request_id"):
+                if not isinstance(task.get(key), str) or not task[key].strip():
+                    raise ValueError(f"history seed tasks require task.{key}")
+        if history_only:
+            if (not task.get("history_messages") or "current_user_query" in task
+                    or "history_reuse" in task or "exec_endpoint" in task):
+                raise ValueError("task.history_only requires history without a query, reuse or tool endpoint")
         instruction = task.get("instruction")
         messages = task.get("messages")
         history = None
@@ -1909,7 +2098,7 @@ class HarnessService:
                 raise ValueError(
                     "a two-phase task cannot also carry instruction or messages"
                 )
-            history = task.get("history_messages")
+            history = [] if seed_id else task.get("history_messages")
             instruction = task.get("current_user_query")
             if not isinstance(history, list):
                 raise ValueError("task.history_messages must be a role/content list")
@@ -1922,7 +2111,10 @@ class HarnessService:
                         "task.history_messages must contain only user/assistant roles "
                         "and text or durable content blocks"
                     )
-            if not isinstance(instruction, str) or not instruction.strip():
+            if history_only:
+                # The trace has no question. The worker never calls run() for this kind.
+                instruction = ""
+            elif not isinstance(instruction, str) or not instruction.strip():
                 raise ValueError("task.current_user_query must be a nonempty string")
         elif messages is not None:
             raise ValueError(
@@ -2035,7 +2227,10 @@ class HarnessService:
             task_id=str(task.get("task_id") or ""),
             instruction=instruction,
             session_id=requested_session or f"session-{run_id}",
-            history_import=bool(history),
+            history_import=bool(history or seed_id),
+            history_only=history_only,
+            history_snapshot=history_snapshot,
+            history_seed_run_id=seed_id,
             history_timeline_sha256=timeline_digest,
             history_reuse=history_reuse,
             replay_options=replay_options,
@@ -2063,9 +2258,17 @@ class HarnessService:
             release_state="pending" if self._release_sessions_after_run else "not_required",
         )
         session_key = run.route, run.session_id
-        if timeline is not None or replay_options or history_reuse is not None:
+        if history_only or timeline is not None or replay_options or history_reuse is not None:
             with self._lock:
                 known = request_id and request_id in self._request_digests
+            if not known and (history_only or seed_id):
+                harness = self._ensure_started(route)
+                if not self._supports_history_seed(harness):
+                    raise ValueError("history seeding requires history-seed-v1 on this persistent route")
+                if history_snapshot and _HISTORY_SNAPSHOT_CAPABILITY not in harness.capabilities:
+                    raise ValueError("task.history_snapshot requires history-snapshot-v1 on this route")
+            if not known and seed_id:
+                self._history_seed(run, history_reuse)
             if not known and timeline is not None and not self.timeline_available(route):
                 raise ValueError("task.history_timeline requires history-timeline-v1 on this route")
             if not known and replay_options and not self.replay_concurrency_available(route):
@@ -2097,6 +2300,13 @@ class HarnessService:
                     # The original run is settled and no longer rebuilt; its
                     # identity still answers this repeated request.
                     return self._settled_run_id(request_id)
+                if run.session_id in self._isolated_history_sessions or (
+                    (history_only or seed_id) and any(r.session_id == run.session_id for r in self._runs.values())
+                ):
+                    raise ValueError("history seeds and branches require independent Sessions")
+                if (history_reuse is not None and not seed_id
+                        and history_reuse["source_session_id"] in self._isolated_history_sessions):
+                    raise ValueError("a history-only source requires history_seed_run_id and no caller history")
                 if not self._accepting_runs:
                     raise _InputCapacityUnavailable("run intake is closed")
                 if self._pending_run_bytes + request_bytes > self._max_pending_run_bytes:
@@ -2111,6 +2321,8 @@ class HarnessService:
                     raise _InputCapacityUnavailable("no Session slot became available in time")
                 self._session_activity.wait(timeout=remaining)
             self._persist_run(run)
+            if history_only or seed_id:
+                self._isolated_history_sessions.add(run.session_id)
             self._pending_run_bytes += request_bytes
             self._runs[run_id] = run
             self._active_session_runs[session_key] = self._active_session_runs.get(session_key, 0) + 1
@@ -2178,10 +2390,11 @@ class HarnessService:
                     store = self._record_store(run.run_id)
                     if store is not None:
                         try:
-                            key = _RecordStore.key("replay", run.run_id)
-                            run.replay_record = store.put(
-                                key, history if timeline is None else {"history": history, "timeline": timeline},
-                            )
+                            if not seed_id:
+                                key = _RecordStore.key("replay", run.run_id)
+                                run.replay_record = store.put(
+                                    key, history if timeline is None else {"history": history, "timeline": timeline},
+                                )
                             if history_reuse is not None:
                                 run.history_reuse_record = store.put(
                                     _RecordStore.key("history-reuse", run.run_id), history_reuse,
@@ -2210,17 +2423,7 @@ class HarnessService:
                     run.lifecycle = "query-sent"
                     self._save_delivery(run)
                 self._record_progress(run, "executing")
-                result = harness.run(instruction, **deliver)
-                completed = {
-                    "final_response": result.final_response,
-                    "finish_reason": result.finish_reason,
-                    "session_id": result.session_id,
-                    "events": result.events,
-                    "notifications": [
-                        {"method": n.method, "payload": n.payload}
-                        for n in result.notifications
-                    ],
-                }
+                completed = self._execute_task(run, harness, deliver)
                 status = "succeeded"
             except _RunCancelled:
                 status = "cancelled"
@@ -2285,7 +2488,7 @@ class HarnessService:
         if self._default_event_url and run.event_url.rstrip("/") != self._default_event_url.rstrip("/"):
             raise ValueError("run event target does not match the native monitor receiver")
 
-    def _record_query_delivery(self, run: _Run) -> None:
+    def _record_query_delivery(self, run: _Run, snapshot_id: str | None = None) -> None:
         """Persist that the replay is done and the current query is next.
 
         Runs at the SDK's query delivery point, after the receipt permitted the
@@ -2293,7 +2496,12 @@ class HarnessService:
         resumes the query without replaying history again.
         """
         run.lifecycle = "query-pending"
-        self._save_delivery(run)
+        if snapshot_id is not None:
+            # A fork must persist the verified binding before the prompt leaves the SDK.
+            run.confirmed_snapshot_id = snapshot_id
+            self._persist_run(run)
+        else:
+            self._save_delivery(run)
 
     def _resume_run(self, run: _Run, route: dict[str, str]) -> None:
         """Continue an interrupted run in its own Session and replay identity.
@@ -2336,6 +2544,9 @@ class HarnessService:
                 saved_reuse, usable_reuse = store.get(run.history_reuse_record) if store is not None else (None, False)
                 if usable_reuse and isinstance(saved_reuse, dict):
                     history_reuse = saved_reuse
+            if run.history_seed_run_id and history_reuse is not None:
+                # The worker will verify the source's record in its own store before any prompt.
+                history = []
             if history_reuse is None and run.history_reuse_record is not None:
                 history = None
             if history is None:
@@ -2362,7 +2573,6 @@ class HarnessService:
         completed = None
         error_message: str | None = None
         harness = None
-        result = None
         try:
             run.view_source = None
             self._record_progress(run, "starting")
@@ -2401,17 +2611,7 @@ class HarnessService:
                 deliver["replay_id"] = run.replay_id or run.request_id or run.run_id
                 deliver["after_history_replay"] = lambda: self._record_query_delivery(run)
             self._record_progress(run, "executing")
-            result = harness.run(run.instruction, **deliver)
-            completed = {
-                "final_response": result.final_response,
-                "finish_reason": result.finish_reason,
-                "session_id": result.session_id,
-                "events": result.events,
-                "notifications": [
-                    {"method": n.method, "payload": n.payload}
-                    for n in result.notifications
-                ],
-            }
+            completed = self._execute_task(run, harness, deliver)
             status, error_message = _status_for_finish(completed, self._max_tokens_as_success, run)
         except _RunCancelled:
             status = "cancelled"
@@ -2432,6 +2632,9 @@ class HarnessService:
                     self._active_session_runs.pop(session_key, None)
                 self._session_activity.notify_all()
             self._finish_run(run, status, completed, error_message)
+            if self._release_sessions_after_run and (run.history_only or run.history_seed_run_id):
+                # These Sessions are exclusive to a single request, even on a recovered run.
+                self._release_session_after_run(run, harness)
             run.worker_done.set()
 
     def _release_session_after_run(self, run: _Run, harness: Any, *, force: bool = False) -> None:
@@ -3664,6 +3867,13 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
                 harness = service._ensure_started({})
                 if _HISTORY_REUSE_CAPABILITY in getattr(harness, "capabilities", []):
                     features.append(_HISTORY_REUSE_CAPABILITY)
+                if _REPLAY_CONCURRENCY_CAPABILITY in features and service._supports_history_seed(harness):
+                    features.append(_HISTORY_SEED_CAPABILITY)
+                    if _HISTORY_SNAPSHOT_CAPABILITY in harness.capabilities:
+                        features.append(_HISTORY_SNAPSHOT_CAPABILITY)
+                    limits.update(max_sessions_per_runtime=service._max_sessions_per_runtime,
+                                  max_pending_run_bytes=service._max_pending_run_bytes,
+                                  max_reading_run_bytes=service._max_reading_run_bytes)
                 self._reply(200, {"protocol_version": "2.0", "limits": limits, "features": features})
                 return
             if self.path.startswith("/v1/runs/"):

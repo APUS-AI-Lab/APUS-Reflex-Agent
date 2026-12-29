@@ -7,7 +7,7 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
 
@@ -148,6 +148,16 @@ export abstract class SessionPersistence extends Service {
    * @throws {SessionAlreadyExistsError} when the id already exists.
    */
   abstract create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle>
+
+  /**
+   * Publish an authorized, reference-backed fork with a private append tail. The caller must authorize both identities.
+   * @param header - New seeded child in the same workspace and preset, naming the source as parent.
+   * @param source - Independent unseeded Session whose durable log must remain available.
+   * @param throughSeq - Last inherited event, inclusive.
+   * @param prefixSha256 - SHA-256 of each logical event serialized with JSON.stringify and a trailing newline, in order.
+   * @returns Resolves after durable publication and release of the child write claim.
+   */
+  createHistoryFork?(header: SessionHeader, source: SessionId, throughSeq: SessionSeq, prefixSha256: string): Promise<void>
 
   /**
    * Open an existing stored session.

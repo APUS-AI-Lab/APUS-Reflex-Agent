@@ -1,12 +1,15 @@
+import { bindEvidenceGroup, minimumWitnesses } from './evidence-group.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { WorkGroup, WorkSettings } from './work-context.ts'
-import type { WorkEvidence } from './persistence.ts'
+import type { HistoryChoice } from './evidence-group.ts'
+import type { WorkJudgement } from './persistence.ts'
+import { localReadbacks, memorySources } from './memory-sources.ts'
 import { observeAssistantSources } from './source-excerpt.ts'
 import { historyDisabled, RecentRounds } from './round-history.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { AssistantMessage, GenerateOptions, Message, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { canonicalHeader, RequestHistory, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { canonicalHeader, RequestHistory, type Session, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-goal'
 import type TokenMeter from '@deepseek-ai/dsh-token-meter'
@@ -42,6 +45,7 @@ interface RecallGrant {
 }
 
 interface LookupGrant {
+  readonly users: readonly string[]
   readonly premises: readonly string[]
   readonly current: () => boolean
   readonly calls: readonly ToolCallId[]
@@ -52,7 +56,7 @@ interface LookupGrant {
 
 /** Remove incomplete groups and propagate missing prerequisites in either direction. */
 function checkLookupGroups(messages: readonly Message[], grants: ReadonlyMap<ToolCallId, LookupGrant>,
-  recent: Set<string>, mandatory: Set<string>) {
+  recent: Set<string>, mandatory: Set<string>, originals: ReadonlySet<string>) {
   const groups = new Map<ToolCallId, readonly Message[]>()
   for (const [index, call] of messages.entries()) {
     if (call.role !== 'assistant' || !recent.has(call.id)) continue
@@ -82,7 +86,8 @@ function checkLookupGroups(messages: readonly Message[], grants: ReadonlyMap<Too
   do {
     size = groups.size + mandatory.size
     for (const [id, grant] of grants) {
-      if ((grant.recall && !mandatory.has(grant.recall)) || grant.calls.some(key => !groups.has(key))) remove(id)
+      if ((grant.recall && !mandatory.has(grant.recall)) || grant.calls.some(key => !groups.has(key))
+        || grant.users.some(key => !originals.has(key) || (!mandatory.has(key) && !recent.has(key)))) remove(id)
       for (const dependent of grant.qualifies) {
         if (dependent.included && groups.has(id)) continue
         if (dependent.call) remove(dependent.call)
@@ -132,8 +137,11 @@ export interface WorkPlan {
   readonly step: number
   readonly groups: readonly WorkGroup[]
   readonly current: () => boolean
-  readonly evidence?: WorkEvidence
+  readonly evidence?: WorkJudgement
+  readonly historyVotes?: readonly WorkJudgement[]
   readonly notice?: string
+  /** Optional source clocks are usable only beside the unchanged messages that supplied their dates. */
+  readonly dates?: { note: Message; sources: readonly Message[]; current: () => boolean }
   readonly shadow?: boolean
   /** Relative to the configured default, not the preceding step. */
   readonly budgetChoice?: 'decrease' | 'default' | 'increase' | undefined
@@ -182,8 +190,17 @@ export class ContinuumRequestHistory extends RequestHistory {
     turn: number
     step: number
     receipts: Set<string>
+    choices: readonly HistoryChoice[]
+    toolIds: ReadonlySet<string>
+    input?: string | undefined
   }>()
-  private readonly dispatched = new WeakMap<Session, Set<string>>()
+  private readonly dispatched = new WeakMap<Session, {
+    receipts: Set<string>
+    choices: readonly HistoryChoice[]
+    toolIds: ReadonlySet<string>
+    turn: number
+    input?: string | undefined
+  }>()
 
   /**
    * Verify that the initiating recall or tool result crossed the current turn's dispatch boundary.
@@ -191,7 +208,59 @@ export class ContinuumRequestHistory extends RequestHistory {
    * @param receipt - Native recall or tool call identity, qualified by kind.
    * @returns False after a restart or when only a preview or an unbound projection exists.
    */
-  delivered(session: Session, receipt: string): boolean { return this.dispatched.get(session)?.has(receipt) === true }
+  delivered(session: Session, receipt: string): boolean { return this.dispatched.get(session)?.receipts.has(receipt) === true }
+
+  /** Recover the joint selections that reached the last request, never a preview or a discarded candidate.
+   * @param session - Owner of the actual dispatch.
+   * @returns Native source receipts only. The reader must recheck each original and its scope.
+   */
+  deliveredGroups(session: Session): readonly (readonly string[])[] {
+    return this.deliveredChoices(session).map(choice => [...new Set(choice.receipts.flat())])
+  }
+
+  /** Read the original ballot and actually dispatched witnesses, without granting access to their text.
+   * @param session - Session containing the matching projection and dispatch.
+   * @returns Confirmed history decisions, or an empty list after revocation or turn end.
+   */
+  deliveredChoices(session: Session): readonly HistoryChoice[] {
+    return this.config.historyAllowed?.() ? this.dispatched.get(session)?.choices ?? [] : []
+  }
+
+  /** Map recent tool output to the exact visible intervals of original user events.
+   * @param session - Session that submitted the request.
+   * @param input - Original user message of this task.
+   * @param turn - Active turn, never a previous request with the same text.
+   * @param limit - Maximum number of distinct sources to expose.
+   * @returns Coordinates and receipts, not a new grant or a copy of the full text.
+   */
+  deliveredReadbacks(session: Session, input: string, turn: number, limit: number) {
+    const result = new Map<SessionSeq, { messageId: string; receipt: string; start: number; end: number }>()
+    const view = this.dispatched.get(session)
+    if (!view?.toolIds.size || view.turn !== turn || view.input !== input || !this.config.historyAllowed?.()) return result
+    const messages = session.deriveMessages()
+    const start = messages.findLastIndex(m => m.source.kind === 'user')
+    const original = messages[start]
+    if (!original || original.id !== input) return result
+    // oxlint-disable-next-line typescript/no-deprecated -- Same native event check as the final tool projection.
+    const events = session.snapshotEvents()
+    const users = memorySources(session).users
+    for (const { messages: group } of this.nativeToolGroups(session, messages, events, start, turn).reverse()) {
+      const assistant = group[0]
+      if (!assistant) continue
+      for (const tool of group.slice(1)) {
+        if (tool.role !== 'tool' || !view.toolIds.has(tool.id) || !view.receipts.has(`call:${tool.toolCallId}`)) continue
+        const seen = localReadbacks(session, [original, assistant, tool], input, limit - result.size)
+        for (const [seq, row] of seen) {
+          const source = users.get(seq)
+          if (!source || !isDeepStrictEqual(session.deriveEventMessage(source), source.data) || result.has(seq)) continue
+          const span = row.visible ?? { start: 0, end: row.text.length }
+          if (span.end > span.start) result.set(seq, { messageId: tool.id, receipt: `call:${tool.toolCallId}`, ...span })
+        }
+        if (result.size >= limit) return result
+      }
+    }
+    return result
+  }
 
   /**
    * Keep automatic retrieval separate from Jev's recent-round choices.
@@ -230,17 +299,21 @@ export class ContinuumRequestHistory extends RequestHistory {
    * @param result - Exact authorized tool output, when known.
    * @param qualifies - Earlier quotes that now require this result and whether it still includes their premise.
    * @param premises - Authorized first-hand record IDs in this specific returned text, not in the search pool.
+   * @param users - User statements required for interpreting the complete returned group.
    */
   guardLookup(session: Session, callId: ToolCallId, current: () => boolean,
     calls: readonly ToolCallId[] = [], recall?: string, result?: string, qualifies: LookupGrant['qualifies'] = [],
-    premises: readonly string[] = []): void {
+    premises: readonly string[] = [], users: readonly string[] = []): void {
     const checks = this.lookupGrants.get(session) ?? new Map<ToolCallId, LookupGrant>()
     const goal = () => this.ctx.get('sessionProjections')?.stateOf(session, 'goal')?.current?.goal
     const owner = goal()
-    checks.set(callId, { calls: [...calls], recall, result, qualifies: [...qualifies], premises: [...premises], current: () => {
-      const active = goal()
-      return owner?.id === active?.id && owner?.revision === active?.revision && current()
-    } })
+    checks.set(callId, {
+      users: [...users], calls: [...calls], recall, result, qualifies: [...qualifies], premises: [...premises],
+      current: () => {
+        const active = goal()
+        return owner?.id === active?.id && owner?.revision === active?.revision && current()
+      },
+    })
     this.lookupGrants.set(session, checks)
   }
 
@@ -292,7 +365,11 @@ export class ContinuumRequestHistory extends RequestHistory {
       readonly historyRetainTokens?: number
       readonly historyRetainRange?: WorkSettings['historyRetainRange']
       readonly evidenceRecall?: boolean | undefined
-      readonly evidencePlan?: { readonly mode?: 'off' | 'shadow' | 'active'; readonly verifyPremises?: boolean | undefined } | undefined
+      readonly evidencePlan?: {
+        readonly mode?: 'off' | 'shadow' | 'active'
+        readonly verifyPremises?: boolean | undefined
+        readonly groupedEvidence?: boolean | undefined
+      } | undefined
       readonly historyAllowed?: () => boolean
       readonly evidenceCoverageMode?: 'off' | 'shadow' | 'active' | undefined
       readonly conflict?: { readonly queryMode?: 'off' | 'shadow' | 'active'; readonly writeMode?: 'off' | 'shadow' | 'active' } | undefined
@@ -314,7 +391,7 @@ export class ContinuumRequestHistory extends RequestHistory {
         if (typeof data === 'object' && data && 'sessionId' in data && data.sessionId === session.id
           && 'prefixEnd' in data && data.prefixEnd === view.seq && 'turn' in data && data.turn === view.turn
           && 'step' in data && data.step === view.step) {
-          this.dispatched.set(session, view.receipts)
+          this.dispatched.set(session, view)
         }
         this.pendingView.delete(session)
       }
@@ -377,7 +454,7 @@ export class ContinuumRequestHistory extends RequestHistory {
    * @param evidence - Prepared request identity and source bindings.
    * @returns Its actual projection event, or undefined if invalidated.
    */
-  prepareWorkBatch(session: Session, plan: WorkPlan, evidence: WorkEvidence): SessionEvent<'continuum/history-projection'> | undefined {
+  prepareWorkBatch(session: Session, plan: WorkPlan, evidence: WorkJudgement): SessionEvent<'continuum/history-projection'> | undefined {
     if (!plan.current()) return undefined
     let prepared: SessionEvent<'continuum/history-projection'> | undefined
     this.bindWork(session, { ...plan, evidence })
@@ -469,13 +546,26 @@ export class ContinuumRequestHistory extends RequestHistory {
    */
   olderEvidence(session: Session, messages: readonly Message[], position: { turn: number; step: number },
     settings?: WorkSettings): WorkGroup[] {
-    if (this.config.evidencePlan?.mode !== 'active' || position.step <= 6 || !this.config.historyAllowed?.()) return []
+    if (this.config.evidencePlan?.mode !== 'active' || (!this.config.evidencePlan.groupedEvidence && position.step <= 6) || !this.config.historyAllowed?.()) return []
     const input = messages.findLastIndex(row => row.source.kind === 'user' && row.role === 'user')
     if (input < 0) return []
     // oxlint-disable-next-line typescript/no-deprecated
     const events = session.snapshotEvents()
-    const rounds = this.rounds.get(session)?.read(session.id, events, session.inheritedEventCount)
-    if (!rounds || rounds.length <= 5) return []
+    const tracker = this.rounds.get(session) ?? new RecentRounds(this.config.evidencePlan.groupedEvidence)
+    this.rounds.set(session, tracker)
+    const rounds = tracker.read(session.id, events, session.inheritedEventCount)
+    if (rounds.length <= 5) return []
+    const surface = new Map<string, Message>(messages.map(row => [row.id, row]))
+    const replay: WorkGroup[] = []
+    if (this.config.evidencePlan.groupedEvidence) for (const round of rounds.slice(0, -5).reverse()) {
+      const ids = round.filter(id => surface.get(id)?.role !== 'system')
+      if (!ids.length || !tracker.intact(session, events, surface, ids)) continue
+      const imported = tracker.isImported(ids[0] ?? '')
+      if (!imported && (!ids.some(id => surface.get(id)?.source.kind === 'user')
+        || !ids.every(id => surface.get(id)?.content.every(block => block.type === 'text')))) continue
+      replay.push({ ids, priority: 1, replayRound: true, readEvidence: () => this.config.historyAllowed?.() === true })
+    }
+    if (position.step <= 6 || input < 0) return replay
     const optional = new Set(rounds.slice(0, -5).flat())
     const groups: WorkGroup[] = []
     const history = this.historicalRecalls.get(session)
@@ -484,15 +574,17 @@ export class ContinuumRequestHistory extends RequestHistory {
     let remaining = active ? settings.maxRefs : 0
     const claimed = new Set<string>()
     const claim = (keys: readonly string[], time: number) => {
-      if (!active || time < Date.now() - settings.maxAgeMs || keys.length > remaining || !keys.some(key => !claimed.has(key))) return false
-      for (const key of keys) claimed.add(key)
-      remaining -= keys.length
+      if (!active || time < Date.now() - settings.maxAgeMs) return false
+      const fresh = [...new Set(keys)].filter(key => !claimed.has(key))
+      if (!fresh.length || fresh.length > remaining) return false
+      for (const key of fresh) claimed.add(key)
+      remaining -= fresh.length
       return true
     }
     for (const row of messages.slice(input + 1).reverse()) {
       if (row.source.kind !== 'continuum-memory' || !this.rounds.get(session)?.owns(row.id)) continue
       const grant = history?.get(row.id)
-      if (!grant?.current() || grant.required.some(id => !messages.some(m => m.id === id && m.source.kind === 'user'))) continue
+      if (!grant?.current() || grant.required.some(id => !messages.some(m => m.id === id && (m.source.kind === 'user' || m.role === 'tool')))) continue
       const original = events.findLast(event => event.type === 'user/message' && event.data.id === row.id)
       if (original?.type === 'user/message' && isDeepStrictEqual(original.data, row)) {
         const keys = grant.premises.filter(key => row.source.kind === 'continuum-memory' && row.source.recordIds.includes(key))
@@ -505,16 +597,53 @@ export class ContinuumRequestHistory extends RequestHistory {
     const checks = this.lookupGrants.get(session)
     const lookups: WorkGroup[] = []
     for (const { messages: group } of this.nativeToolGroups(session, messages, events, input, position.turn).reverse()) {
-      if (!group.slice(1).every(row => optional.has(row.id))) continue
+      const inWindow = group.slice(1).every(row => optional.has(row.id))
+      if (!inWindow && (!active || !this.config.evidencePlan.groupedEvidence
+        || !group.every(row => tracker.owns(row.id) && !mandatory.has(row.id)))) continue
       const grants = group.flatMap(row => row.role === 'tool' ? checks?.get(row.toolCallId) ?? [] : [])
-      const source = active && grants.length && events.findLast(e => e.type === 'assistant/message' && e.data.message.id === group[0]?.id)
-      const task = source && grants.length === group.length - 1 && grants.every(g => g.result && g.premises.length)
-        && claim(grants.flatMap(g => g.premises), source.time)
-      lookups.push({ ids: group.map(row => row.id), priority: 1,
-        ...(task ? { taskEvidence: true, taskRole: 'premise' } : {}),
-        readEvidence: () => this.config.historyAllowed?.() === true && grants.every(grant => grant.current()) })
+      const question = messages[input]
+      const source = active && events.findLast(e => e.type === 'assistant/message' && e.data.message.id === group[0]?.id)
+      const premises: string[] = []
+      const originals: SessionEvent<'user/message'>[] = []
+      let confirmed = 0
+      if (source && question && group[0]) for (const tool of group.slice(1)) {
+        if (tool.role !== 'tool') break
+        const grant = checks?.get(tool.toolCallId)
+        if (grant?.result && grant.premises.length) {
+          premises.push(...grant.premises)
+        } else if (!grant && this.config.evidencePlan.groupedEvidence) {
+          const read = localReadbacks(session, [question, group[0], tool], question.id, settings.maxRefs)
+          if (!read.size) break
+          for (const seq of read.keys()) {
+            const event = events[seq]
+            if (event?.type !== 'user/message' || event.seq >= source.seq) continue
+            originals.push(event)
+            premises.push(`source:${event.seq}`)
+          }
+          if (![...read.keys()].every(seq => originals.some(event => event.seq === seq))) break
+        } else break
+        confirmed++
+      }
+      const current = () => this.config.historyAllowed?.() === true && grants.every(grant => grant.current())
+        && originals.every(event => isDeepStrictEqual(event.data, session.deriveEventMessage(event))
+          && isDeepStrictEqual(event.data, surface.get(event.data.id)))
+      const task = source && current() && confirmed === group.length - 1
+        && grants.every(g => g.result && g.premises.length) && claim([...new Set(premises)], source.time)
+      if (!inWindow && !task) continue
+      const ids: string[] = group.map(row => row.id)
+      if (this.config.evidencePlan.groupedEvidence && inWindow) {
+        // A plain response to this exact lookup can travel with it, never with a different tool or hidden reasoning.
+        const round = rounds.find(row => group.slice(1).every(tool => row.includes(tool.id)))
+        const answer = surface.get(round?.at(-1) ?? '')
+        if (round && answer?.role === 'assistant' && answer.content.every(block => block.type === 'text')
+          && tracker.intact(session, events, surface, [answer.id])) ids.push(answer.id)
+      }
+      lookups.push({ ids, priority: 1,
+        ...(task ? { taskEvidence: true, taskRole: 'premise' } : {}), readEvidence: current })
     }
-    return [...lookups, ...groups]
+    const sources = [...lookups, ...groups]
+    if (!this.config.evidencePlan.groupedEvidence) return sources
+    return [...sources.map(group => group.taskEvidence ? { ...group, jointEvidence: true } : group), ...replay]
   }
 
   private select(
@@ -530,8 +659,9 @@ export class ContinuumRequestHistory extends RequestHistory {
     const live = state.enabled && state.mode === 'active' && plan?.turn === position.turn && plan.step === position.step
       && plan.current() ? plan : undefined
     const answerNotice = this.config.answerNotice?.(session, position.turn, position.step)
+    const dates = live?.dates
     messages = messages.filter(message => message.source.kind !== 'continuum-work'
-      || live?.notice === message.id || answerNotice === message.id)
+      || live?.notice === message.id || answerNotice === message.id || dates?.note.id === message.id)
     const checks = this.lookupGrants.get(session)
     const revoked = new Set<ToolCallId>()
     // Only one unambiguous failure may be shown without a successful lookup's read grant.
@@ -611,24 +741,107 @@ export class ContinuumRequestHistory extends RequestHistory {
     const recentIds = new Set<string>()
     const selectedTools = new Set<string>()
     const historical = new Map<string, readonly string[]>()
+    const combinations: string[][] = []
+    const bases: { choice: Omit<HistoryChoice, 'receipts'>; slots: readonly (readonly string[])[] }[] = []
+    const dependentOnly = new Set<string>()
     let optionalTokens = retainTokens
-    const tracker = this.config.evidencePlan?.mode === 'active' ? this.rounds.get(session) ?? new RecentRounds() : undefined
+    const tracker = this.config.evidencePlan?.mode === 'active' ? this.rounds.get(session) ?? new RecentRounds(this.config.evidencePlan.groupedEvidence) : undefined
     if (tracker) {
       this.rounds.set(session, tracker)
       const rounds = tracker.read(session.id, events, session.inheritedEventCount)
-      if (historyAllowed) for (const id of rounds.slice(-5).flat()) recentIds.add(id)
+
       const evidence = historyAllowed && !live?.shadow ? live?.evidence : undefined
       const surface = new Map<string, Message>(messages.map(message => [message.id, message]))
+      const nominated = new Set<string>()
+      if (historyAllowed) for (const round of rounds.slice(-5)) {
+        if (round.some(id => tracker.isImported(id)) && !tracker.intact(session, events, surface, round)) continue
+        for (const id of round) recentIds.add(id)
+      }
+      const ballots = evidence?.phase === 'settled' ? [...live?.historyVotes ?? [], evidence] : []
+      for (const decision of ballots) {
+        if (decision.phase !== 'settled' || decision.labels?.length !== decision.groups.length) continue
+        const optional = rounds.slice(0, -5).map(round => round.filter(id => surface.get(id)?.role !== 'system'))
+        const ballot = new Map(live?.groups.filter(g => g.replayRound || g.jointEvidence).map(g => [JSON.stringify(g.ids), g]))
+        for (const row of ballot.values()) for (const id of row.ids) nominated.add(id)
+        const take = (indices: number[]) => {
+          const needed = new Set<string>()
+          const members: string[] = []
+          for (const index of indices) {
+            const ids = decision.groups[index]
+            const group = ids && ballot.get(JSON.stringify(ids))
+            if (!ids || !group?.readEvidence?.()) return
+            if (group.replayRound) {
+              if (!optional.some(round => isDeepStrictEqual(round, ids)) || !tracker.intact(session, events, surface, ids)) return
+            } else if (!ids.every(id => tracker.owns(id) && surface.has(id))) return
+            for (const id of ids) {
+              members.push(id)
+              if (!recentIds.has(id)) needed.add(id)
+            }
+          }
+          let cost = 0
+          for (const id of needed) {
+            const message = surface.get(id)
+            if (!message) return
+            cost += this.meter?.estimateMessage(message) ?? estimateMessage(message)
+          }
+          if (cost > optionalTokens) return
+          optionalTokens -= cost
+          if (indices.length > 1) combinations.push(members)
+          else for (const id of members) dependentOnly.delete(id)
+          for (const id of needed) {
+            recentIds.add(id)
+            if (indices.length > 1) dependentOnly.add(id)
+          }
+        }
+        const labels = decision.labels
+        for (const [i, tags] of labels.entries()) for (const tag of tags) {
+          if (!/^(?:joint|basis_\d+_\d+_\d+|either_\d+_\d+|pairs_\d+_\d+_\d+_\d+):\d+(?::\d+)+$/u.test(tag)) continue
+          const [form, ...keys] = tag.split(':')
+          const indices = keys.map(Number)
+          if (!form || indices[0] !== i || !indices.every(j => labels[j]?.includes(tag))) continue
+          const group = bindEvidenceGroup(keys, decision.requestDigest, [], form === 'joint' ? 'keep' : form, 1)
+          if (!group) continue
+          const chosen = minimumWitnesses(group, (key) => {
+            if (labels[Number(key)]?.includes('exclude')) return Infinity
+            const ids = decision.groups[Number(key)]
+            const item = ids && ballot.get(JSON.stringify(ids))
+            if (!ids || !item?.readEvidence?.()) return Infinity
+            if (item.replayRound && (!optional.some(row => isDeepStrictEqual(row, ids))
+              || !tracker.intact(session, events, surface, ids))) return Infinity
+            let tokens = 0
+            for (const id of ids) {
+              const m = surface.get(id)
+              if (!m || !tracker.owns(id)) return Infinity
+              if (!recentIds.has(id)) tokens += this.meter?.estimateMessage(m) ?? estimateMessage(m)
+            }
+            return tokens
+          })
+          if (!chosen.length) continue
+          const before = combinations.length
+          take(chosen.map(Number))
+          if (combinations.length > before) {
+            const selected = keys.flatMap((key, slot) => chosen.includes(key) ? [slot] : [])
+            bases.push({ choice: { version: decision.requestDigest, rule: decision.ruleVersion, ballot: group.ballot,
+              confidence: decision.strengths?.[tag], selected },
+            slots: keys.map(key => chosen.includes(key) ? decision.groups[Number(key)] ?? [] : []) })
+          }
+        }
+        for (const [i, tags] of labels.entries()) if (tags.includes('finding') && !tags.includes('exclude')) take([i])
+      }
       if (historyAllowed && !live?.shadow) for (const group of live?.groups ?? []) {
+        if (group.replayRound) continue
         const task = (live?.longTaskEvidence || this.config.evidencePlan.verifyPremises)
           && group.taskEvidence && group.taskRole === 'premise'
         if (!group.readEvidence?.() || (!task && (!group.retainEvidence || evidence?.phase !== 'settled'))) continue
         const originals = group.ids.map(id => surface.get(id))
         if (!originals.every((m): m is Message => !!m && (task ? tracker.owns(m.id) : tracker.includes(m.id)))) continue
-        const cost = originals.reduce((sum, m) => sum + (this.meter?.estimateMessage(m) ?? estimateMessage(m)), 0)
+        const cost = originals.reduce((sum, m) => sum + (recentIds.has(m.id) ? 0 : this.meter?.estimateMessage(m) ?? estimateMessage(m)), 0)
         if (cost > optionalTokens) continue
         optionalTokens -= cost
-        for (const id of group.ids) recentIds.add(id)
+        for (const id of group.ids) {
+          recentIds.add(id)
+          dependentOnly.delete(id)
+        }
       }
       if (evidence?.phase === 'settled' && evidence.labels?.length === evidence.groups.length) {
         const selected = new Set<string>()
@@ -639,7 +852,7 @@ export class ContinuumRequestHistory extends RequestHistory {
           }
         }
         for (const round of rounds.slice(0, -5).reverse()) {
-          if (!round.some(id => selected.has(id))) continue
+          if (round.some(id => nominated.has(id)) || !round.some(id => selected.has(id))) continue
           const originals = round.map(id => surface.get(id))
           if (!originals.every((m): m is Message => !!m && (m.source.kind === 'user'
             || (m.role === 'assistant' && m.content.every(block => block.type === 'text'))))) continue
@@ -648,6 +861,17 @@ export class ContinuumRequestHistory extends RequestHistory {
           optionalTokens -= cost
           for (const id of round) recentIds.add(id)
         }
+      }
+    }
+    const interpretations = new Map<string, readonly string[]>()
+    if (historyAllowed && !live?.shadow && tracker) {
+      const surface = new Map<string, Message>(messages.map(m => [m.id, m]))
+      for (const group of live?.groups ?? []) {
+        const last = group.ids.at(-1)
+        if (!group.readEvidence || group.replayRound || !last || group.ids.length < 3 || !recentIds.has(last)
+          || surface.get(last)?.role !== 'assistant') continue
+        if (!tracker.intact(session, events, surface, [last])) recentIds.delete(last)
+        else interpretations.set(last, group.ids.slice(0, -1))
       }
     }
     const taskStatements = new Set<string>()
@@ -768,6 +992,7 @@ export class ContinuumRequestHistory extends RequestHistory {
       }
       const group = messages.slice(start, end)
       end = start
+      if (message.id === dates?.note.id) continue
       if (restricted && !group.every(member => permitted.has(String(member.id)))) continue
       if (tracker && !restricted && !historyAllowed && (inputIndex < 0 || start < inputIndex)) continue
       if (!restricted && tracker && group.some(member => tracker.owns(member.id) && !recentIds.has(member.id))
@@ -895,25 +1120,65 @@ export class ContinuumRequestHistory extends RequestHistory {
     if (historical.size || (latestRecall !== undefined && dependency?.id === latestRecall)) {
       const retained = new Set(messages.flatMap(message => message.role === 'user' && message.source.kind === 'user'
         && (mandatory.has(String(message.id)) || recent.has(String(message.id))) ? [String(message.id)] : []))
+      for (const id of protectedTools) if (recent.has(id)) retained.add(id)
       for (const [id, required] of historical) if (!required.every(ref => retained.has(ref))) mandatory.delete(id)
       if (latestRecall !== undefined && dependency?.id === latestRecall && !dependency.required.every(id => retained.has(id))) {
         mandatory.delete(latestRecall)
       }
     }
     if (tracker && !restricted && !historyAllowed && latestRecall) mandatory.delete(latestRecall)
-    if (checks?.size) checkLookupGroups(messages, checks, recent, mandatory)
+    const originals = new Set<string>(protectedTools)
+    if (checks && [...checks.values()].some(grant => grant.users.length)) {
+      const surface = new Map<string, Message>(messages.map(m => [m.id, m]))
+      for (const event of events) if (event.type === 'user/message' && event.data.source.kind === 'user'
+        && isDeepStrictEqual(event.data, surface.get(event.data.id)) && isDeepStrictEqual(event.data, session.deriveEventMessage(event))) {
+        originals.add(event.data.id)
+      }
+    }
+    // A late revocation or lost prerequisite can break more than one overlapping set. Never revive a dropped source.
+    for (;;) {
+      if (checks?.size) checkLookupGroups(messages, checks, recent, mandatory, originals)
+      for (const [answer, sources] of interpretations) {
+        if (!sources.every(id => recent.has(id))) mandatory.delete(answer)
+      }
+      if (!dependentOnly.size) break
+      const present = (id: string) => mandatory.has(id) || recent.has(id)
+      const intact = new Set(combinations.filter(ids => ids.every(present)).flat())
+      const before = mandatory.size + recent.size
+      for (const id of dependentOnly) if (!intact.has(id)) {
+        mandatory.delete(id)
+        recent.delete(id)
+      }
+      for (const [id, required] of historical) if (!required.every(present)) mandatory.delete(id)
+      if (latestRecall && dependency?.id === latestRecall && !dependency.required.every(present)) mandatory.delete(latestRecall)
+      if (mandatory.size + recent.size === before) break
+    }
     if (work?.notice && work.groups.find(row => row.ids[0] === work.notice)?.requires?.some(id => !mandatory.has(id) && !recent.has(id))) {
       recent.delete(work.notice)
+    }
+    // Spend only unclaimed space. A date hint must never evict the source, an existing round or a tool result.
+    if (dates && work && historyAllowed && dates.current()) {
+      const byId = new Map<string, Message>(messages.map(row => [row.id, row]))
+      const cost = this.meter?.estimateMessage(dates.note) ?? estimateMessage(dates.note)
+      if (cost <= remaining && isDeepStrictEqual(byId.get(dates.note.id), dates.note)
+        && dates.sources.every(row => (mandatory.has(row.id) || recent.has(row.id)) && isDeepStrictEqual(byId.get(row.id), row))) {
+        recent.add(dates.note.id)
+      }
     }
     const view = messages.filter(message => mandatory.has(String(message.id)) || recent.has(String(message.id)))
     if (!record) return view
     // The route's window is the one this dispatch just recorded; absent means the fit check cannot run.
     const capacityStatus = session.requestContext()?.contextWindow === undefined ? 'unknown' as const : undefined
+    const ballot = !restricted && live?.evidence
     const recorded = session.append('continuum/history-projection', {
       version: 1,
       turn: position.turn,
       step: position.step,
-      ...(!restricted && live?.evidence ? { work: live.evidence } : {}),
+      ...(ballot ? { work: {
+        phase: ballot.phase, ruleVersion: ballot.ruleVersion, requestDigest: ballot.requestDigest, groups: ballot.groups,
+        ...(ballot.labels ? { labels: ballot.labels } : {}),
+        ...(ballot.preparedSeq !== undefined ? { preparedSeq: ballot.preparedSeq } : {}),
+      } } : {}),
       retainedMessageIds: view.map(message => String(message.id)),
       retainedCount: view.length,
       omittedCount: messages.length - view.length,
@@ -921,12 +1186,22 @@ export class ContinuumRequestHistory extends RequestHistory {
       ...(capacityStatus === undefined ? {} : { capacityStatus }),
     })
     if (this.config.evidencePlan?.mode === 'active' && !capture) {
-      const receipts = new Set<string>()
+      const sources = new Map<string, string>()
       for (const message of view) {
-        if (message.source.kind === 'continuum-memory') receipts.add(`recall:${message.id}`)
-        if (message.role === 'tool' && !message.isError) receipts.add(`call:${message.toolCallId}`)
+        if (this.config.evidencePlan.groupedEvidence && message.source.kind === 'user') sources.set(message.id, `user:${message.id}`)
+        if (message.source.kind === 'continuum-memory') sources.set(message.id, `recall:${message.id}`)
+        if (message.role === 'tool' && !message.isError) sources.set(message.id, `call:${message.toolCallId}`)
       }
-      this.pendingView.set(session, { seq: recorded.seq, turn: position.turn, step: position.step, receipts })
+      const present = new Set<string>(view.map(message => message.id))
+      const choices = bases.flatMap(({ slots, choice }) => {
+        if (!slots.every(slot => slot.every(id => present.has(id)))) return []
+        const receipts = slots.map(slot => Object.freeze([...new Set(slot.flatMap(id => sources.get(id) ?? []))]))
+        if (!choice.selected.every(i => receipts[i]?.length)) return []
+        return [Object.freeze({ ...choice, selected: Object.freeze(choice.selected), receipts: Object.freeze(receipts) })]
+      })
+      this.pendingView.set(session, { seq: recorded.seq, turn: position.turn, step: position.step,
+        input: currentInput?.id, toolIds: new Set(view.flatMap(m => m.role === 'tool' && !m.isError ? [m.id] : [])),
+        receipts: new Set(sources.values()), choices: Object.freeze(choices) })
     }
     if (recorded.data.work) capture?.(recorded)
     return view

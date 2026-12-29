@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { chmod, link, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -350,6 +350,81 @@ describe('ContinuumMemoryIndexStore writes', () => {
     expect(rows.map(row => row.term)).toEqual(['al'])
     expect(rows[0]).toMatchObject({ tf: 1, order: 2 })
     expect(rows[0]?.spans).toEqual([{ start: 0, end: 2 }])
+  })
+})
+
+describe('history overlays', () => {
+  async function published() {
+    const { store, path } = await newStore({ journalMode: 'delete' })
+    await store.enqueue(write('key', 'alpha'), contribution('alpha'))
+    await store.close()
+    await chmod(path, 0o400)
+    const sha256 = createHash('sha256').update(await readFile(path)).digest('hex')
+    return { path, sha256, sourceSessionId: 's-1', sessionId: 'child', scopes: [['scope-a', 'local']] as const }
+  }
+
+  const ref = source('child', 1, 1_000, { partition: 'local' })
+  const projected = { sources: [ref] as const, record: { sourceRefs: [ref] as const, scope: 'local' } }
+
+  it('preserves attribution and deduplicates the same source after a session and scope change', async () => {
+    const { store } = await newStore({ historyBase: await published() })
+    expect(await store.readback({ attemptId: 'attempt-key' })).toMatchObject({
+      writeId: 'write-key', attemptId: 'attempt-key', record: { scope: 'local', key: { recordId: 'key', revision: 1 } },
+    })
+    expect(await store.enqueue(write('duplicate', 'alpha', projected), contribution('alpha')))
+      .toMatchObject({ recordId: 'key', deduplicated: true })
+    expect(await store.enqueue(write('key', 'alpha', projected), contribution('alpha'), () => true))
+      .toMatchObject({ recordId: 'key', deduplicated: true })
+    expect((await store.readQueryState(['local'])).activeRecords).toBe(1)
+  })
+
+  it('shadows inherited labels and revisions without erasing sibling rows or double-counting statistics', async () => {
+    const historyBase = await published()
+    const { store } = await newStore({ historyBase })
+    const sibling = (await newStore({ historyBase })).store
+    const key = { recordId: 'key', revision: 1 }
+    await expect(store.applyTags({ key, userPartition: 'user-a', scope: 'scope-a', tags: ['branch'],
+      taxonomy: { version: 'v', sha256: 'b'.repeat(64) }, complete: true })).rejects.toThrow()
+    await store.applyTags({ key, userPartition: 'user-a', scope: 'local', tags: ['branch'],
+      taxonomy: { version: 'v', sha256: 'b'.repeat(64) }, complete: true })
+    expect(await store.readTags(['local'], [key])).toMatchObject([{ tags: ['branch'] }])
+    expect(await sibling.readTags(['local'], [key])).toHaveLength(0)
+    const successor = write('next', 'beta', { ...projected, record: { ...projected.record, supersedes: MemoryId('key') } })
+    await store.transition(successor, contribution('beta'), key)
+    expect(await store.readPostings(['local'], ['al'], 2)).toHaveLength(0)
+    expect(await store.readPostings(['local'], ['be'], 2)).toHaveLength(1)
+    expect(corpusOf(await store.readSnapshot(['local']))['local:2']).toEqual([1, 4])
+    expect(await store.readTags(['local'], [key])).toEqual([])
+    expect(await sibling.readPostings(['local'], ['al'], 2)).toHaveLength(1)
+    expect(corpusOf(await sibling.readSnapshot(['local']))['local:2']).toEqual([1, 5])
+    expect(await store.recover()).toMatchObject({ pending: 0 })
+  })
+
+  it('rejects a delta containing data from another session even when the history and user match', async () => {
+    const historyBase = await published()
+    const { store, path } = await newStore({ historyBase })
+    await store.enqueue(write('private', 'beta', projected), contribution('beta'))
+    await store.close()
+    const sibling = (await newStore({ path, historyBase: { ...historyBase, sessionId: 'sibling' } })).store
+    await expect(sibling.open()).rejects.toMatchObject({ code: 'identity-mismatch' })
+  })
+
+  it('refuses stale reads or writes when a mounted history is no longer immutable', async () => {
+    const historyBase = await published()
+    const { store } = await newStore({ historyBase })
+    expect((await store.readQueryState(['local'])).activeRecords).toBe(1)
+    await chmod(historyBase.path, 0o600)
+    await expect(store.readQueryState(['local'])).rejects.toThrow()
+    await expect(store.enqueue(write('new', 'beta', projected), contribution('beta'))).rejects.toThrow()
+  })
+
+  it('rejects an alias of the historical file before opening the private writer', async () => {
+    const historyBase = await published()
+    const alias = join(await tempRoot(), 'alias.sqlite')
+    await link(historyBase.path, alias)
+    const { store } = await newStore({ path: alias, historyBase })
+    await expect(store.open()).rejects.toThrow()
+    expect(createHash('sha256').update(await readFile(historyBase.path)).digest('hex')).toBe(historyBase.sha256)
   })
 })
 

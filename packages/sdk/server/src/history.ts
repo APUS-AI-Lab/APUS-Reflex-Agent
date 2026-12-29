@@ -357,6 +357,19 @@ export class HistoryReplayWriter {
   }
 
   /**
+   * Materialize a verified prefix in a new Session without re-running turn admission or flushing per turn.
+   * @param session - fresh target held by the settled-reuse owner.
+   * @param capture - optional monitor and source-time binding for each native append.
+   */
+  copySettledSources(session: Session, capture?: (append: () => SessionEvent) => SessionEvent): void {
+    for (const entry of sourceEntries(this.messages)) {
+      const append = () => appendSource(session, entry, this.replayId)
+      if (capture) capture(append)
+      else append()
+    }
+  }
+
+  /**
    * Append only the unseen suffix, settling every newly completed turn before recording progress.
    * @param session - the held native Session writer.
    * @param events - durable events after the matching intent.

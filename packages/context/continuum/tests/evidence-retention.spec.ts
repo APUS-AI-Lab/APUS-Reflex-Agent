@@ -3,13 +3,13 @@ import { workProjection } from '../src/work-context.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, createAssistantMessage, createToolResultMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionSeq, SessionStore } from '@deepseek-ai/dsh-session'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import type { MemoryRecord } from '../src/records.ts'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
-  ContinuumMemoryController, ContinuumRequestHistory, MemoryId, MemoryRecordStore,
+  bindEvidenceGroup, ContinuumMemoryController, ContinuumRequestHistory, MemoryId, MemoryRecordStore,
   installContinuumMemoryControllerContext, type ContinuumMemorySelector,
 } from '../src/index.ts'
 import { thresholdEvidence, workVotes } from './threshold-evidence.ts'
@@ -19,16 +19,21 @@ function question(text: string) {
 }
 
 function harness(overrides?: {
+  readSource?: string
+  grouped?: boolean
+  vote?: Parameters<typeof workVotes>[0]
   ignoreThreshold?: boolean
   resolve?: () => string
   pool?: number
   source?: string
+  sourceDay?: string
+  query?: string
   skipIndex?: boolean
   secondary?: string
 }) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  const session = Session.create(SessionId('retention'))
+  const session = overrides?.grouped ? new SessionStore(ctx).create(SessionId('retention')) : Session.create(SessionId('retention'))
   const agent = { session } as Agent
   const records = new MemoryRecordStore()
   const resolve = overrides?.resolve
@@ -37,19 +42,29 @@ function harness(overrides?: {
       resolve: () => ({ scopes: ['workspace'], userPartition: resolve() }),
       visible: () => records.snapshot(),
     } } : {})
+  const workContext = { mode: 'active' as const, maxRefs: 128, maxAgeMs: 60000, maxBytes: 16384, advice: false }
+  if (overrides?.vote) new SessionProjectionRegistry(ctx).register(workProjection(workContext))
   const config = {
+    ...(overrides?.grouped ? { evidencePlan: { mode: 'active' as const, groupedEvidence: true } } : {}),
+    ...(overrides?.vote ? { workContext, workAllowed: () => true } : {}),
     maxCandidates: 2, maxPool: overrides?.pool ?? 8, maxRerankCandidates: 2,
     maxExcerptBytes: 200, maxTotalBytes: 1024, evidenceRecall: true, requireSelector: true, trace: true,
   }
-  const projection = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: 1 })
-  const input = question('Which taxes did I pay?')
+  const projection = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: overrides?.sourceDay ? 2048 : 1,
+    ...(overrides?.grouped ? { historyAllowed: () => true } : {}) })
+  const input = question(overrides?.query ?? 'Which taxes did I pay?')
   const original = session.append('user/message', question(overrides?.source ?? 'I paid property taxes in March.'), { surfaceOp: 'append' })
   const other = overrides?.secondary && session.append('user/message', question(overrides.secondary), { surfaceOp: 'append' })
+  const read = overrides?.readSource && session.append('user/message', question(overrides.readSource), { surfaceOp: 'append' })
   session.append('turn/start', { turn: 1 })
   session.append('user/message', input, { surfaceOp: 'append' })
   function add(id: string, content: string, seq?: SessionSeq) {
     const record = records.create({
       id: MemoryId(id), scope: 'workspace', kind: 'fact', content,
+      ...(id === 'rent' && overrides?.sourceDay ? { sourceTimes: [{ source: { sessionId: session.id, eventSeq: original.seq },
+        role: 'user' as const, sourceSessionIndex: 3, messageIndex: 17, rawMessageIndex: 17,
+        statementTime: { raw: overrides.sourceDay, value: overrides.sourceDay, precision: 'day' as const,
+          granularity: 'session' as const, zone: 'unspecified' as const } }] } : {}),
       sourceRefs: [{ sessionId: session.id, eventSeq: seq ?? (id === 'rent' ? original.seq : SessionSeq(records.snapshot().length + 1)) }],
     })
     if (id !== 'rent' || !overrides?.skipIndex) controller.observe(record)
@@ -68,6 +83,10 @@ function harness(overrides?: {
       return { mode: 'active', baselineIds, selectedIds, outcome: 'jev', evaluation: { ...evaluation, policy } }
     },
   }
+  if (overrides?.vote) {
+    selector.judgeWork = workVotes(overrides.vote)
+    selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', minRelevance: 0.7, evidenceSelection: true })
+  }
   installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }), config, () => selector)
   async function step(step: number, messages: UserMessage[] = []) {
     const result = await agentEvents(ctx, agent).waterfall('agent/pre-step', {
@@ -78,7 +97,7 @@ function harness(overrides?: {
     return projection.project(session, session.deriveMessages(), { turn: 1, step })
       .flatMap(message => message.source.kind === 'continuum-memory' ? [...message.source.recordIds] : [])
   }
-  return { step, add, original, other, session, controller, projection, fail: () => { fail = true } }
+  return { step, add, original, other, read, session, controller, projection, selector, fail: () => { fail = true } }
 }
 
 async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = false) {
@@ -155,6 +174,208 @@ async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = f
 }
 
 describe('authorized evidence across steps', () => {
+  it('restores the original approved pair when a new history read reopens automatic selection', async () => {
+    const text = 'My local tax bill.'
+    const h = harness({ grouped: true, secondary: 'I paid taxes on a cabin.', readSource: text })
+    const seq = h.read ? h.read.seq : SessionSeq(0)
+    h.add('local', text, seq)
+    if (!h.other) throw new Error('Missing cabin source')
+    h.add('cabin', 'I paid taxes on a cabin.', h.other.seq)
+    const goals = ['Which taxes did I pay?', 'property taxes'].map(text => ({ text, purposes: ['fact'] }))
+    h.selector.direct = async () => goals
+    h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', minRelevance: 0.7, evidenceSelection: true })
+    const selection = bindEvidenceGroup(['rent', 'cabin'], 'v1', [1], 'keep', 0.91)!
+    const reads: unknown[] = []
+    h.selector.select = async (_, input) => {
+      reads.push(input.priorGroups ?? [])
+      const ids = ['rent', 'cabin']
+      return { mode: 'active', outcome: 'jev', baselineIds: ids, selectedIds: ids, evaluation: {
+        strategy: 'batch-relevance', phase: 'settled', policy: { selection: 'rank', minRelevance: 0.7, evidenceSelection: true },
+        unscoredIds: [], questionBindings: ids.map((candidateId, i) => ({ key: `m${i}`, candidateId, stage: 'relevance' })),
+        response: { answers: Object.fromEntries(['m0', 'm1', 'joint_m0_m1'].map(key => [key,
+          { type: 'choice', choice: key === 'm1' ? 'drop' : 'keep', confidence: 0.91 }])) },
+        annotations: [{ target: 1, kind: 'joint_m0_m1', ids, group: selection }],
+      } }
+    }
+    const point = { turn: 1, step: 1 }
+    h.session.append('step/start', point)
+    expect((await h.step(1)).toSorted()).toEqual(['cabin', 'rent'])
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    h.session.append('llm/dispatch', { ...point, prefixEnd, sessionId: h.session.id })
+    const id = ToolCallId('check-bill')
+    h.session.append('assistant/message', { ...point, stream: [], message: createAssistantMessage({
+      source: { provider: 'test', model: 'test' },
+      content: [{ type: 'tool-call', id, name: 'history_read', arguments: JSON.stringify({ event: seq }) }],
+    }) }, { surfaceOp: 'append' })
+    const output = `Source event #${seq}, characters 0–32 of 32:\n\n#${seq} User: ${text}\n\n[end of source event]`
+    h.session.append('tool/result', { ...point, message: createToolResultMessage({ callId: id, isError: false,
+      content: [{ type: 'text', text: output }] }) }, { surfaceOp: 'append' })
+    await h.step(2)
+    expect(reads[0]).toEqual([])
+    expect(reads[1]).toMatchObject([{ identity: selection.identity, goals: [1], delivered: ['rent', 'cabin'] }])
+  })
+
+  const pages = ['history_read', 'history_search', 'later page', 'wrong offset', 'altered page'] as const
+  it.each(pages)('binds the verified source clock to the actual %s result', async (scenario) => {
+    const partial = scenario !== 'history_read' && scenario !== 'history_search'
+    const name = scenario === 'history_search' ? scenario : 'history_read'
+    const text = `${partial ? 'Tomorrow I will call. ' : ''}I paid the property tax yesterday.`
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', source: text, vote: () => ({}),
+      secondary: 'An unrelated topic. '.repeat(1800) })
+    const point = { turn: 1, step: 1 }
+    const seq = h.original.seq
+    const id = ToolCallId('dated')
+    const read = name === 'history_read'
+    const content = `#${seq} User: ${text}`
+    const offset = partial ? content.indexOf('I paid') : 0
+    const args = JSON.stringify(read ? { event: seq, offset: scenario === 'wrong offset' ? offset + 1 : offset } : { query: 'property' })
+    const page = scenario === 'altered page' ? content.slice(offset).replace('paid', 'sold') : content.slice(offset)
+    const output = read ? `Source event #${seq}, characters ${offset}–${content.length} of ${content.length}:\n\n${page}\n\n[end of source event]`
+      : `- event #${seq} offset 0: …${content}…`
+    h.session.append('step/start', point)
+    h.projection.project(h.session, h.session.deriveMessages(), point)
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    const dispatch = h.session.append('llm/dispatch', { ...point, prefixEnd, sessionId: h.session.id })
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+      content: [{ type: 'tool-call', id, name, arguments: args }] })
+    const reply = h.session.append('assistant/message', { ...point, prefixEnd, stream: [], message: call }, { surfaceOp: 'append' })
+    h.session.append('llm/dispatch-settled', { sessionId: h.session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+    h.session.append('tool/call', { ...point, callId: id, name, arguments: args })
+    const result = createToolResultMessage({ callId: id, isError: false, content: [{ type: 'text', text: output }] })
+    h.session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+    h.session.append('step/end', point)
+    const next = { turn: 1, step: 2 }
+    h.session.append('step/start', next)
+    h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: [], baselineIds: [], evaluation: thresholdEvidence([]) })
+    await h.step(2)
+    const native = h.session.deriveMessages()
+    const shown = h.projection.project(h.session, native, next)
+    const hint = shown.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Source dates')
+    expect(shown).toContainEqual(result)
+    if (scenario === 'wrong offset' || scenario === 'altered page') {
+      expect(JSON.stringify(hint?.content ?? [])).not.toContain(`event #${seq}: 2024-03-01`)
+      const removed = h.projection.preview(h.session, native.filter(m => m.id !== h.original.data.id), next)
+      expect(removed.some(m => m.source.kind === 'continuum-work' && m.source.summary === 'Source dates')).toBe(false)
+      return
+    }
+    expect(JSON.stringify(hint?.content ?? [])).toContain(`event #${seq}: 2024-03-01`)
+    expect(JSON.stringify(hint?.content ?? [])).not.toContain('Tomorrow=')
+    expect(JSON.stringify(hint?.content ?? [])).toContain('2024-03-01')
+    expect(JSON.stringify(hint?.content ?? [])).toContain('yesterday=2024-02-29')
+    expect(h.projection.preview(h.session, native.filter(m => m.id !== result.id), next)).not.toContainEqual(hint)
+    h.controller.invalidate()
+    expect(h.projection.preview(h.session, native, next)).not.toContainEqual(hint)
+  })
+
+  it.each([
+    ['Current Date: 2024-03-12\nWhich taxes did I pay?', 'I paid property taxes.', false],
+    ['When did I pay the property taxes?', 'I paid property taxes.', true],
+    ['How many days between my two visits?', 'I finished the first visit.', true],
+    ['Which taxes did I pay?', 'I paid property taxes twenty one days ago.', false],
+  ] as const)('adds a source clock only for a date question or a resolvable relative phrase: %s', async (query, source, wanted) => {
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', source, query, vote: () => ({}) })
+    await h.step(2)
+    const shown = h.projection.project(h.session, h.session.deriveMessages(), { turn: 1, step: 2 })
+    expect(shown.some(m => m.id === h.original.data.id)).toBe(true)
+    const hint = shown.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Source dates')
+    expect(!!hint).toBe(wanted)
+    if (wanted) expect(JSON.stringify(hint?.content)).toContain('2024-03-01')
+  })
+
+  it('keeps the date of a retained user statement only while its exact source remains visible', async () => {
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', source: 'I finished the course today.', vote: () => ({}) })
+    const point = { turn: 1, step: 2 }
+    await h.step(2)
+    const native = h.session.deriveMessages()
+    const hint = h.projection.project(h.session, native, point).find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Source dates')
+    expect(JSON.stringify(hint?.content ?? [])).toContain('today=2024-03-01')
+    expect(h.projection.preview(h.session, native.filter(m => m.id !== h.original.data.id), point)).not.toContainEqual(hint)
+    h.controller.invalidate()
+    expect(h.projection.preview(h.session, native, point)).not.toContainEqual(hint)
+  })
+
+  it('uses the exact dispatched history result as context without quoting the same source twice', async () => {
+    const h = harness({ grouped: true, secondary: 'I paid taxes at the counter.' })
+    if (!h.other) throw new Error('Missing receipt')
+    h.add('other', 'I paid taxes at the counter.', h.other.seq)
+    const point = { turn: 1, step: 1 }
+    const seq = h.original.seq
+    const id = ToolCallId('confirmed')
+    const args = JSON.stringify({ event: seq })
+    const source = 'I paid property taxes in March.'
+    const text = `Source event #${seq}, characters 0–39 of 39:\n\n#${seq} User: ${source}\n\n[end of source event]`
+    h.session.append('step/start', point)
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' },
+      content: [{ type: 'tool-call', id, name: 'history_read', arguments: args }] })
+    h.projection.project(h.session, h.session.deriveMessages(), point)
+    const prefix = h.session.snapshotEvents().at(-1)!.seq
+    const dispatch = h.session.append('llm/dispatch', { ...point, prefixEnd: prefix, sessionId: h.session.id })
+    const reply = h.session.append('assistant/message', { ...point, prefixEnd: prefix, stream: [], message: call }, { surfaceOp: 'append' })
+    h.session.append('llm/dispatch-settled', { sessionId: h.session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+    h.session.append('tool/call', { ...point, callId: id, name: 'history_read', arguments: args })
+    const result = createToolResultMessage({ callId: id, isError: false, content: [{ type: 'text', text }] })
+    h.session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+    const next = { turn: 1, step: 2 }
+    h.session.append('step/start', next)
+    const view = h.projection.project(h.session, h.session.deriveMessages(), next)
+    expect(view).toContainEqual(result)
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    const request = h.session.append('llm/dispatch', { ...next, prefixEnd, sessionId: h.session.id })
+    const answer = h.session.append('assistant/message', { ...next, prefixEnd, stream: [], message: createAssistantMessage({
+      source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text: 'Checking the remaining amounts.' }],
+    }) }, { surfaceOp: 'append' })
+    h.session.append('llm/dispatch-settled', { sessionId: h.session.id, dispatchSeq: request.seq, settlementSeq: answer.seq })
+    const calls: { current: string[]; earlier: string[] }[] = []
+    h.selector.direct = async (_, text) => [{ text, purposes: ['fact'] }]
+    h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', minRelevance: 0.7, evidenceSelection: true })
+    h.selector.select = async (_, input) => {
+      calls.push({ current: input.candidates.map(row => row.id), earlier: input.visibleContext?.map(row => row.excerpt) ?? [] })
+      return { mode: 'active', outcome: 'jev', baselineIds: [], selectedIds: [], evaluation: thresholdEvidence([]) }
+    }
+    await h.step(3)
+    expect(calls).toEqual([{ current: ['other'], earlier: [source] }])
+  })
+
+  it('does not mark an undelivered projection as covered on the next automatic read', async () => {
+    const h = harness({ grouped: true })
+    const requests: string[] = []
+    h.selector.direct = async (_, text) => {
+      requests.push(text)
+      return [{ text, purposes: ['fact'] }]
+    }
+    expect(await h.step(1)).toContain('rent')
+    expect(await h.step(2)).toContain('rent')
+    expect(requests).toHaveLength(2)
+  })
+
+  it.each([false, true])('reuses a confirmed recall only until a new original arrives (read: %s)', async (read) => {
+    const h = harness({ grouped: true })
+    h.add('a', 'Which taxes did I pay for retail sales?')
+    h.add('b', 'Which taxes did I pay for the import?')
+    h.selector.direct = async (_, text) => [{ text, purposes: ['fact'] }]
+    const point = { turn: 1, step: 1 }
+    h.session.append('step/start', point)
+    expect(await h.step(1)).not.toContain('rent')
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    const recall = h.session.deriveMessages().find(m => m.source.kind === 'continuum-memory')!
+    h.session.append('llm/dispatch', { ...point, prefixEnd, sessionId: h.session.id })
+    expect(h.projection.delivered(h.session, `recall:${recall.id}`)).toBe(true)
+    if (read) {
+      const id = ToolCallId('original')
+      const seq = h.original.seq
+      const result = `Source event #${seq}, characters 0–39 of 39:\n\n#${seq} User: I paid property taxes in March.\n\n[end of source event]`
+      h.session.append('assistant/message', { ...point, stream: [], message: createAssistantMessage({
+        source: { provider: 'test', model: 'test' },
+        content: [{ type: 'tool-call', id, name: 'history_read', arguments: JSON.stringify({ event: seq }) }],
+      }) }, { surfaceOp: 'append' })
+      h.session.append('tool/result', { ...point, message: createToolResultMessage({ callId: id,
+        content: [{ type: 'text', text: result }], isError: false }) }, { surfaceOp: 'append' })
+    }
+    expect((await h.step(2)).includes('rent')).toBe(read)
+    const last = h.session.snapshotEvents().findLast(e => e.type === 'continuum/memory-recall-decision')
+    expect(last?.data.reason).toBe(read ? 'injected' : 'no-query-match')
+  })
+
   it('does not reuse an empty lookup grant for an invented observation', async () => {
     const h = await lookupFixture()
     const empty = await h.searchAgain()

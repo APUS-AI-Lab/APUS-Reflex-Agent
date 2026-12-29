@@ -33,7 +33,22 @@ _NotificationItem: TypeAlias = Notification | BaseException
 _HISTORY_DIAGNOSTIC_PERIOD = 1.0
 _REPLAY_CONCURRENCY_CAPABILITY = "replay-concurrency-v1"
 _HISTORY_REUSE_CAPABILITY = "history-reuse-v1"
-_MAX_HISTORY_REPLAY_CONCURRENCY = 16
+_HISTORY_SEED_CAPABILITY = "history-seed-v1"
+_HISTORY_SNAPSHOT_CAPABILITY = "history-snapshot-v1"
+
+
+def _snapshot_id(receipt: JsonObject) -> str:
+    value = receipt.get("snapshotId")
+    if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise SdkProtocolError("history snapshot receipt lacks a valid snapshotId")
+    return value
+
+
+def _history_replay_limit() -> int:
+    raw = os.environ.get("DSH_MAX_HISTORY_REPLAY_CONCURRENCY", "16")
+    if raw not in ("16", "32"):
+        raise ValueError("DSH_MAX_HISTORY_REPLAY_CONCURRENCY must be 16 or 32")
+    return int(raw)
 
 
 def _write_history_diagnostic(stage: str, **metrics: float | int) -> None:
@@ -380,6 +395,7 @@ class HarnessClient:
         history_timeline: JsonObject | None = None,
         history_replay_concurrency: int | None = None,
         history_reuse: JsonObject | None = None,
+        history_snapshot: bool = False,
         monitor_context: JsonObject | None = None,
         cwd: str | None = None,
         agent_preset: str | None = None,
@@ -390,7 +406,8 @@ class HarnessClient:
 
         The returned receipt belongs to the runtime; the client validates its
         identity, counts, persistence states, and boolean ``canPrompt`` without
-        manufacturing missing evidence.
+        manufacturing missing evidence. ``history_snapshot=True`` requires a
+        durable snapshot receipt and forbids caller-supplied source events.
         """
         if not session_id:
             raise ValueError("debug history replay requires a non-empty session_id")
@@ -408,12 +425,21 @@ class HarnessClient:
         if history_timeline is not None:
             payload["historyTimeline"] = history_timeline
         if history_replay_concurrency is not None:
+            limit = _history_replay_limit()
             if (type(history_replay_concurrency) is not int or not history_messages
-                    or not 1 <= history_replay_concurrency <= _MAX_HISTORY_REPLAY_CONCURRENCY):
-                raise ValueError("history_replay_concurrency requires nonempty history and an integer from 1 to 16")
+                    or not 1 <= history_replay_concurrency <= limit):
+                raise ValueError(f"history_replay_concurrency requires nonempty history and an integer from 1 to {limit}")
             if _REPLAY_CONCURRENCY_CAPABILITY not in self.capabilities:
                 raise SdkProtocolError("runtime lacks replay-concurrency-v1")
             payload["historyReplayConcurrency"] = history_replay_concurrency
+        if type(history_snapshot) is not bool:
+            raise ValueError("history_snapshot must be a boolean")
+        if history_snapshot:
+            if _HISTORY_SNAPSHOT_CAPABILITY not in self.capabilities:
+                raise SdkProtocolError("runtime lacks history-snapshot-v1")
+            if not history_messages or (history_reuse is not None and "source_through_seq" not in history_reuse):
+                raise ValueError("history snapshots require history and a persisted reference for forks")
+            payload["historySnapshot"] = True
         if history_reuse is not None:
             if _HISTORY_REUSE_CAPABILITY not in self.capabilities:
                 raise SdkProtocolError("runtime lacks history-reuse-v1")
@@ -451,7 +477,15 @@ class HarnessClient:
         )
         if response.replayId != replay_id or response.sessionId != session_id:
             raise SdkProtocolError("debug history replay confirmed a different replay or session")
-        return response.model_dump(exclude_unset=True)
+        receipt = response.model_dump(exclude_unset=True)
+        if history_snapshot:
+            _snapshot_id(receipt)
+            if (response.canPrompt is not True or response.replayedMessages != len(history_messages)
+                    or response.historyMode != "continuum-active" or response.sourcePersistence != "durable"
+                    or response.indexPersistence != "durable" or response.failedCandidates or response.uncoveredSources
+                    or type(receipt.get("receiptSeq")) is not int or not 0 < receipt["receiptSeq"] < 2**53):
+                raise SdkProtocolError("history snapshot is incomplete or not durable")
+        return receipt
 
     def open_native_history(
         self,
@@ -541,6 +575,7 @@ class HarnessClient:
         before_deliver: Callable[[], None] | None = None,
         exec_endpoint: str | None = None,
         monitor_context: JsonObject | None = None,
+        history_snapshot_id: str | None = None,
     ) -> str:
         """Return the queued current-input message id without confirming a flush.
 
@@ -548,9 +583,14 @@ class HarnessClient:
         registered as in flight and before its frame is written; raising there
         sends nothing. A caller that owns an automation interval uses it to
         refuse work cancelled in the meantime. Historical input is accepted only
-        by :meth:`debug_session_replay_history`.
+        by :meth:`debug_session_replay_history`. A snapshot ID requires an
+        existing fork even after a restart; it never authorizes a new session.
         """
         payload: JsonObject = {"sessionId": session_id, "contentBlocks": content_blocks}
+        if history_snapshot_id is not None:
+            if _HISTORY_SNAPSHOT_CAPABILITY not in self.capabilities:
+                raise SdkProtocolError("runtime lacks history-snapshot-v1")
+            payload["historySnapshotId"] = _snapshot_id({"snapshotId": history_snapshot_id})
         if cwd is not None:
             payload["cwd"] = cwd
         if agent_preset is not None:

@@ -1,10 +1,11 @@
+import { answeredByResult, type EvidenceCondition } from './evidence-group.ts'
 import { assistantQuestionSeq, recoverAssistantExcerpt, canReadAssistantExcerpt, admittedSpeaker } from './source-excerpt.ts'
-import { personalContext } from './personal-context.ts'
+import { personalContext, studyPeriods } from './personal-context.ts'
 import { verifiedStatementDate } from './conflict-cutoff.ts'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ContinuumMemoryContextConfig, ContinuumMemorySelector, MemoryAnnotation, MemoryTarget } from './context.ts'
 import type { MemoryId, MemoryRecord } from './records.ts'
-import { durationPeer, evidenceMatches, evidenceSpan, evidenceTerms, rankEvidence } from './evidence-recall.ts'
+import { durationPeer, evidenceMatches, evidenceSpan, evidenceTerms, rankEvidence, searchSubject } from './evidence-recall.ts'
 import {
   budgetMemoryWorkingSetWithDrops, rankedMemoryCandidate, type MemoryBudgetOutcome, type MemoryCandidate,
 } from './retrieval.ts'
@@ -12,17 +13,228 @@ import {
 type Assess = NonNullable<ContinuumMemorySelector['assessCoverage']>
 
 // A comparative goal can ask for an ordering rather than a remainder. Do not invent an operand.
-const remainder = /\b(?:shortfall|remaining|how (?:much|many) more|still need|remainder)\b|还差|还需|剩余/iu
+const remainder = new RegExp(
+  String.raw`\b(?:shortfall|remaining|how (?:much|many) more|still need|remainder|`
+  + String.raw`how (?:much|many) (?:\w+ ){0,4}do (?:I|we) need to (?:earn|collect|accumulate|save|gain))\b|还差|还需|剩余`, 'iu',
+)
+
+const proportional = /\b(?:cash\s*back|rebate|commission|discount|tip|sales tax|interest|percentage of)\b|返现|佣金|折扣|利息|小费/iu
+const rate = /\d+(?:[.,]\d+)?\s*(?:[%％]|percent\b)|百分之\d+/giu
+const baseAmount = /[$€£¥]\s*\d|\d\s*(?:dollars?|euros?|pounds?|元)\b|(?:\b(?:spent|paid|purchase of|bill of)|花了|消费)\s*\d/iu
+const proceeds = /(?:earned|received|got|saved|paid)\s+[$€£]?\d[\d.,]*\s+(?:in\s+)?(?:cash\s*back|commission|interest|tax|tip|rebate)\b/iu
+const stated = /(?:cash\s*back|commission|rebate|interest|discount|tip|返现|佣金|利息)\s*(?:amount )?(?:is |was |of |为)?[$€£¥]?\d/iu
+const target = new RegExp(
+  String.raw`(?:\b(?:target|goal|quota|reach|towards?|out of|need (?:a )?total of|requires? (?:a )?total of)\b|目标|达到)`
+  + String.raw`[^\d\n.]{0,28}\d[\d,.]*|\d[\d.,]*\s*(?:\w+ )?(?:target|goal|quota)\b`, 'iu',
+)
+const current = /(?:\b(?:have|earned|already|currently|balance|saved|collected|accumulated|total|now)\b|已有|目前|已获得)[^\d\n.]{0,22}\d/iu
+
+/** Locate complementary operands, not the result of an operation or the truth of a quote.
+ * @param query - Original task, including any operands supplied in the question.
+ * @returns An operand check for supported arithmetic requests, otherwise no extra check.
+ */
+export function arithmeticPremises(query: string) {
+  const subject = searchSubject(query)
+  if (proportional.test(subject) && /\b(?:how much|amount|calculate|total)\b|多少|计算|总额/iu.test(subject)) {
+    return { kind: 'proportional' as const, left: 'eligible amount', right: 'applicable rate', scope: scopeLimit, inspect(text: string) {
+      const plain = text.replace(rate, '')
+      return { left: baseAmount.test(plain), right: !!text.match(rate), result: proceeds.test(plain) || stated.test(plain),
+        perUnit: price.test(plain) && baseAmount.test(plain), quantity: quantity.test(plain) }
+    } }
+  }
+  if (remainder.test(subject)) {
+    return { kind: 'remainder' as const, left: 'current amount', right: 'target amount', inspect(text: string) {
+      const plain = text.replace(/\b\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?\b/gu, '')
+      return { left: current.test(plain.replace(target, '')), right: target.test(plain), perUnit: false, quantity: false,
+        result: /\d[\d.,]*\s*(?:\w+ )?(?:remaining|short|left|more)\b|(?:still need|还差|剩余)\s*\d/iu.test(plain) }
+    } }
+  }
+  if (age.test(subject) && /\b(?:me|my|I)\b|我/iu.test(subject)) {
+    const moving = /\b(?:moved?|relocated?|settled?)\b|搬|定居/iu.test(subject)
+    const birth = /\b(?:born|birth)\b|出生/iu.test(subject)
+    if (!moving && !birth && !/\b(?:difference|older|younger)\b|相差|年龄差/iu.test(subject)) return undefined
+    const names = [...subject.matchAll(/\b[A-Z][a-z]+\b/gu)].filter(m => m.index > 0).map(m => m[0])
+    const named = (line: string) => !names.length || line.split(/[^\p{L}]+/u).some(word => names.includes(word))
+    return { kind: 'age' as const, left: moving ? 'age' : 'first person’s age',
+      right: moving ? 'move date or duration' : 'other person’s age',
+      inspect(text: string, fromRequest = false) {
+        const clauses = searchSubject(text).split(/(?<=[。！？!?])|(?<=\.)\s+|\n/gu)
+        let left = false
+        let right = false
+        let result = false
+        let previous = ''
+        for (const sentence of clauses) {
+          // A later independent intention cannot negate a stated age. A preceding condition still governs its whole sentence.
+          const line = sentence.split(laterIntention)[0] ?? ''
+          if (planned.test(line) || negative.test(line) || (!fromRequest && /[?？]$/u.test(line))) {
+            previous = sentence
+            continue
+          }
+          const mine = personalAge.test(line)
+          left ||= mine
+          if (moving) {
+            right ||= moveTime.test(line)
+            result ||= mine && /\bwhen I (?:moved|relocated|settled)\b|搬家时|定居时/iu.test(line)
+          } else {
+            const pronoun = /\b(?:he|she|they)(?:['’]s| is| was| turned| are)|[他她]/iu.test(line)
+            const other = ageValue.test(line.replace(personalAge, ''))
+            right ||= other && (named(line) || (pronoun && named(previous)))
+            result ||= birth && mine && named(line) && /\bwhen .{1,50}\bborn\b|出生时/iu.test(line)
+          }
+          previous = line
+        }
+        return { left, right, result, perUnit: false, quantity: false }
+      } }
+  }
+  return undefined
+}
+
+const planned = /\b(?:plan(?:ned|ning)?|intend|hope to|want to|will|might|tomorrow|would|if|suppose|going to)\b|['’]ll\b|计划|打算|明天|如果|准备/iu
+const negative = /\b(?:never|did not|have not|no longer|none|no such)\b|n['’]t\b|没有|从未|并未|不再/iu
+const temporal = /\b(?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|yesterday|today|\d+ (?:days?|weeks?|years?) ago)\b|昨天|今天|\d+月\d+日/giu
+const age = /\b(?:age|ages|older|younger|how old)\b|年龄|年纪|几岁|多大/iu
+const laterIntention = /[,，;；]\s*(?=(?:(?:and|but|so) )?I\b[^,，;；]*(?:will|want to|if|hope to|plan to|would|might))/iu
+const ageNumber = String.raw`(?:just |now |already )*\d{1,3}\b(?!\s*(?:days?|weeks?|months?|years? ago|%))`
+const ageValue = new RegExp(
+  String.raw`(?:\b(?:turned|aged?|am|is|was|now)|['’][ms])\s*(?:is )?${ageNumber}|\d{1,3}\s*(?:years? old|岁)`, 'iu',
+)
+const personalAge = new RegExp(
+  String.raw`\b(?:I(?:['’]m| am| was| (?:just )?turned)|my age(?: is)?|mine is)\s*(?:an? (?=\d+-year-old))?${ageNumber}`
+  + String.raw`|我(?:的)?(?:年龄|今年)?(?:是)?\d{1,3}岁`, 'iu',
+)
+const moveTime = new RegExp(
+  String.raw`\bI(?:['’]ve| have)? (?:\w+ ){0,2}(?:moved|settled|relocated|lived|been living)\b[^.?!\n]*`
+  + String.raw`\b(?:(?:in|since|during) (?:\w+ )?\d{4}|last year|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|`
+  + String.raw`eleven|twelve|twenty) (?:years?|months?|weeks?))\b|我[^。！？]*(?:居住|住了|定居|搬)[^。？！]*[\d一二三四五六七八九十]+(?:年|个月)`, 'iu',
+)
+const elapsed = /\b\d+\s+(?:days?|weeks?|months?|years?)\s+(?:apart|between|later|earlier|after|before)\b|相隔\s*\d/iu
+const scopeLimit = /\b(?:only|eligible|excluding|except|unless|minimum|up to|subject to|first purchase)\b|仅限|满额|不含|首次/iu
+const price = /\b(?:per (?:unit|item|piece)|unit price|each)\b|单价|每[个件]/iu
+const quantity = new RegExp(
+  String.raw`(?:\b(?:bought|ordered|paid for|purchased|quantity(?: of)?|count(?: of)?)|买了|购买|数量)\s*(?:\d+|`
+  + String.raw`one\b|two\b|three\b|four\b|five\b|six\b|seven\b|eight\b|nine\b|ten\b)|\d+\s*(?:个|件|份)`,
+  'iu',
+)
+const interval = /\b(?:between|before|after|earlier|later|since|until|first)\b|之间|先后|相隔|之前|之后/iu
+
+/** Identify supporting original ranges independently for every required input, never by the number of matches. */
+function conditions(goal: MemoryTarget, target: number, rows: readonly MemoryAnnotation[], shown: readonly MemoryCandidate[],
+  incomplete: boolean): EvidenceCondition[] {
+  const query = searchSubject(goal.text)
+  const plan = arithmeticPremises(query)
+  const contested = new Set(rows.flatMap(r => ['counter', 'dispute'].includes(r.kind) ? r.ids : []))
+  const usable = rows.filter(row => !['background', 'undetermined', 'dispute', 'counter'].includes(row.kind)
+    && row.ids.every(id => !contested.has(id)))
+  const supports = new Set(usable.flatMap(row => row.ids))
+  const sources = shown.filter(row => supports.has(row.id)).flatMap(row => searchSubject(row.excerpt)
+    .split(/(?<=[。！？!?])|(?<=\.)\s+|\n/gu).map(text => ({ text: text.trim(), id: String(row.id) })))
+  const statements = sources.filter(row => row.text && !planned.test(row.text) && !/[?？]$/u.test(row.text))
+  const facts = statements.filter(row => !negative.test(row.text))
+  const confirmed = (kind: string) => usable.some(row => row.kind === kind)
+  const result: EvidenceCondition[] = []
+  const add = (name: string, evidence: readonly { id: string }[], supplied = false, denied = false) => {
+    const ids = [...new Set(evidence.map(row => row.id))]
+    const state = denied ? 'negative' : supplied || ids.length ? 'supported' : incomplete ? 'incomplete' : 'unknown'
+    const bases = ids.flatMap((id) => {
+      const required = new Set([id])
+      for (const member of required) for (const link of usable) {
+        if (link.kind === 'requires' && link.ids[0] === member && link.ids[1]) required.add(link.ids[1])
+      }
+      const groups = usable.filter(link => link.ids.includes(id) && (link.kind.startsWith('joint_')
+        || ['interval', 'compare', 'add', 'split', 'response'].includes(link.kind)))
+      if (!groups.length || usable.some(link => link.kind === 'direct' && link.ids[0] === id)) return [[...required]]
+      return groups.map(link => [...new Set([...required, ...link.ids])])
+    })
+    const distinct = [...new Map(bases.map(basis => [JSON.stringify(basis.toSorted()), basis])).values()]
+    result.push({ target, name, state, supplied, ids: [...new Set(distinct.flat())],
+      ...(distinct.some(group => group.length > 1) ? { bases: distinct } : {}) })
+  }
+  if (plan) {
+    const ages = plan.kind === 'age'
+    const inputs = ages ? shown.filter(row => supports.has(row.id)).map(row => ({ id: String(row.id),
+      text: row.excerpt })) : facts
+    const checks = inputs.map(row => ({ ...row, roles: plan.inspect(row.text) }))
+    const reported = checks.filter(row => row.roles.result)
+    if (reported.length) add('reported result', reported)
+    else {
+      const given = plan.kind === 'age' ? plan.inspect(query, true) : plan.inspect(query)
+      for (const role of ['left', 'right'] as const) add(plan[role], checks.filter(row => row.roles[role]), given[role])
+      if (plan.kind === 'proportional') {
+        const amounts = new Set(checks.filter(row => row.roles.left).map(row => row.id))
+        const restricted = checks.filter(row => plan.scope.test(row.text) && (row.roles.right || !row.roles.left))
+        if (restricted.some(row => !usable.some(link => link.kind === 'matches' && link.ids[0] === row.id
+          && link.ids[1] && amounts.has(link.ids[1])))) add('rule applicability', [])
+      }
+      if (!ages && (price.test(query) || facts.some(row => price.test(row.text)))) {
+        add('unit price', facts.filter(row => price.test(row.text) && baseAmount.test(row.text)), price.test(query) && baseAmount.test(query))
+        add('quantity', facts.filter(row => quantity.test(row.text)), quantity.test(query))
+      }
+    }
+  }
+  if (!plan && age.test(query)) {
+    const ages = facts.filter(row => ageValue.test(row.text))
+    if (/\b(?:moved?|relocated?|settled?)\b|搬|定居/iu.test(query)) {
+      add('age', ages, ageValue.test(query))
+      add('move date or duration', facts.filter(row => /\b(?:moved|settled|relocated|lived)\b|居住|定居|搬/iu.test(row.text)
+        && /\d/u.test(row.text)))
+    } else if (goal.purposes.includes('compare') || /\b(?:difference|older|younger)\b|相差|年龄差/iu.test(query)) {
+      const names = [...query.matchAll(/\b[A-Z][a-z]{1,}\b/gu)].filter(m => m.index > 0).map(m => m[0])
+      const mine = ages.filter(row => /\b(?:I(?:['’]m| am| was| just turned| turned)|my age|mine)\b|我(?:的)?(?:年龄|今年)/iu.test(row.text))
+      const others = ages.filter(row => names.some(name => row.text.includes(name)) || (!names.length && !mine.includes(row)))
+      if (/\b(?:me|my|I)\b|我/iu.test(query)) {
+        add('first person’s age', mine)
+        add('other person’s age', others)
+      } else if (names.length >= 2) {
+        for (const [index, name] of names.entries()) add(`age of person ${index + 1}`, ages.filter(row => row.text.includes(name)))
+      } else if (!confirmed('compare')) add('other person’s age', ages.length >= 2 ? ages : [])
+    }
+  }
+  if (goal.purposes.includes('time') && interval.test(query) && !goal.purposes.some(p => p === 'current' || p === 'exact')) {
+    const dates = facts.filter(row => !/\b(?:the|that) same\b|同一次/iu.test(row.text))
+      .flatMap(row => [...row.text.matchAll(temporal)].map(match => ({ ...row, day: match[0] })))
+    const known = [...query.matchAll(temporal)].length
+    const duration = facts.filter(row => elapsed.test(row.text))
+    if (confirmed('interval') || duration.length) add('event interval', duration.length ? duration : facts)
+    else {
+      add('first event', dates.slice(0, 1), known > 0)
+      add('second event', dates.slice(Math.max(0, 1 - known)), known >= 2)
+    }
+  }
+  if (goal.purposes.includes('preference') && /\b(?:compatible|compatibility|works? with|supports?)\b|兼容|适配/iu.test(query)) {
+    const device = /\b(?:I (?:use|own|have|bought)|my (?:current|existing))\b|我(?:有|用|买)|现有设备/iu
+    add('existing device', facts.filter(row => device.test(row.text)), device.test(query))
+    add('compatibility requirements', facts.filter(row => /\b(?:compatible|requires?|supports?|ports?|connector)\b|兼容|接口/iu.test(row.text)))
+  }
+  if (goal.purposes.includes('collection') && !plan) {
+    const denial = statements.filter(row => negative.test(row.text))
+    if (!facts.length && denial.length && confirmed('direct')) add('explicit denial', denial, false, true)
+    else add('completed events and scope', confirmed('direct') || confirmed('add') ? facts : [])
+  }
+  if (contested.size) add('conflicting subject, role or period', [])
+  if (incomplete) add('remaining sources', [])
+  if (!result.length) {
+    const sufficient = confirmed('direct') || confirmed('compare') || confirmed('response') || confirmed('effective')
+    const name = goal.purposes.includes('compare') ? 'comparison subjects and units' : goal.purposes.includes('time')
+      ? 'event or effective time' : goal.purposes.includes('preference') ? 'first-hand resources or constraints' : 'missing subject or condition'
+    const denial = statements.filter(row => negative.test(row.text))
+    add(name, sufficient ? statements : [], false, sufficient && !!denial.length && !facts.length)
+  }
+  return result
+}
 
 /** Evaluate only attributed relations whose endpoints survived the actual byte selection.
  * @param targets - Goals of the decision, not labels from an unrelated lookup.
  * @param annotations - Settled roles and relations; absence of a label is not a negative fact.
  * @param shown - Excerpts remaining after selection and dependency checks.
  * @param followUp - Optional plan for active local readback. Only delivered premises can close a gap.
+ * @param grouped - Check individual operands against settled sources for this goal.
+ * @param assessed - Task references for later validation against the dispatch receipt.
+ * @param previous - Prior roles with current source and delivery checks already applied.
  * @returns Bounded guidance for the main model, never an inferred answer.
  */
 export function evidenceChecks(targets: readonly MemoryTarget[], annotations: readonly MemoryAnnotation[],
-  shown: readonly MemoryCandidate[], followUp?: string[]): string[] {
+  shown: readonly MemoryCandidate[], followUp?: string[], grouped = false, assessed?: EvidenceCondition[],
+  previous: readonly EvidenceCondition[] = []): string[] {
   const visible = new Set<string>(shown.map(row => row.id))
   const byGoal = Map.groupBy(annotations, entry => entry.target)
   const notes = new Set<string>()
@@ -36,6 +248,20 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
     const has = (kind: string, size = 1) => rows.some(row => row.kind === kind && row.ids.length === size
       && row.ids.every(id => !contested.has(id)))
     const warn = (text: string) => notes.add(`Goal ${i + 1}: ${text}`)
+    if (grouped) {
+      const partial = !!goal.incomplete || (byGoal.get(i) ?? []).some(r => !r.ids.length && r.kind.includes('incomplete'))
+      const requirements = conditions(goal, i, rows, shown, partial)
+      const available = contested.size ? [] : previous.filter(row => row.target === i && row.ids.every(id => visible.has(id)))
+      for (const item of requirements) {
+        const prior = available.find(r => r.name === item.name)
+        const resolved = item.state === 'unknown' && prior && (prior.supplied || prior.ids.length) ? prior : item
+        assessed?.push(resolved)
+        if (answeredByResult(resolved, available)) continue
+        if (resolved.state === 'unknown' || resolved.state === 'incomplete') {
+          needs.add(`goal ${i + 1}: ${item.name} (${resolved.state})`)
+        } else if (resolved.state === 'negative') warn('Explicit negative statement. Verify its scope; silence is not a denial.')
+      }
+    }
     if (followUp) {
       const bound = new Set(rows.flatMap(link => link.ids.length === 2
         && ['matches', 'requires', 'premise', 'effective'].includes(link.kind)
@@ -55,6 +281,9 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
       }
       const partial = goal.incomplete || (byGoal.get(i) ?? []).some(entry => !entry.ids.length)
       const personal = goal.purposes.includes('preference')
+      if (grouped && partial && studyPeriods(goal.text)) {
+        needs.add('documented periods of study; check gaps and overlaps rather than counting every intervening year')
+      }
       const attributed = rows.some(row => row.kind !== 'background' && row.kind !== 'undetermined')
       if (contested.size) needs.add('matching subject, role and effective date')
       if ((!has('direct') && (attributed || has('background') || !shown.length)) || partial || contested.size) {
@@ -94,6 +323,7 @@ export function evidenceChecks(targets: readonly MemoryTarget[], annotations: re
     }
   }
   if (followUp && needs.size) followUp.push(`If still needed, use history_search for ${[...needs].join('; ')}. `
+    + (grouped ? 'Missing records are not evidence of absence. ' : '')
     + 'Use history_read only with readable message IDs returned by search. Stop when supported or no new evidence appears; state unresolved gaps.')
   return [...notes]
 }
@@ -110,7 +340,9 @@ export function answerChecks(targets: readonly MemoryTarget[], shown: readonly M
   const checks: string[] = []
   if (purposes.has('collection')) {
     checks.push('Look for missing members under other names or activities. Count distinct events only for event counts. '
-      + 'Separate personal contributions from group totals and pending actions from completed ones.')
+      + 'Separate pending actions from completed ones.'
+      + (targets.some(t => /\b(?:team|group|shared?|collective)\b|团队|集体|份额/iu.test(t.text))
+        ? ' Separate personal contributions from group totals.' : ''))
   }
   if (purposes.has('current')) {
     checks.push('Use the latest applicable report for the same subject and attribute, preserving estimates as estimates. '

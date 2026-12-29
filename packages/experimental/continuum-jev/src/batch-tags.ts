@@ -21,6 +21,8 @@ interface Judgement {
   readonly taxonomy?: { readonly version: string; readonly sha256: string } | undefined
   readonly rows: readonly Row[]
   readonly role: Role
+  /** Only an additive category route may use a dominant positive when no relative hit survives. */
+  readonly supplement?: boolean
   readonly writeId?: string | undefined
   readonly signal: AbortSignal | undefined
   readonly current: (() => boolean) | undefined
@@ -30,7 +32,7 @@ interface Judgement {
 type Failure = 'provider-error' | 'provider-unavailable' | 'invalidated' | 'privacy-denied' | 'request-budget' | 'persistence-unavailable'
 type Result = { request: JevRequest | null; preparedSeq?: SessionSeq; batches?: never } & (
   | { kind: 'fallback'; reason: Failure; failure: string; httpStatus?: number }
-  | { kind: 'answered'; request: JevRequest; response: JevResponse; assigned: boolean[] }
+  | { kind: 'answered'; request: JevRequest; response: JevResponse; assigned: boolean[]; supplemented?: boolean }
 )
 interface Member extends Judgement {
   readonly policy: NoMatchPolicy
@@ -223,7 +225,7 @@ function at(values: readonly number[], index: number): number {
   return value
 }
 
-function choiceHits(item: JevChoiceBatchResponse['answers'][string], member: Member): boolean[] {
+function choiceHits(item: JevChoiceBatchResponse['answers'][string], member: Member) {
   const { policy } = member
   const support: number[] = []
   let topPair = 0
@@ -235,6 +237,16 @@ function choiceHits(item: JevChoiceBatchResponse['answers'][string], member: Mem
     topPair = Math.max(topPair, positive, negative)
     return Math.log(positive) - Math.log(negative)
   }), policy?.cuts)
+  // A dominant yes/no pair can carry most of the distribution without an extreme log ratio.
+  // Require a unique affirmative lead larger than one uniform share across all paired options.
+  if (member.role === 'query' && member.supplement && !assigned.some(Boolean)) {
+    const winner = support.indexOf(topPair)
+    const other = Object.entries(item.probabilities).filter(([name]) => name !== `t${winner}_yes`)
+    if (winner >= 0 && other.every(([, score]) => topPair - score > 1 / (2 * support.length))) {
+      assigned[winner] = true
+      return { assigned, supplemented: true }
+    }
+  }
   // No-match never participates in the median. Parent tags follow surviving children in the admitter.
   const none = item.probabilities.no_match
   if (policy && none !== undefined && none > topPair) {
@@ -243,20 +255,21 @@ function choiceHits(item: JevChoiceBatchResponse['answers'][string], member: Mem
       if (!protect || at(support, i) < policy.protectAtLeast) assigned[i] = false
     }
   }
-  return assigned
+  return { assigned, supplemented: false }
 }
 
-function answer(output: Output, offset: number, member: Member): { response: JevResponse; assigned: boolean[] } {
+function answer(output: Output, offset: number, member: Member): { response: JevResponse; assigned: boolean[]; supplemented?: boolean } {
   if ('answers' in output) {
     const answers: Record<string, JevChoiceBatchResponse['answers'][string]> = {}
-    const assigned = member.rows.flatMap((_, index) => {
+    const hits = member.rows.map((_, index) => {
       const id = `m${offset + index}`
       const item = output.answers[id]
       if (!item) throw new Error('Missing choice distribution for the validated record')
       answers[id] = item
       return choiceHits(item, member)
     })
-    return { response: { model: output.model, answers, ...(offset === 0 ? { usage: output.usage } : {}) }, assigned }
+    return { response: { model: output.model, answers, ...(offset === 0 ? { usage: output.usage } : {}) },
+      assigned: hits.flatMap(row => row.assigned), ...(hits.some(row => row.supplemented) ? { supplemented: true } : {}) }
   }
   const native = 'scores' in output ? output.scores : undefined
   const { yes, no, positions } = 'jev_scores' in output ? output.jev_scores : {
@@ -434,7 +447,8 @@ async function dispatch(members: Member[]): Promise<void> {
   const checks = members.map(async (m) => {
     const rowOffset = cursor
     cursor += m.rows.length
-    const binding = { batchId, role, candidateIds, tagIds, rowOffset, ...(m.policy ? { policy: m.policy } : { margin }) }
+    const binding = { batchId, role, candidateIds, tagIds, rowOffset, ...(m.policy ? { policy: m.policy } : { margin }),
+      ...(choice && m.supplement && role === 'query' ? { emptyRouteLead: 1 / (2 * tags.length) } : {}) }
     m.request = { providerId: provider.id, model: provider.model, questions: 'questions' in input ? input.questions : {},
       state: 'single' in input ? { protocol: m.policy ? noMatchProtocol : 'systemone_choice_pairs_v1', ...binding, count: rows.length, state: input.state }
         : 'questions' in input ? { protocol: 'systemone_noul_v1', ...binding, count, state: input.state }

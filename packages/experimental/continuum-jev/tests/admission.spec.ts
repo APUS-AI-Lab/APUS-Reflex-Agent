@@ -14,7 +14,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { MockAdapter } from '../../../core/agent-loop/tests/mock-adapter.ts'
-import Jev, { JevDisabledError, JevProviderError, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
+import Jev, { JevDisabledError, JevProviderError, type JevAnswer, type JevRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import ContinuumJevPlugin, {
   admissionBatchSize, admitContinuumMemory, DEFAULT_MEMORY_TAGS, selectContinuumMemory, type ContinuumJev, type ContinuumJevConfig,
 } from '../src/index.ts'
@@ -823,6 +823,119 @@ describe('Continuum Reflex admitter service', () => {
     expect(result.selectedIds).toEqual(['one'])
     expect(provider.calls.map(r => Object.keys(r.questions))).toEqual([['m0']])
   })
+
+  it.each(['distinct', 'weak', 'negative', 'tie', 'strong', 'rank', 'keep', 'hybrid-rank', 'hybrid-keep', 'group', 'group-room'] as const)(
+    'uses only a distinct supported query to supplement an empty category route (%s)', async (mode) => {
+      const group = mode === 'group' || mode === 'group-room'
+      const hybrid = mode.startsWith('hybrid-')
+      const rank = mode.endsWith('rank')
+      const keep = mode.endsWith('keep')
+      const tagsPath = new URL('../config/l1-memory-tags-interface-children.json', import.meta.url).pathname
+      const provider = fake()
+      const tags: string[][] = []
+      const scores: Record<string, number> = {}
+      const [yes, no] = mode === 'distinct' || rank || keep || group ? [0.47, 0.38] : mode === 'weak' ? [0.35, 0.349]
+        : mode === 'negative' ? [0.38, 0.47] : mode === 'tie' ? [0.4, 0.4] : [0.64, 0.001]
+      for (let i = 0; i < 25; i++) {
+        scores[`t${i}_yes`] = i === 5 ? yes : (1 - yes - no) / 96
+        scores[`t${i}_no`] = i === 5 ? no : (1 - yes - no) / 32
+      }
+      const scoreChoiceBatch = vi.fn(async () => ({ model: 'fake-model', usage: { inputTokens: 200, outputTokens: 0 },
+        answers: { m0: { type: 'choice' as const, choice: yes >= no ? 't5_yes' : 't5_no', confidence: Math.max(yes, no),
+          probabilities: scores } } }))
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers = Object.fromEntries(Object.entries(request.questions).map(([id, q]): [string, JevAnswer] => {
+          if (q.type !== 'choice') return [id, { type: 'noul', noul: 0.1 }]
+          const choice = q.instructions?.includes('wallpaper') || (group && (id === 'm0' || id === 'm1')) ? 'drop' : 'keep'
+          const fields = Object.keys(q.criteria)
+          const confidence = q.instructions?.includes('school competition') ? 0.8 : 0.95
+          return [id, { type: 'choice', choice, confidence,
+            probabilities: Object.fromEntries(fields.map(x => [x, x === choice ? confidence : (1 - confidence) / (fields.length - 1)])) }]
+        }))
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const jev = { ...provider, nativeNoulBatch: true, fitsChoiceBatch: () => true, scoreChoiceBatch,
+        providerInfo: () => ({ id: 'fake', model: 'fake-model', endpoint: 'https://fake.invalid' }) }
+      const query = 'Which competitions did I enter?'
+      const direct = candidate('direct', 1, 'I entered the school competition.')
+      const result = await selectContinuumMemory(jev, { ...config, tagsPath, selection: 'rank', evidenceSelection: true,
+        batchTagScoring: true, compactNativeTags: true, singleQuestionTags: true, noMatchTags: true }, {
+        query, targets: [{ text: query, purposes: ['fact'] }], evidencePlan: true,
+        ...(rank ? { rankRows: 1, groupedEvidence: true } : {}), ...(keep ? { retentionLimit: 1, groupedEvidence: true } : {}),
+        ...(group ? { retentionLimit: mode === 'group' ? 2 : 3, groupedEvidence: true, groupLimit: 1 } : {}),
+        candidates: group ? [
+          { ...direct, revision: 1, sourceIdentity: 'school', role: 'user', linked: [{ id: 'partner', kind: 'update', newer: false }] },
+          { ...candidate('partner', 1, 'That was the local relay.'), role: 'user', revision: 1, sourceIdentity: 'relay' },
+        ] : hybrid ? [candidate('stale', 3), direct] : [direct],
+        expandL1: async (categories) => {
+          tags.push([...categories.tags])
+          const extra = categories.tags.length ? [candidate('extra', 0, 'I completed a fencing tournament.'),
+            candidate('noise', 0, 'I replaced the wallpaper.')] : []
+          const l1 = { channel: 'l1', rank: 1 }
+          return { candidates: hybrid ? [...extra.map(row => ({ ...row, routeRanks: [l1] })),
+            { ...direct, routeRanks: [l1, { channel: 'metadata', rank: 1 }] }] : extra,
+          ...(hybrid ? { gateEvidence: { triggered: false, status: 'not-triggered' as const,
+            selectedTagIds: categories.tags, excludedKeys: [] } } : {}),
+          evidence: { status: extra.length ? 'ranked' : 'empty', offered: extra.length, matched: extra.length, compensated: 0, rows: [] } }
+        },
+      })
+      const supported = mode === 'distinct' || mode === 'strong' || rank || keep || group
+      expect(tags).toEqual([supported ? ['library:education-sports'] : []])
+      if (group) {
+        expect(provider.calls[0]?.questions.joint_m0_m1).toBeDefined()
+        expect(result.selectedIds).toEqual(mode === 'group' ? ['direct', 'partner'] : ['direct', 'partner', 'extra'])
+      }
+      expect(result.selectedIds).toContain('direct')
+      expect(result.selectedIds.includes(MemoryId('extra'))).toBe(supported && !rank && !keep && mode !== 'group')
+      expect(result.selectedIds).not.toContain('noise')
+      expect(result.selectedIds).not.toContain('stale')
+      if (mode === 'distinct') expect(result.selectedIds).toEqual(['direct', 'extra'])
+      if (mode === 'strong') expect(result.selectedIds).toEqual(['extra', 'direct'])
+      expect(scoreChoiceBatch).toHaveBeenCalledOnce()
+    })
+
+  it.each(['fact', 'collection', 'rejected', 'exhausted', 'retained', 'disabled'] as const)(
+    'bounds independent category ballots without replacing the primary page (%s)', async (mode) => {
+      const provider = fake()
+      const tagsPath = new URL('../config/l1-memory-tags-interface-children.json', import.meta.url).pathname
+      const query = 'Which competitions did I enter?'
+      const candidates = Array.from({ length: 40 }, (_, i) => candidate(`ordinary-${i}`, 1, `Competition record ${i}.`))
+      const received: string[] = []
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers = Object.fromEntries(Object.entries(request.questions).map(([id, q]): [string, JevAnswer] => {
+          if (q.type !== 'choice') return [id, { type: 'noul', noul: Number(id === 'r5') }]
+          const choice = id === 'm0' ? 'keep' : id !== 'm32' ? 'drop' : mode === 'rejected' ? 'exclude' : 'keep'
+          const confidence = id === 'm0' ? 0.8 : 0.95
+          return [id, { type: 'choice', choice, confidence, probabilities: Object.fromEntries(Object.keys(q.criteria)
+            .map(k => [k, k === choice ? confidence : (1 - confidence) / 2])) }]
+        }))
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const result = await selectContinuumMemory(provider, { ...config, tagsPath, selection: 'rank', evidenceSelection: true,
+        maxRequestBytes: 131072, maxRecallQuestions: mode === 'exhausted' ? 32 : 128 }, {
+        query, candidates, targets: [{ text: query, purposes: [mode === 'collection' ? 'collection' : 'fact'] }],
+        groupedEvidence: true, evidencePlan: true, groupLimit: 0, rankRows: 32, incompleteRange: mode === 'collection',
+        supplementRows: mode === 'disabled' ? 0 : 1, retentionLimit: mode === 'retained' ? 1 : 8,
+        expandL1: async ({ tags }) => {
+          received.push(...tags)
+          const extra = ['meet', 'race'].map(id => ({ ...candidate(id, 0, `I finished the ${id}.`),
+            revision: 1, sourceIdentity: id, role: 'user' as const, routeRanks: [{ channel: 'category', rank: 1 }] }))
+          return { candidates: [...candidates, ...extra], active: true,
+            gateEvidence: { triggered: false, status: 'not-triggered', selectedTagIds: tags, excludedKeys: [] },
+            evidence: { status: 'empty', offered: 0, matched: 0, compensated: 0, rows: [] } }
+        },
+      })
+      expect(received).toEqual(['library:education-sports'])
+      const judged = result.evaluation.questionBindings?.map(b => b.candidateId) ?? []
+      expect(judged.slice(0, 32)).toEqual(candidates.slice(0, 32).map(row => row.id))
+      const extra = !['disabled', 'exhausted', 'retained'].includes(mode)
+      expect(judged.slice(32)).toEqual(extra ? ['meet'] : [])
+      expect(result.selectedIds).toEqual(extra && mode !== 'rejected' ? ['ordinary-0', 'meet'] : ['ordinary-0'])
+      expect(result.evaluation.unscoredIds).toContain('race')
+      expect(result.evaluation.annotations).toContainEqual({ target: 0, kind: 'range-incomplete', ids: [] })
+    })
 
   it('admits a valid empty classification, not the winning option, and never retries missing scores', async () => {
     const provider = fake()

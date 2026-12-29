@@ -40,7 +40,7 @@ kind: "package-library"
 | client→server | `initialize` | `InitializeParams` → `InitializeResult` |
 | client→server | `session/prompt` | `SessionPromptParams` → `SessionPromptResult`（入队回执；不确认持久化 flush） |
 | client→server | `session/cancel` | `SessionCancelParams` → `SessionCancelResult`（结算确认） |
-| client→server | `debug/session/replay-history` | `DebugHistoryReplayParams` → `DebugHistoryReplayResult`（仅在创建 Session 时重放记录历史；需要 `debugHistoryReplay`，可选参数 `historyReplayConcurrency` 还需要 `replay-concurrency-v1`） |
+| client→server | `debug/session/replay-history` | `DebugHistoryReplayParams` → `DebugHistoryReplayResult`（仅在创建 Session 时重放记录历史；需要 `debugHistoryReplay`，可选参数 `historyReplayConcurrency` 还需要 `replay-concurrency-v1`） | 声明 `history-seed-v1` 的服务会在成功的回放结果中返回 `receiptSeq`，即持久化回执本身的序号，可用作新分支的 `sourceThroughSeq`。
 | client→server | `session/release` | `SessionReleaseParams` → `SessionReleaseResult`（持久会话释放；需要 `session-release/v1`） |
 | client→server | `session/dispatches` | `SessionDispatchesParams` → `SessionDispatchesResult`（已记录的派发事实；需要 `request-view/dispatch-v1`） |
 | client→server | `session/request-view` | `SessionRequestViewParams` → `SessionRequestViewResult`（一次派发重建后的模型输入；需要 `request-view/dispatch-v1`） |
@@ -53,6 +53,8 @@ kind: "package-library"
 `HarnessSdkRequestMap` 与 `HarnessSdkNotificationMap` 按方法名索引这些结构；包根与传输一起导出它们。
 
 `DebugHistoryReplayParams` 携带进程内 `replayId`、目标 `sessionId`、有序来源消息和可选创建设置。`DebugHistoryReplayResult` 报告来源与准入计数、原文／索引持久化、历史模式，以及独立当前 query 是否可继续。运行时授权与失败关闭行为由 [SDK server](../server/README.zh.md#debug-history-replay) 定义。运行时声明 `history-reuse-v1` 时，可选 `settledReuse` 提供独立的 `sourceSessionId`、`sourceReplayId`，并选择持久化回执序号 `sourceThroughSeq` 或截至旧成功回执的连续原生 `sourceEvents`。服务端先核对消息、时间线、身份和提问前边界，再重新绑定已结算记忆证据。旧答案、工具结果、评分和索引确认不能冒充新执行事实。
+
+只有显式传入 `historySnapshot: true` 才请求 `history-snapshot-v1`。单独提交历史时，成功回执中的 `snapshotId` 标识只读基线；分支用来源的 `sourceThroughSeq` 和两个来源编号引用该基线。客户端须在提问前核对 `snapshotId` 一致，并在 `session/prompt` 传入 `historySnapshotId`，防止重启后误建空会话。普通回放省略此选项，不创建快照。
 
 ### 载荷语义
 

@@ -673,6 +673,11 @@ export interface WorkEvidence {
   readonly preparedSeq?: SessionSeq
 }
 
+/** Live pair probabilities accompany a work ballot only until its authorized dispatch. */
+export interface WorkJudgement extends WorkEvidence {
+  readonly strengths?: Readonly<Record<string, number>>
+}
+
 /** One bounded request-history projection, including whether its capacity was proven before dispatch. */
 export interface HistoryProjectionEventData {
   /** Work classification is not a long-term ranking. Prepared means durable intent, never delivery. */

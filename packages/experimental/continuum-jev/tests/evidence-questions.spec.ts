@@ -103,6 +103,20 @@ it.each([
   expect(Object.keys(request.questions).some(key => /_(?:add|includes|average|interval)/u.test(key))).toBe(false)
 })
 
+it.each([
+  ['How much commission did I earn?', 'fact', 'applicable rate'],
+  ['How many days between my two visits?', 'time', 'both event endpoints'],
+  ['How many repairs were completed?', 'collection', 'complete set'],
+  ['Which seat would suit me?', 'preference', 'first-hand'],
+])('distinguishes a prerequisite from the whole answer in grouped replay: %s', (text, purpose, criterion) => {
+  const rows = [{ id: MemoryId('item'), label: 'fact', score: 1, tags: [], excerpt: 'I paid $44.' }]
+  const goal = { text, purposes: [purpose] }
+  const active = evidenceQuestions(rows, [goal], 1, true, false, true)
+  expect(active.questions.q0_direct0?.instructions).toContain(criterion)
+  expect(active.questions.q0_supplement0?.instructions).toContain('not the complete answer')
+  expect(Object.keys(active.questions)).toEqual(Object.keys(evidenceQuestions(rows, [goal], 1, true, false).questions))
+})
+
 it('retains the original goal and role questions without supplemental cues', () => {
   const goal = directionQuestions('How many applicants do we have now?', 500, 16, false)
   expect(Object.keys(goal.request.questions)).toContain('n0_0')
