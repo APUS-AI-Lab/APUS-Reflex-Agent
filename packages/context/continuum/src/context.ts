@@ -9,11 +9,13 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { SessionSeq, RequestHistory, Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { WorkJudgement } from './persistence.ts'
 import type { ContinuumRequestHistory, WorkPlan } from './request-history.ts'
-import { prepareWork, workRows, applyWorkAnswers, taskProgress, type WorkSettings } from './work-context.ts'
+import { evidenceJudgement, type EvidenceBatch, type EvidenceClocks, type EvidenceSelection } from './evidence-use.ts'
+import { prepareWork, workRows, applyWorkAnswers, reuseHistoryAnswers, taskProgress, type WorkSettings } from './work-context.ts'
 import { localReadbacks, memorySources, messageText, type VerifiedReadbacks } from './memory-sources.ts'
 import { ReferenceDirectory, relativeCalendar, type ReferenceHint } from './reference-directory.ts'
 import { rangeLinks, userIntervals } from './personal-context.ts'
 import { categoryLeads, datedEventCue, evidenceTerms, searchSubject, sourceGroup } from './evidence-recall.ts'
+import { mergeRecallPage, recallOverlap } from './recall-overlap.ts'
 import { historyDisabled } from './round-history.ts'
 import { matchesAssistantSource, observeAssistantSources } from './source-excerpt.ts'
 // Type-only import: registers the `goal` Session projection state this reader consults.
@@ -88,7 +90,7 @@ export interface ContinuumRecallQuery {
   readonly source: MemoryRecallQuerySource
 }
 
-/** Query costs the work judge may adjust without changing permission, ranking depth or transport limits. */
+/** Selection and retrieval costs Jev may adjust within host limits, without changing permissions. */
 export type RecallBudgetKey = 'maxExcerptBytes' | 'maxTotalBytes' | 'lookupLimit' | 'maxSourceReads' | 'maxQueryPairs'
   | 'maxHistoryLookupSteps' | 'memorySearchLimit' | 'maxStalledLookups' | 'maxRefs' | 'maxBytes' | 'maxEvidenceGroups'
   | 'maxGroupMembers' | 'maxGroupBytes' | 'maxLinkDepth' | 'maxPointQuestions' | 'maxScanRefs' | 'maxRankRows' | 'maxDeliveryRows'
@@ -121,7 +123,7 @@ interface EvidencePlanSettings {
 export interface ContinuumMemoryContextConfig extends MemoryRetrievalConfig {
   /** Opt-in request projection and bounded evidence routing. */
   readonly evidencePlan?: EvidencePlanSettings | undefined
-  /** Only nonconstant ranges participate in a work decision. */
+  /** Only nonconstant ranges participate in the corresponding budget decision. */
   readonly recallBudgets?: RecallBudgets | undefined
   /** Per-session lookup ceiling, shared with the replay tool guard. */
   readonly lookupStepLimits?: WeakMap<Session, { readonly maxHistoryLookupSteps: number; readonly maxStalledLookups: number }> | undefined
@@ -329,6 +331,8 @@ export interface ContinuumMemorySelector {
    * @returns Bound classifications or no usable judgement.
    */
   judgeWork?(agent: Agent, input: {
+    /** Separate per-turn judgements. The recall budget sees the query and usage, never the other lanes' rows. */
+    readonly lane?: 'recent' | 'task' | 'recall' | 'goal' | 'relation'
     readonly query: string
     readonly rows: readonly {
       readonly ids: readonly string[]
@@ -613,8 +617,8 @@ export function installContinuumMemoryContext(
 }
 
 type RecallHistory = RequestHistory & Partial<Pick<ContinuumRequestHistory,
-  'preview' | 'historyBudget' | 'prepareWorkBatch' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
-  | 'replacesPriorRecall' | 'delivered' | 'deliveredChoices' | 'deliveredReadbacks' | 'recentSource' | 'olderEvidence'>>
+  'preview' | 'historyBudget' | 'prepareWorkBatch' | 'bindRecent' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
+  | 'coveringRecall' | 'retainedRecallRows' | 'replacesPriorRecall' | 'delivered' | 'deliveredChoices' | 'deliveredReadbacks' | 'olderEvidence' | 'prepareEvidence' | 'collectsEvidence'>>
 
 /**
  * Install the lifecycle-aware consumer. The controller owns switch state,
@@ -753,6 +757,7 @@ export function installContinuumMemoryControllerContext(
     return next()
   })
   interface Continuation {
+    readonly evidence?: Omit<EvidenceBatch, 'rows'> | undefined
     readonly queryKey: string
     readonly limit: number
     readonly returned?: { readonly callId: ToolCallId; readonly limit: number; readonly text: string }
@@ -764,6 +769,9 @@ export function installContinuumMemoryControllerContext(
     readonly current: () => boolean
     readonly snapshot?: () => Promise<boolean>
   }
+  const nextEvidence = (evidence: Continuation['evidence'], rows: readonly MemoryCandidate[], receipt: string) => evidence && ({
+    ...evidence, related: [...evidence.related ?? [], ...rows.map(row => ({ row, receipt }))],
+  })
   const lookups = new WeakMap<Session, {
     turn: number
     step: number
@@ -860,9 +868,11 @@ export function installContinuumMemoryControllerContext(
           if (!visible.size || page.dependencies.some(({ ids }) => ids[0] && visible.has(ids[0])
             && pending.some(row => row.id === ids[1]))) throw new Error('The complete evidence group does not fit on this page.')
           const text = rendered.text + (pending.length ? suffix : '')
-          history.guardLookup(agent.session, callId, page.current, page.calls, page.recall, text)
+          history.guardLookup(agent.session, callId, page.current, page.calls, page.recall, text, [], [], [],
+            page.evidence && { ...page.evidence, rows: rendered.candidates })
           window.pages.set(args.cursor, { ...page, rows: [], dependencies: [], returned: { callId, limit, text } })
-          if (pending.length) window.pages.set(next, { ...page, rows: pending, calls: [...page.calls, callId], limit: count })
+          if (pending.length) window.pages.set(next, { ...page, rows: pending, calls: [...page.calls, callId], limit: count,
+            evidence: nextEvidence(page.evidence, rendered.candidates, `call:${callId}`) })
           return text
         }
         if (window.seen.has(fingerprint)) throw new Error('This question has already been searched.')
@@ -892,6 +902,7 @@ export function installContinuumMemoryControllerContext(
     const note = recallNote(ctx, agent, turn, step, query, composition)
     const history = ctx.get('requestHistory') as RecallHistory | undefined
     history?.bindWork?.(agent.session)
+    history?.bindRecent?.(agent.session)
     if (decision.kind === 'reject') { note.decide('step-rejected'); return decision }
     if (!query) { note.decide('no-query'); return decision }
     const session = agent.session
@@ -913,39 +924,46 @@ export function installContinuumMemoryControllerContext(
     nextWork.delete(session)
     const priorWork = pending && pending.turn === turn && pending.step === step && pending.message === message && pending.current()
       ? pending.choices : undefined
-    const groupChoice = priorWork && Object.fromEntries(Object.entries(priorWork)
-      .filter(([key]) => ['maxEvidenceGroups', 'maxGroupMembers', 'maxGroupBytes'].includes(key)))
-    let settings = stepSettings(session, groupChoice, priorWork)
+    const settings = stepSettings(session, undefined, priorWork)
+    const separate = config.evidencePlan?.mode === 'active'
     const work = settings.workContext
     let notice: UserMessage | undefined
     let preparedWork: WorkPlan | undefined
     const position = { turn, step }
-    if (work && work.mode !== 'off' && history?.bindWork && config.workAllowed?.(agent)
-      && (step > 1 || decision.messages.length) && !historyDisabled(query.text) && knownThrough(query.text) === undefined) {
-      const state = ctx.get('sessionProjections')?.stateOf(agent.session, 'continuumWork')
-      if (!state) throw new Error('Work selection requires Session projections')
-      const current = () => active && !signal.aborted && config.workAllowed?.(agent) === true
-      const native = agent.session.deriveMessages()
-      const prepared = prepareWork(state, native, work, position, current)
-      const older = work.mode === 'active' ? history.olderEvidence?.(session, native, position, work) ?? [] : []
-      const replaced = new Set(older.map(group => group.ids[0]))
-      const plan = { ...prepared, shadow: work.mode === 'shadow',
-        groups: older.length ? [...older, ...prepared.groups.filter(group => !replaced.has(group.ids[0]))] : prepared.groups }
-      history.bindWork(agent.session, plan)
-      preparedWork = plan
+    const current = () => active && !signal.aborted && config.workAllowed?.(agent) === true
+    const independent = separate && !!history?.bindRecent
+    // Keep the historical profile stable even when the task shrinks, expires or has no projection.
+    const historySettings = independent && config.workContext
+      ? { ...config.workContext, mode: 'active' as const, longTaskEvidence: false } : undefined
+    let recentPlan: WorkPlan = { ...position, current, groups: [] }
+    if (independent) history.bindRecent?.(session, recentPlan)
+    const native = work && (independent || work.mode !== 'off') ? session.deriveMessages() : []
+    const choose = async (lane: 'task' | 'recent' | 'recall') => {
+      const recent = lane === 'recent'
+      const budgetOnly = lane === 'recall'
+      if (!work || !history || !current() || !(step > 1 || decision.messages.length)
+        || historyDisabled(query.text) || knownThrough(query.text) !== undefined
+        || (recent && !independent) || (budgetOnly && !config.recallBudgets)
+        || ((lane === 'task' || !independent) && (work.mode === 'off' || !history.bindWork))) return
+      const state = lane === 'task' ? ctx.get('sessionProjections')?.stateOf(session, 'continuumWork') : undefined
+      if (lane === 'task' && !state) throw new Error('Work selection requires Session projections')
+      const older = recent ? history.olderEvidence?.(session, native, position, historySettings) ?? [] : []
+      const liveIds = independent && state ? new Set([...state.refs, ...state.chain?.flatMap(group => group.refs) ?? []]
+        .filter(ref => ref.turn === turn).map(ref => ref.id)) : undefined
+      const prepared = state && prepareWork(state, native, work, position, current)
+      const plan: WorkPlan = prepared
+        ? { ...prepared, shadow: work.mode === 'shadow', groups: liveIds
+          ? prepared.groups.filter(g => g.ids.every(id => liveIds.has(id))) : prepared.groups }
+        : { ...position, current, groups: older }
       const selector = selectorOf()
       const controller = controllerOf(agent)
       const ticket = controller?.beginRead(principalOf(agent))
-      if (controller && ticket && selector?.judgeWork && history.prepareWorkBatch && plan.groups.length) {
+      if (controller && ticket && selector?.judgeWork && history.prepareWorkBatch && (budgetOnly || plan.groups.length)) {
         const valid = readGuard(controller, ticket, () => current() && older.every(group => group.readEvidence?.())
           && sameService(selector, selectorOf()) && controller === controllerOf(agent), principalOf, agent)
-        // Imported exchanges compete as history, never as new task operations.
         const progress = config.lookupProgress?.get(session)
-        const liveIds = (progress || config.evidencePlan?.groupedEvidence) && config.evidencePlan?.mode === 'active' && !plan.shadow
-          ? new Set(state.refs.filter(ref => ref.turn === turn).map(ref => ref.id)) : undefined
-        const candidates = liveIds
-          ? { ...plan, groups: plan.groups.filter(g => g.readEvidence || g.ids.every(id => liveIds.has(id))) } : plan
-        const quotes = workRows(candidates, native, work.maxBytes - Buffer.byteLength(query.text), query.text)
+        const bytes = recent ? historySettings?.maxBytes ?? work.maxBytes : work.maxBytes
+        const quotes = workRows(plan, native, bytes - Buffer.byteLength(query.text), query.text)
         const originals = new Map<string, MemoryRecord>()
         if (quotes.some(row => row.replayRound)) {
           const users = memorySources(session).users
@@ -957,7 +975,7 @@ export function installContinuumMemoryControllerContext(
           }
         }
         const directory = settings.evidencePlan?.groupedEvidence && originals.size
-          ? directoryOf(session, [...originals.values()]) : undefined
+          ? directoryOf(session, [...originals.values()], true) : undefined
         const rows = quotes.map((row) => {
           const record = row.replayRound && originals.get(row.ids[0] ?? '')
           if (!record) return row
@@ -971,29 +989,30 @@ export function installContinuumMemoryControllerContext(
           return { ...row, id: record.id, origin: { group, position: time.messageIndex }, facets, date,
             ...(indexed ? { references: indexed.references } : {}) }
         })
-        const ranges = !plan.shadow && message && ticket.principal.scopes.length && controller.state().mode === 'active'
+        const ranges = !recent && (work.mode === 'active' || (independent && budgetOnly)) && message && ticket.principal.scopes.length && controller.state().mode === 'active'
           && selector.runtimeConfiguration?.().mode === 'active' ? config.recallBudgets : undefined
         const usage = ranges && usageFor(session, turn)
-        let historyBudget = plan.shadow ? undefined : history.historyBudget
+        let historyBudget = budgetOnly || plan.shadow || (separate && !recent) ? undefined : history.historyBudget
         const optional: Partial<Record<RecallBudgetKey, NonNullable<RecallBudgets[RecallBudgetKey]>>> = {}
-        if (ranges && rows.length && valid()) {
+        if ((ranges || historyBudget) && (rows.length || budgetOnly) && valid()) {
           const meter = ctx.get('tokenMeter')
           let remaining = historyBudget?.min ?? 0
           for (const row of native) {
             if (remaining < 0 || !historyBudget) break
             remaining -= meter?.estimateMessage(row) ?? estimateMessage(row)
           }
-          // A partial work batch cannot tell whether an omitted group is safe to drop from history.
+          // A partial ballot cannot tell whether an omitted group is safe to drop from history.
           if (remaining >= 0 || rows.length < plan.groups.length) historyBudget = undefined
           const records = controller.authorizedCorpus(ticket)?.length ?? 0
-          for (const key of Object.keys(ranges) as RecallBudgetKey[]) {
-            const range = ranges[key]
+          for (const key of Object.keys(ranges ?? {}) as RecallBudgetKey[]) {
+            if (budgetOnly === (key === 'maxRefs' || key === 'maxBytes')) continue
+            const range = ranges?.[key]
             if (!range || range.min === range.max) continue
             if (['maxEvidenceGroups', 'maxGroupMembers', 'maxGroupBytes', 'maxLinkDepth', 'maxPointQuestions',
               'maxScanRefs', 'maxRankRows', 'maxDeliveryRows'].includes(key)) {
               if (!settings.evidencePlan?.groupedEvidence || (records < 2 && rows.length < 2)) continue
             } else if (key === 'maxRefs') {
-              if (state.refs.length <= range.min) continue
+              if (!state || state.refs.length <= range.min) continue
             } else if (key === 'maxBytes') {
               if (rows.length === plan.groups.length
                 && rows.reduce((bytes, row) => bytes + Buffer.byteLength(row.text), Buffer.byteLength(query.text)) <= range.min) continue
@@ -1012,7 +1031,9 @@ export function installContinuumMemoryControllerContext(
             optional[key] = ceiling < range.max ? { min: range.min, base: Math.min(range.base, ceiling), max: ceiling } : range
           }
         }
-        const answer = rows.length && valid() ? await selector.judgeWork(agent, {
+        const requested = !!(budgetOnly ? Object.keys(optional).length : rows.length) && valid()
+        const answer = requested ? await selector.judgeWork(agent, {
+          lane,
           query: query.text, rows, current: valid, owner: controller,
           groupLimit: disabledFeatures.has('historyGroups') ? 0 : settings.evidencePlan?.groupedEvidence
             ? Math.min(settings.evidencePlan.pointBudget ?? Infinity, settings.evidencePlan.groupLimit ?? Infinity) : undefined,
@@ -1025,27 +1046,73 @@ export function installContinuumMemoryControllerContext(
           revision: JSON.stringify([ticket.generation, ticket.principal,
             ctx.get('sessionProjections')?.stateOf(agent.session, 'goal')?.current?.goal.revision]),
           prepare: evidence => valid() ? history.prepareWorkBatch?.(agent.session, plan, evidence) : undefined,
-        }, signal) : undefined
+        }, signal).catch((error: unknown) => {
+          signal.throwIfAborted()
+          if (!independent || lane !== 'task') throw error
+          // The provider owns shared stop decisions. Discard only this optional judgement, without retrying it.
+          ctx.logger.warn('Continuum: task judgement failed; no task additions for this step.')
+          return undefined
+        }) : undefined
+        if (independent && lane === 'task' && requested && (!answer || !valid())) return
+        if (budgetOnly) {
+          if (answer?.applied && valid() && spent.get(session) === usage) return { choices: answer.recallChoices }
+          return
+        }
         if (answer && valid()) {
-          if (answer.applied && !plan.shadow) {
-            if (message && usage && spent.get(session) === usage && answer.recallChoices) {
-              const choices = answer.recallChoices
-              settings = stepSettings(session, choices, priorWork)
-              // The current quotes have already been sent. Only the next step of this input can use their new limits.
-              if (choices.maxRefs || choices.maxBytes || choices.maxEvidenceGroups || choices.maxGroupMembers || choices.maxGroupBytes) {
-                nextWork.set(session, { turn, step: step + 1, message, current: valid, choices })
-              }
-            }
-            let bound: WorkPlan = { ...plan, current: valid, budgetChoice: answer.budgetChoice }
-            for (const previous of answer.reused ?? []) bound = applyWorkAnswers(bound, previous, false).plan
-            const update = applyWorkAnswers(bound, answer.evidence, work.advice && !answer.reused?.includes(answer.evidence))
-            preparedWork = update.plan
-            history.bindWork(agent.session, update.plan)
-            notice = update.notice
-          } else history.bindWork(agent.session, { ...plan, evidence: answer.evidence, current: valid })
+          if (!answer.applied || plan.shadow) return { plan: { ...plan, evidence: answer.evidence, current: valid } }
+          if (!recent && message && usage && spent.get(session) === usage && answer.recallChoices) {
+            const choices = answer.recallChoices
+            if (choices.maxRefs || choices.maxBytes) nextWork.set(session, { turn, step: step + 1, message, current: valid, choices })
+          }
+          let bound: WorkPlan = { ...plan, current: valid, budgetChoice: answer.budgetChoice }
+          for (const previous of answer.reused ?? []) {
+            bound = recent ? reuseHistoryAnswers(bound, previous, rows) : applyWorkAnswers(bound, previous, false).plan
+          }
+          if (recent && answer.reused?.includes(answer.evidence)) return { plan: bound }
+          const update = applyWorkAnswers(bound, answer.evidence, !recent && work.advice && !answer.reused?.includes(answer.evidence))
+          return { ...update, choices: answer.recallChoices }
         }
       }
+      if (!budgetOnly) return { plan }
     }
+    const taskSelection = choose('task')
+    const recentSelection = choose('recent')
+    const bindTask = (task: Awaited<typeof taskSelection>) => {
+      if (task?.plan?.current()) {
+        preparedWork = task.plan
+        history?.bindWork?.(session, task.plan)
+        notice = 'notice' in task ? task.notice : undefined
+      }
+    }
+    let bound = false
+    const delivery = async () => {
+      if (bound) return
+      const recent = await recentSelection
+      signal.throwIfAborted()
+      if (recent?.plan) {
+        recentPlan = recent.plan
+        history?.bindRecent?.(session, recentPlan)
+      }
+      if (!independent) bindTask(await taskSelection)
+      bound = true
+    }
+    const recall = async () => {
+      const budget = await choose('recall')
+      const limits = stepSettings(session, budget?.choices)
+      return memorySearch(limits, query.text, agent, turn, step, signal, {
+        kind: 'automatic', composition, note, decision, messages, source: query.source, target,
+        blocked: window?.turn === turn && (window.stopped || window.exhausted === true), delivery,
+      })
+    }
+    const pendingRecall = recall()
+    const [result, task] = await Promise.all([pendingRecall, taskSelection, recentSelection]).catch(async (error: unknown) => {
+      await Promise.allSettled([pendingRecall, taskSelection, recentSelection])
+      throw error
+    })
+    if (result?.kind === 'reject') return result
+    signal.throwIfAborted()
+    await delivery()
+    if (independent) bindTask(task)
     if (!notice && work?.advice && preparedWork && history?.bindWork && config.evidencePlan?.mode === 'active') {
       const progress = taskProgress(preparedWork)
       if (progress) {
@@ -1054,11 +1121,6 @@ export function installContinuumMemoryControllerContext(
         notice = progress.notice
       }
     }
-    const result = await memorySearch(settings, query.text, agent, turn, step, signal, {
-      kind: 'automatic', composition, note, decision, messages, source: query.source, target,
-      blocked: window?.turn === turn && (window.stopped || window.exhausted === true),
-    })
-    if (result?.kind === 'reject') return result
     if (result && work?.advice && work.mode === 'active' && preparedWork && config.verifyLesson && history?.bindWork
       && result.message.source.kind === 'continuum-memory' && preparedWork.current()) {
       const controller = controllerOf(agent)
@@ -1084,29 +1146,45 @@ export function installContinuumMemoryControllerContext(
       }
     }
     const appended = [...notice ? [notice] : [], ...result ? [result.message] : []]
-    if (message && work?.mode === 'active' && preparedWork?.current() && history?.preview && history.bindWork
-      && config.evidencePlan?.mode === 'active' && !disabledFeatures.has('calendar') && memorySources(session).users.size) {
+    let clocks: EvidenceClocks | undefined
+    const dateSettings = historySettings ?? (work?.mode === 'active' && preparedWork?.current() ? work : undefined)
+    if (message && dateSettings && current() && history?.preview && !historyDisabled(query.text)
+      && knownThrough(query.text) === undefined && separate && !disabledFeatures.has('calendar') && memorySources(session).users.size) {
       const controller = controllerOf(agent)
       const ticket = controller?.beginRead(principalOf(agent))
       if (controller && ticket) {
-        const current = readGuard(controller, ticket, () => active && config.workAllowed?.(agent) === true
-          && sameService(controllerOf(agent), controller), principalOf, agent)
+        const dated = readGuard(controller, ticket, () => current() && sameService(controllerOf(agent), controller), principalOf, agent)
         const corpus = controller.authorizedCorpus(ticket)
-        if (corpus?.some(record => record.sourceTimes?.length) && current()) {
-          const view = history.preview(session, session.deriveMessages(), position, [...decision.messages, ...appended])
-          const dates = sourceClocks(session, view, message, query.text, corpus, work, current)
+        if (history.collectsEvidence && corpus && dated()) {
+          clocks = { corpus, current: (records) => {
+            const visible = dated() && controller.authorizedCorpus(ticket)
+            if (!visible) return false
+            const resolve = visibleRecords(visible)
+            return records.every(record => resolve(record) !== undefined)
+          } }
+        }
+        if (corpus?.some(record => record.sourceTimes?.length) && dated()) {
+          const view = history.preview(session, session.deriveMessages(), position, [...decision.messages, ...appended], true)
+          const dates = sourceClocks(session, view, message, query.text, corpus, dateSettings, dated)
           if (dates) {
-            history.bindWork(session, { ...preparedWork, dates })
+            if (independent) history.bindRecent?.(session, { ...recentPlan, dates })
+            else if (preparedWork) history.bindWork?.(session, { ...preparedWork, dates })
             appended.push(dates.note)
           }
         }
       }
+    }
+    if (independent && message && work && history.prepareEvidence
+      && !historyDisabled(query.text) && knownThrough(query.text) === undefined) {
+      const note = history.prepareEvidence(session, position, message, [...decision.messages, ...appended], work, clocks)
+      if (note) appended.push(note)
     }
     return appended.length ? { ...decision, messages: [...decision.messages, ...appended] } : decision
   })
 
   type SearchOrigin = {
     kind: 'automatic'
+    delivery: () => Promise<void>
     target: string
     blocked: boolean
     composition: RecallQueryComposition
@@ -1181,9 +1259,10 @@ export function installContinuumMemoryControllerContext(
       const canRead = readGuard(controller, ticket, () => isActive()
         && (!lookup || lookups.get(agent.session) === lookup.window), principalOf, agent)
       const stillAuthorized = () => !lookup?.window.stopped && canRead()
-      const guardCurrent = (id: string, required: readonly string[] = [], historical?: () => boolean, premises: string[] = []) => {
+      const guardCurrent = (id: string, required: readonly string[] = [], historical?: () => boolean, premises: string[] = [],
+        selection?: EvidenceSelection, coverage?: Pick<EvidenceSelection, 'message' | 'rows'>) => {
         if ((enforce || config.evidenceRecall) && history !== undefined && typeof history.guardRecall === 'function') {
-          history.guardRecall(agent.session, id, required, { turn, step, premises,
+          history.guardRecall(agent.session, id, required, { turn, step, premises, selection, coverage,
             ...(config.evidenceRecall ? { isCurrent: stillAuthorized } : {}), ...(historical ? { historical } : {}) })
         }
       }
@@ -1305,7 +1384,7 @@ export function installContinuumMemoryControllerContext(
       const qualifies: { call?: ToolCallId; recall?: string; included: boolean }[] = []
       const guardLookup = (selected: readonly MemoryRecord[], result = noEvidence,
         requiredCalls: readonly ToolCallId[] = [], requiredRecall?: string, premises: readonly string[] = [],
-        users: readonly string[] = []) => {
+        users: readonly string[] = [], selection?: EvidenceBatch) => {
         if (!lookup) return
         history?.guardLookup?.(agent.session, lookup.callId, () => {
           if (!canRead() || !sameService(selectorOf(), selector) || controllerOf(agent) !== controller) return false
@@ -1314,7 +1393,7 @@ export function installContinuumMemoryControllerContext(
           if (!selected.length) return true
           const resolve = visibleRecords(corpus)
           return selected.every(record => resolve(record) !== undefined)
-        }, requiredCalls, requiredRecall, result, qualifies, premises, users)
+        }, requiredCalls, requiredRecall, result, qualifies, premises, users, selection)
       }
       const pendingReads = [
         Promise.resolve(hybrid?.beginHybridRecall(agent, ticket, query.text, turn, step, signal, sources, config.maxExcerptBytes)),
@@ -1379,20 +1458,57 @@ export function installContinuumMemoryControllerContext(
           }
         }
       }
-      // A record whose text the request already carries is not injected again; the rest keep their order.
       if (auto && history?.preview && config.evidenceCoverageMode === 'active') {
-        // The preview is read-only. Index already admitted sources before the coverage pass.
+        // Index admitted sources without consulting the pending selections.
         // oxlint-disable-next-line typescript/no-deprecated
         observeAssistantSources(agent.session, agent.session.snapshotEvents())
       }
       const guardedHistory = config.evidencePlan?.mode === 'active'
-      const projectedTools = new Set<string>()
-      const existingMessages = auto
-        ? recallComparisonMessages(ctx, agent.session, auto.decision, auto.messages, { turn, step }, guardedHistory, projectedTools)
+      const lateMerge = auto && (guardedHistory || config.workContext?.mode === 'active')
+      const remainders = new Map<string, { row: MemoryCandidate; required: string[] }>()
+      const deliverySources = () => {
+        const view = auto && history?.preview?.(agent.session, agent.session.deriveMessages(), { turn, step },
+          auto.decision.kind === 'enter' ? auto.decision.messages : [])
+        const visible = new Map<string, Message>(view?.map(m => [m.id, m]))
+        const sources = memorySources(agent.session).positions
+        const quotes = new Map<SessionSeq, { id: string; row: MemoryCandidate }[]>()
+        for (const item of history?.retainedRecallRows?.(agent.session, visible) ?? []) {
+          const [ref] = item.row.record.sourceRefs
+          if (ref.sessionId !== agent.session.id || item.row.record.sourceRefs.length !== 1) continue
+          const bucket = quotes.get(ref.eventSeq) ?? []
+          bucket.push(item)
+          quotes.set(ref.eventSeq, bucket)
+        }
+        return (row: MemoryCandidate) => {
+          const [ref] = row.record.sourceRefs
+          if (!row.excerpt) return
+          const retained = history?.coveringRecall?.(agent.session, visible, row)
+          if (retained) return retained
+          if (row.record.sourceRefs.length !== 1 || ref.sessionId !== agent.session.id) return
+          const source = sources.get(ref.eventSeq)?.message
+          if (!source || (source.role === 'tool' && source.isError)) return
+          const text = messageText(source.content)
+          if (isDeepStrictEqual(source, visible.get(source.id)) && text.includes(row.excerpt)) return source.id
+          if (!config.evidenceRecall || !history?.guardRecall || prefix) return
+          const intervals = quotes.get(ref.eventSeq) ?? []
+          const read = readFor(row.record)
+          const prior = read && visible.get(read.messageId)
+          const overlap = recallOverlap(row, text, read && prior?.role === 'tool' && !prior.isError
+            ? [...intervals, { id: read.messageId, row: { ...row, excerptStart: read.start, excerptEnd: read.end,
+              excerpt: text.slice(read.start, read.end) } }] : intervals)
+          if (!overlap?.remainder) return overlap?.id
+          remainders.set(row.id, { row: overlap.remainder, required: overlap.required ?? [overlap.id] })
+        }
+      }
+      const deliveryRow = (row: MemoryCandidate) => remainders.get(row.id)?.row ?? row
+      const dependenciesOf = (rows: readonly MemoryCandidate[]) => rows.flatMap(row => remainders.get(row.id)?.required ?? [])
+      const existingMessages = lateMerge ? [...(auto.decision.kind === 'enter' ? auto.decision.messages : []), ...auto.messages]
+        .filter(row => row.source.kind === 'user') : auto
+        ? recallComparisonMessages(ctx, agent.session, auto.decision, auto.messages, { turn, step }, guardedHistory)
         : guardedHistory && config.evidencePlan.groupedEvidence && !prefix && history?.delivered
           ? agent.session.deriveMessages().filter((m): m is UserMessage => m.role === 'user' && m.source.kind === 'user'
             && !!history.delivered?.(agent.session, `user:${m.id}`)) : []
-      const users = guardedHistory ? memorySources(agent.session).users : undefined
+      const users = guardedHistory || lateMerge ? memorySources(agent.session).users : undefined
       const sourceId = (record: MemoryRecord) => {
         const [ref] = record.sourceRefs
         const source = record.sourceRefs.length === 1 && ref.sessionId === agent.session.id ? users?.get(ref.eventSeq)?.data : undefined
@@ -1400,8 +1516,8 @@ export function installContinuumMemoryControllerContext(
       }
       const identifies = (record: MemoryRecord, message: UserMessage) => message.source.kind === 'continuum-memory'
         ? message.source.recordIds.includes(record.id) : message.id === sourceId(record)
-      const alreadyShown = (record: MemoryRecord) => alreadyPresentIn(record.content,
-        guardedHistory ? existingMessages.filter(message => identifies(record, message)) : existingMessages)
+      const alreadyShown = (record: MemoryRecord) => existingMessages.some(message => (!guardedHistory || identifies(record, message))
+        && containsRecord(message, messageText(message.content), record))
       const recent = new Map<MemoryRecord, string>()
       const filter = (records: readonly MemoryCandidate[]): FreshnessOutcome => {
         const result = freshnessFacts(records, existingMessages, Date.now(), guardedHistory ? identifies : undefined)
@@ -1441,14 +1557,14 @@ export function installContinuumMemoryControllerContext(
       const plan = config.evidencePlan?.mode === 'active' && !prefix ? config.evidencePlan : undefined
       const grouped = plan?.groupedEvidence && config.evidenceCoverageMode !== 'shadow' && config.workAllowed?.(agent) !== false
       const owner = messageId ?? lookup?.window.inputId
-      const nativeReads = grouped && owner && (lookup || projectedTools.size)
+      const nativeReads = grouped && owner
         ? history?.deliveredReadbacks?.(agent.session, owner, turn, plan.scanRefs ?? limit) : undefined
       const readFor = (record: MemoryRecord) => {
         if (!nativeReads?.size || !sourceId(record)) return undefined
         const ref = record.sourceRefs[0]
         const read = nativeReads.get(ref.eventSeq)
         const source = users?.get(ref.eventSeq)?.data
-        if (!read || !source || (auto && !projectedTools.has(read.messageId)) || messageText(source.content) !== record.content) {
+        if (!read || !source || messageText(source.content) !== record.content) {
           return undefined
         }
         return read
@@ -1543,8 +1659,7 @@ export function installContinuumMemoryControllerContext(
         return merged.filter((row) => {
           const read = readFor(row.record)
           if (read && read.start <= row.excerptStart && read.end >= row.excerptEnd) return false
-          const id = sourceId(row.record)
-          return config.evidencePlan?.groupedEvidence ? !alreadyShown(row.record) : !id || !history?.recentSource?.(agent.session, id)
+          return !alreadyShown(row.record)
         })
       }
       const survey = targets?.some(target => target.purposes.includes('collection'))
@@ -1783,7 +1898,11 @@ export function installContinuumMemoryControllerContext(
         return undefined
       }
       if (selector === undefined) {
-        const candidates = fresh.filter(candidate => candidate.score > 0)
+        if (auto) await auto.delivery()
+        if (!stillAuthorized()) { note?.decide('stale'); return undefined }
+        const original = lateMerge ? deliverySources() : undefined
+        const offered = fresh.filter(candidate => candidate.score > 0 && !original?.(candidate)).map(deliveryRow)
+        const candidates = lateMerge ? mergeRecallPage(agent.session, freshSet.query, offered, config.maxTotalBytes, new Set()) : offered
         const matched = config.conflict?.presentation === true
           ? budgetMemoryWorkingSetWithDrops(freshSet.query, candidates, config.maxTotalBytes, sourcePresentation(candidates)).workingSet
           : renderMemoryWorkingSet(freshSet.query, candidates)
@@ -1803,7 +1922,7 @@ export function installContinuumMemoryControllerContext(
           }); return undefined
         }
         const message = recallMessage(matched)
-        guardCurrent(String(message.id))
+        guardCurrent(String(message.id), dependenciesOf(matched.candidates))
         restrictRecall?.(String(message.id))
         note?.decide('injected', {
           report, injectedRecords: matched.candidates.length, alreadyPresentRecords,
@@ -2017,6 +2136,7 @@ export function installContinuumMemoryControllerContext(
         if (window) window.exhausted = true
       }
       selectionForTrace = selection
+      if (auto) await auto.delivery()
       signal.throwIfAborted()
       if (!isActive()) { note?.decide('consumer-inactive', { report }); return undefined }
       if (!controller.isCurrent(ticket)) { note?.decide('stale', { report }); return undefined }
@@ -2033,7 +2153,23 @@ export function installContinuumMemoryControllerContext(
         ? settledSelections(selection, grouped ? joints : undefined, priorIds, visibleContext.map(row => row.id)) : undefined
       const independent = new Set(qualifiedIds)
       for (const group of joints) for (const id of group.ids) if (byId.has(id)) qualifiedIds?.add(id)
-      const uniqueIds = qualifiedIds === undefined ? proposedIds : proposedIds.filter(id => qualifiedIds.has(id))
+      let uniqueIds = qualifiedIds === undefined ? proposedIds : proposedIds.filter(id => qualifiedIds.has(id))
+      // An original can satisfy a dependency without being quoted a second time. Pin its native ID at dispatch.
+      const covered = new Map<string, string>()
+      if (lateMerge && uniqueIds.length) {
+        const presented = deliverySources()
+        for (const id of uniqueIds) {
+          const row = byId.get(id)
+          if (!row) continue
+          const original = presented(row)
+          if (!original) continue
+          covered.set(id, original)
+          contextIds.set(id, original)
+          contextRows.push(row)
+          if (sourceId(row.record) === original) receipts.set(id, `user:${original}`)
+        }
+        uniqueIds = uniqueIds.filter(id => !covered.has(id))
+      }
       const boundSelection = retentionLimit !== undefined || lookup !== undefined || config.candidatePool === 'hybrid'
       // A new group must not evict an independent answer or break its transitive dependencies on the first page.
       const protectedIds = new Set<string>()
@@ -2073,7 +2209,7 @@ export function installContinuumMemoryControllerContext(
       const missingEvidence = proposedIds.filter(id => byId.has(id) && qualifiedIds !== undefined && !qualifiedIds.has(id))
       const candidates = limitedIds.flatMap((id) => {
         const candidate = byId.get(id)
-        return candidate === undefined ? [] : [candidate]
+        return candidate === undefined ? [] : [deliveryRow(candidate)]
       })
       const k2Drops = boundSelection && retentionLimit === undefined
         ? uniqueIds.slice(pageRows).map(id => ({ id: MemoryId(id), reason: 'jev-k2' as const }))
@@ -2100,8 +2236,14 @@ export function installContinuumMemoryControllerContext(
       }
       const presentation = lookup || allHits || config.conflict?.presentation === true
         ? sourcePresentation(candidates, membership) : undefined
-      let bounded = coverage?.render(candidates, presentation)
-        ?? budgetMemoryWorkingSetWithDrops(freshSet.query, candidates, config.maxTotalBytes, presentation)
+      const distinct = new Set((selection.evaluation?.annotations ?? []).flatMap(item =>
+        item.kind === 'direct' && item.ids.length === 1 ? [] : item.ids))
+      for (const row of candidates) if (membership.has(row.id) || links?.has(row.record.id) || remainders.has(row.id)) distinct.add(row.id)
+      const page = (rows: MemoryCandidate[], room: number) => lateMerge && !survey
+        ? mergeRecallPage(agent.session, freshSet.query, rows, room, distinct) : rows
+      let currentPage = page(candidates, config.maxTotalBytes)
+      let bounded = coverage?.render(currentPage, presentation)
+        ?? budgetMemoryWorkingSetWithDrops(freshSet.query, currentPage, config.maxTotalBytes, presentation)
       let requiredIds: readonly string[] = []
       if (!targets && prefix === undefined && compareQuery !== undefined && bounded.workingSet.candidates.length > 0
         && bounded.workingSet.candidates.length + recent.size > 1
@@ -2182,14 +2324,15 @@ export function installContinuumMemoryControllerContext(
           notice = full ? `${full}\n` : ''
           if (Buffer.byteLength(notice) > size) notice = size >= 11 ? 'Incomplete\n' : ''
           available = size - Buffer.byteLength(notice)
-          bounded = budgetMemoryWorkingSetWithDrops(query.text, candidates.filter(row => !excluded.has(row.id)), available)
+          currentPage = page(candidates.filter(row => !excluded.has(row.id)), available)
+          bounded = budgetMemoryWorkingSetWithDrops(query.text, currentPage, available)
           const kept = new Set<string>(bounded.workingSet.candidates.map(row => row.id))
           const supported = new Set(joints.flatMap(group => group.ids.every(id => kept.has(id) || previousPositions.has(id)
             || contextIds.has(id)) ? group.ids : []))
           for (const row of bounded.workingSet.candidates) {
             if (joints.length && !independent.has(row.id) && !supported.has(row.id)) excluded.add(row.id)
             const premise = required.get(row.id)
-            if (premise?.some(id => !kept.has(id) && !previousPositions.has(id))) excluded.add(row.id)
+            if (premise?.some(id => !kept.has(id) && !previousPositions.has(id) && !covered.has(id))) excluded.add(row.id)
           }
           if (bounded.workingSet.candidates.some(row => excluded.has(row.id))) {
             gaps.add('delivery-incomplete')
@@ -2199,6 +2342,10 @@ export function installContinuumMemoryControllerContext(
         }
         const shown = bounded.workingSet.candidates
         const presentIds = new Set<string>(shown.map(row => row.id))
+        for (const row of shown) for (const id of required.get(row.id) ?? []) {
+          const source = covered.get(id)
+          if (source && !requiredIds.includes(source)) requiredIds = [...requiredIds, source]
+        }
         for (const { ids } of joints) {
           if (!ids.every(id => presentIds.has(id) || previousPositions.has(id) || contextIds.has(id))) continue
           for (const id of ids) {
@@ -2319,7 +2466,10 @@ export function installContinuumMemoryControllerContext(
         bounded = { workingSet: { ...annotated.workingSet, text, bytes: Buffer.byteLength(text) },
           dropped: [...bounded.dropped, ...[...excluded].map(id => ({ id, reason: 'byte-budget' as const }))] }
       }
+      if (remainders.size) requiredIds = [...new Set([...requiredIds, ...dependenciesOf(bounded.workingSet.candidates)])]
       const deliveredIds = new Set<string>(bounded.workingSet.candidates.map(row => row.id))
+      const onPage = new Set(currentPage.map(row => row.id))
+      for (const row of candidates) if (!onPage.has(row.id) && !bounded.dropped.some(item => item.id === row.id)) deliveredIds.add(row.id)
       const pendingPage = cursor && deliveredIds.size && !requiredIds.length && !qualifies.length && !prerequisites.size && !requiredRecall
         ? uniqueIds.flatMap(id => deliveredIds.has(id) ? [] : byId.get(id) ?? []) : []
       const deliverPage = pendingPage.length > 0 && bounded.workingSet.bytes + Buffer.byteLength(continuation) <= config.maxTotalBytes
@@ -2364,10 +2514,35 @@ export function installContinuumMemoryControllerContext(
           window.evidence.stage(group, ids, versions, receipts, config.workContext?.maxRefs ?? cap)
         }
       }
+      // Preserve the origin of each endpoint used in this judgement. Candidate keys alone are local to one selection.
+      const version = ({ id, revision, scope, sourceRefs }: MemoryRecord) => ({ id, revision, scope, sourceRefs })
+      const corrections: NonNullable<EvidenceBatch['corrections']>[number][] = []
+      if (history?.collectsEvidence && links) for (const { record } of [...budgeted.workingSet.candidates, ...pendingPage]) {
+        for (const { id, kind, newer } of links.get(record.id) ?? []) {
+          const peer = sourcesById.get(id)
+          if (!peer || (kind !== 'update' && kind !== 'correction' && kind !== 'unresolved')) continue
+          corrections.push({ kind, from: version(newer ? peer : record), to: version(newer ? record : peer) })
+        }
+      }
+      const evidence = history?.collectsEvidence && plan && selection.mode === 'active' && selection.outcome === 'jev' && selection.evaluation?.phase === 'settled'
+        ? evidenceJudgement({ links: annotations, targets: earlier?.targets ?? targets ?? [],
+          collections: selection.evaluation.collections, conditions: assessed, corrections,
+          related: [
+            ...contextRows.flatMap((row) => {
+              const id = contextIds.get(row.id)
+              return id ? [{ row, receipt: `message:${id}` }] : []
+            }),
+            ...priorRows.flatMap((row) => {
+              const receipt = previousPositions.has(row.id) && receipts.get(row.id)
+              return receipt ? [{ row, receipt }] : []
+            }),
+          ] }, joints) : undefined
+      const selectedEvidence = evidence && { ...evidence, rows: budgeted.workingSet.candidates }
       if (deliverPage && window && cursor && lookups.get(agent.session) === window) {
         const records = [...budgeted.workingSet.candidates, ...pendingPage].map(row => row.record)
         const identity = selector.comparisonIdentity?.()
         window.pages.set(cursor, {
+          evidence: nextEvidence(evidence, budgeted.workingSet.candidates, lookup ? `call:${lookup.callId}` : `recall:${message.id}`),
           queryKey: lookup?.fingerprint ?? JSON.stringify([query.text.trim(), null, null]),
           limit: pageRows, rows: pendingPage, dependencies: [...annotations.filter(row => row.kind === 'requires'),
             ...joints.flatMap(({ ids }) => ids.filter(id => !independent.has(id)).flatMap(id => ids.filter(other => other !== id)
@@ -2421,7 +2596,8 @@ export function installContinuumMemoryControllerContext(
             return owner ? [[String(row.id), owner] as const] : []
           }))
         }
-        guardLookup(selected, budgeted.workingSet.text, [...prerequisites], requiredRecall, taskPremises, requiredIds)
+        guardLookup(selected, budgeted.workingSet.text, [...prerequisites], requiredRecall, taskPremises, requiredIds,
+          selectedEvidence)
       }
       if (auto) {
         const shown = budgeted.workingSet.candidates.map(row => row.record)
@@ -2434,7 +2610,9 @@ export function installContinuumMemoryControllerContext(
           const resolve = visibleRecords(corpus)
           return shown.every(record => resolve(record) !== undefined)
         } : undefined
-        guardCurrent(String(message.id), requiredIds, historical, historical ? taskPremises : [])
+        guardCurrent(String(message.id), requiredIds, historical, historical ? taskPremises : [],
+          historical && selectedEvidence ? { message, ...selectedEvidence } : undefined,
+          historical ? { message, rows: budgeted.workingSet.candidates } : undefined)
       }
       restrictRecall?.(String(message.id))
       note?.decide('injected', {
@@ -2481,7 +2659,9 @@ function fragmentId(record: MemoryRecord, start: number, end: number, ids: Set<s
 }
 
 function evidenceRouteKey(row: MemoryCandidate): string {
-  return JSON.stringify([row.record.scope, row.record.sourceRefs, row.record.revision, row.excerptStart, row.excerptEnd, row.excerpt])
+  const { scope, kind, sourceRefs, sourceTimes, revision, supersedes, attachmentDerivations } = row.record
+  return JSON.stringify([scope, kind, sourceRefs, sourceTimes, revision, supersedes, attachmentDerivations?.map(item => item.sha256),
+    row.sourceLength, row.excerptStart, row.excerptEnd, row.excerpt])
 }
 
 function mergeEvidenceRoutes(base: readonly MemoryCandidate[], additions: readonly MemoryCandidate[]): MemoryCandidate[] {
@@ -3313,6 +3493,18 @@ function retrievalSourceFacts(
   }
 }
 
+// Earlier recall text is not a raw user statement. Bind its quoted body to the same revision and source header.
+function containsRecord(message: UserMessage, text: string, record: MemoryRecord): boolean {
+  if (!record.content || !text.includes(record.content)) return false
+  if (message.source.kind !== 'continuum-memory') return true
+  if (!message.source.recordIds.includes(record.id)) return false
+  const key = `[memory:${JSON.stringify(record.id)} revision:${record.revision}`
+  // Early single-record logs predate source coordinates. Match their entire original wire form only.
+  if (message.source.recordIds.length === 1 && text === `## Continuum memory\n${key}]\n${record.content}`) return true
+  const header = `${key} sources:${JSON.stringify(record.sourceRefs)} record-content-utf16:[0,${record.content.length}) omitted:none]`
+  return `\n${text}\n`.includes(`\n${header}\n${record.content}\n`)
+}
+
 /** One freshness filter outcome: survivors, the per-record exclusions, and the comparison snapshot. */
 interface FreshnessOutcome {
   readonly kept: readonly MemoryCandidate[]
@@ -3336,7 +3528,6 @@ function recallComparisonMessages(
   messages: readonly UserMessage[],
   position: { readonly turn: number; readonly step: number },
   includeRetained = false,
-  tools?: Set<string>,
 ): readonly UserMessage[] {
   const history = session === undefined ? undefined : ctx.get('requestHistory') as RecallHistory | undefined
   const replacesRecall = history !== undefined
@@ -3354,7 +3545,6 @@ function recallComparisonMessages(
   const projected = preview ?? (session && history ? history.project(session, derived, position) : derived)
   for (const message of projected) {
     if (message.role === 'user') add(message)
-    if (message.role === 'tool' && !message.isError) tools?.add(message.id)
   }
   if (!preview) {
     for (const message of pending) add(message)
@@ -3384,7 +3574,8 @@ function freshnessFacts(
   for (const [index, candidate] of candidates.entries()) {
     const matched = candidate.record.content.length === 0
       ? undefined
-      : text.find(entry => (!identifies || identifies(candidate.record, entry.message)) && entry.joined.includes(candidate.record.content))
+      : text.find(entry => (!identifies || identifies(candidate.record, entry.message))
+          && containsRecord(entry.message, entry.joined, candidate.record))
     if (matched === undefined) {
       kept.push(candidate)
       keptFacts.push({ record: candidateRefOf(candidate), inputRank: index + 1, outputRank: kept.length })

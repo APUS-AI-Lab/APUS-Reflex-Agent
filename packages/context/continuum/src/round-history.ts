@@ -244,7 +244,10 @@ export class RecentRounds {
         if (event.data.work?.phase === 'prepared' || event.data.retainedCount !== ids.length
           || new Set(ids).size !== ids.length || this.seen.has(answer.data.message.id)) break
         this.unconfirmed.delete(settlement.settlementSeq)
-        const introduced = ids.filter(id => !this.seen.has(id))
+        // The detached note can precede the question. Older dispatches put it last.
+        const ref = event.data.workInput
+        const native = ref ? ids.filter(id => id !== `work-${ref.digest}`) : ids
+        const introduced = native.filter(id => !this.seen.has(id))
         introduced.push(answer.data.message.id)
         for (const id of introduced) this.seen.add(id)
         this.rounds.push(introduced)

@@ -130,6 +130,34 @@ describe('bounded recall decisions', () => {
     expect(h.provider.calls).toHaveLength(2)
   })
 
+  it('compares each interpretation only with its paired evidence, including distinct events', async () => {
+    const h = await budgetFixture(1)
+    h.responses.g1_complement = 'yes'
+    h.responses.g2_conflict = 'yes'
+    h.responses.g3_distinct = 'yes'
+    const rows = ['same', 'more detail', 'changed', 'two events'].map(text => ({ ids: [text], text }))
+    const answer = await h.selector.judgeWork?.(h.agent, { ...h.auth, lane: 'relation', rows, revision: 'pairs' }, h.signal)
+    expect(answer?.evidence.labels).toEqual([['equivalent'], ['complement'], ['conflict'], ['distinct']])
+    expect(h.provider.calls[0]!.questions.work?.instructions).toContain('independent pairs')
+    expect(h.provider.calls).toHaveLength(1)
+  })
+
+  it('classifies a task continuation independently of tool work and history retention', async () => {
+    const h = await budgetFixture(1)
+    const rows = [{ ids: ['A'], text: 'Inspect a sample.' }, { ids: ['B'], text: 'Book a room.' }]
+    const result = await h.selector.judgeWork?.(h.agent, { ...h.auth, lane: 'goal', query: 'Resume sample inspection.',
+      revision: 'goals', rows }, h.signal)
+    expect(result?.evidence.labels).toEqual([['continuation'], []])
+    const ballot = h.provider.calls[0]!.questions.work
+    expect(ballot?.instructions).not.toContain('Group 0 is the most recent')
+    expect(ballot?.instructions).toContain('independent goals')
+    expect(h.provider.calls[0]!.state).toMatchObject({ groups: rows.map(row => row.text) })
+    expect(result?.budgetChoice).toBeUndefined()
+    expect(Object.keys(h.provider.calls[0]!.questions)).toEqual(['work'])
+    const other = await h.selector.judgeWork?.(h.agent, { ...h.auth, lane: 'task', rows, revision: 'task' }, h.signal)
+    expect(other?.applied).toBe(true)
+  })
+
   it('keeps other decisions when a valid choice probability is zero', async () => {
     const h = await budgetFixture(12)
     const rows = ['I own a membership.', 'I redeemed a voucher.', 'The store is Elm.']
@@ -232,6 +260,21 @@ describe('bounded recall decisions', () => {
     expect(vote.criteria).toHaveProperty('maxPointQuestions_decrease')
     expect(Object.keys(vote.criteria).length).toBeLessThanOrEqual(255)
     expect(result?.recallChoices?.maxTotalBytes).toBe('increase')
+  })
+
+  it('keeps independent question limits and caches for recent, task and query-only ballots', async () => {
+    const h = await budgetFixture(2)
+    const judge = h.selector.judgeWork!.bind(h.selector)
+    const input = { ...h.auth, revision: 'one', rows: [{ ids: ['a'], text: 'Shared original.' }] }
+    await judge(h.agent, { ...input, lane: 'task' }, h.signal)
+    await judge(h.agent, { ...input, lane: 'task', revision: 'two' }, h.signal)
+    const recent = await judge(h.agent, { ...input, lane: 'recent', rows: [{ ...input.rows[0]!, replayRound: true }] }, h.signal)
+    const budget = await judge(h.agent, { ...input, lane: 'recall', rows: [], recallBudgets: { maxTotalBytes: range } }, h.signal)
+    expect(recent?.evidence.phase).toBe('settled')
+    expect(budget?.evidence.groups).toEqual([])
+    expect(budget?.recallChoices?.maxTotalBytes).toBeDefined()
+    expect(h.provider.calls).toHaveLength(4)
+    expect(h.provider.calls.at(-1)?.state).toMatchObject({ groups: [], query: h.auth.query })
   })
 
   it('never sends a budget request without eligible work and keeps shadow and fixed batches unchanged', async () => {

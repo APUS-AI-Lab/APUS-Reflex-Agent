@@ -19,6 +19,12 @@ export function apply(ctx) {
       const memory = options.messages.findLast(message => message.source?.kind === 'continuum-memory')
       assert.ok(memory)
       assert.ok(memory.source.recordIds.includes(originalId))
+      const ids = options.messages.map(message => message.id)
+      assert.equal(new Set(ids).size, ids.length)
+      const excerpts = options.messages.flatMap(message => message.content.flatMap(block => block.type === 'text'
+        ? block.text.match(/Quartzlaunch release code MERIDIAN-731\./gu) ?? [] : []))
+      assert.equal(excerpts.length, 1)
+      assert.ok(!options.messages.some(message => message.source?.summary === 'Turn work'))
       assert.ok(memory.content.some(block => block.type === 'text'
         && block.text.includes(`[memory:${JSON.stringify(originalId)} revision:1`)
         && block.text.includes('Quartzlaunch release code MERIDIAN-731.')

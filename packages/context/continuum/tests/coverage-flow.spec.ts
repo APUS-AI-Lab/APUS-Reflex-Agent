@@ -1,3 +1,4 @@
+import { HistoryReplayWriter } from '../../../sdk/server/src/history.ts'
 import { ReferenceDirectory } from '../src/reference-directory.ts'
 import * as groups from '../src/evidence-group.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -19,7 +20,7 @@ const human = (text: string) => createUserMessage({ source: { kind: 'user' }, co
 
 function fixture(mode: 'active' | 'shadow' | 'off', bytes = 1200, maxEvidencePasses = 2, maxSourceReads = 4,
   linksFor?: ContinuumMemoryContextConfig['linksFor'], vote?: Parameters<typeof workVotes>[0],
-  evidencePlan?: ContinuumMemoryContextConfig['evidencePlan'], budgets?: ContinuumMemoryContextConfig['recallBudgets']) {
+  evidencePlan?: ContinuumMemoryContextConfig['evidencePlan'], budgets?: ContinuumMemoryContextConfig['recallBudgets'], historyTokens = 1) {
   const ctx = new Context()
   const workContext = { mode: 'active' as const, maxRefs: 32, maxAgeMs: 60000, maxBytes: 65536, advice: false }
   if (vote) new SessionProjectionRegistry(ctx).register(workProjection(workContext))
@@ -35,7 +36,8 @@ function fixture(mode: 'active' | 'shadow' | 'off', bytes = 1200, maxEvidencePas
     ...(vote ? { maxPool: 17, maxRerankCandidates: 17, maxCandidates: 17, workContext, workAllowed: () => true,
       recallBudgets: budgets ?? { maxSourceReads: { min: 2, base: 4, max: 16 } } } : {}),
   }
-  const history = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: 1,
+  const history = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: historyTokens,
+    ...(historyTokens > 1 ? { historyAllowed: () => true } : {}),
     ...(evidencePlan?.verifyPremises ? { historyAllowed: () => true, historyRetainRange: { min: 1, max: 2048 } } : {}) })
   function add(id: string, content: string, scope = 'own') {
     const event = session.append('user/message', human(content), { surfaceOp: 'append' })
@@ -1720,6 +1722,121 @@ it('shows time and unit cues only for delivered ranges without replacing the ori
   expect(text).toContain('3 calendar days')
   expect(text).not.toContain('12000 m')
 })
+
+it('starts recall without waiting for work when round selection is disabled', async () => {
+  const h = fixture('active', 4096, 2, 4, undefined, () => ({}))
+  h.add('fare', 'The train fare was $40.')
+  const gate = Promise.withResolvers<undefined>()
+  let waiting = false
+  h.selector.judgeWork = async (_, input) => {
+    if (input.rows.length) {
+      waiting = true
+      await gate.promise
+    }
+    return undefined
+  }
+  const result = h.run()
+  try {
+    await vi.waitFor(() => { expect(h.batches.flat()).toContain('fare') }, { timeout: 500 })
+    expect(waiting).toBe(true)
+  } finally {
+    gate.resolve(undefined)
+    await result
+  }
+})
+
+it.each([[true, false, 'on'], [false, false, 'on'], [true, true, 'on'], [true, true, 'off'], [true, true, 'error'],
+  [true, true, 'unavailable'], [true, true, 'mixed'], [false, true, 'joint'], [false, true, 'duplicate']] as const)(
+  'judges recent rounds, task work and recall independently (keep: %s, long last: %s, task: %s)', async (keep, longLast, task) => {
+    const h = fixture('active', 4096, 2, 4, undefined, () => ({}), { mode: 'active', groupedEvidence: true },
+      { maxRankRows: { min: 32, base: 512, max: 1024 } }, 2048)
+    const { session } = h
+    const source = Array.from({ length: 6 }, (_, i) => [
+      { role: 'user' as const, content: `Orchard invoice number ${i}.` },
+      { role: 'assistant' as const, content: i === 5 ? 'Orchard receipt verified.' : `Reply ${i}.` },
+    ]).flat()
+    const replayId = 'three-paths'
+    session.append('debug/history-replay-intent', { version: 1, replayId, fingerprint: 'fixture', messageCount: source.length },
+      { ignorable: true })
+    await new HistoryReplayWriter(replayId, source).write(session, [], async () => {})
+    session.append('debug/history-replay', { version: 1, replayId, fingerprint: 'fixture', receipt: {
+      replayId, canPrompt: true, historyMode: 'continuum-active', sessionId: session.id, replayedMessages: 12, replayedTurns: 6,
+      admittedRecords: 6, deduplicatedRecords: 0, rejectedCandidates: 0, failedCandidates: 0, uncoveredSources: 0,
+      sourcePersistence: 'durable', indexPersistence: 'durable',
+    } })
+    const users = session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source.kind === 'user')
+    for (const i of [0, 5]) {
+      const record = h.store.create({ id: MemoryId(`bill-${i}`), scope: 'own', kind: 'fact', content: source[i * 2]!.content,
+        sourceRefs: [{ sessionId: session.id, eventSeq: users[i]!.seq }] })
+      h.controller.observe(record)
+    }
+    const reply = session.snapshotEvents().findLast(e => e.type === 'assistant/message')
+    if (!reply) throw new Error('Missing replayed assistant reply')
+    h.controller.observe(h.store.create({ id: MemoryId('proof'), scope: 'own', kind: 'fact', content: 'Orchard receipt verified.',
+      sourceRefs: [{ sessionId: session.id, eventSeq: reply.seq }] }))
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
+      content: [{ type: 'text', text: 'Task-only check.' }], source: { provider: 'fixture', model: 'test' },
+    }) }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    if (task === 'off') Object.assign(h.workContext, { mode: 'off' })
+    const started = new Set<string>()
+    const release = Promise.withResolvers<undefined>()
+    const ballots: string[][] = []
+    h.selector.judgeWork = async (_, input) => {
+      const paths = [...new Set(input.rows.map(row => row.replayRound ? 'recent' : 'work'))]
+      if (paths.length) {
+        ballots.push(paths)
+        for (const path of paths) started.add(path)
+        if (task === 'error' && input.lane === 'task') throw new Error('Local task judgement failed')
+        if (task === 'unavailable' && input.lane === 'task') return undefined
+        if (!longLast) await release.promise
+      }
+      if (input.lane === 'recent' && (task === 'mixed' || task === 'joint' || task === 'duplicate')) {
+        const ids = input.rows[0]!.ids
+        const prior = { phase: 'settled' as const, ruleVersion: 'test', requestDigest: 'a'.repeat(64),
+          groups: [task === 'duplicate' ? ids : ['former-task'], ids],
+          labels: task === 'joint' ? [['joint:0:1'], ['joint:0:1']] : [[], ['finding']] }
+        return { applied: true, evidence: prior, reused: [prior] }
+      }
+      return { applied: true, recallChoices: { maxRankRows: paths.length ? 'increase' : 'decrease' },
+        evidence: { phase: 'settled', groups: input.rows.map(row => row.ids), ruleVersion: 'test', requestDigest: 'b'.repeat(64),
+          labels: input.rows.map(row => row.replayRound && keep ? ['finding'] : []) } }
+    }
+    h.selector.runtimeConfiguration = () => ({ mode: 'active', selection: 'rank', minRelevance: 0.7, evidenceSelection: true })
+    h.selector.direct = async (_, text) => [{ text, purposes: ['fact'] }]
+    const offered: string[] = []
+    let depth: number | undefined
+    h.selector.select = async (_, input) => {
+      started.add('long')
+      if (longLast) await release.promise
+      depth = input.rankRows
+      offered.push(...input.candidates.map(row => row.id))
+      return { mode: 'active', outcome: 'jev', selectedIds: offered, baselineIds: offered, evaluation: {
+        ...thresholdEvidence(offered), annotations: [{ target: 0, kind: 'requires', ids: ['bill-0', 'bill-5'] }],
+      } }
+    }
+    const pending = h.run('Where are my orchard invoices?')
+    try {
+      await vi.waitFor(() => { expect(started.size).toBe(task === 'off' ? 2 : 3) }, { timeout: 500 })
+      if (longLast) {
+        const early = h.history.preview(session, session.deriveMessages(), { turn: 1, step: 2 })
+        expect(JSON.stringify(early.map(row => row.content))).not.toContain('Reply 0.')
+      }
+    } finally {
+      release.resolve(undefined)
+      await pending
+    }
+    expect(ballots.map(row => row.join()).sort()).toEqual(task === 'off' ? ['recent'] : ['recent', 'work'])
+    expect(depth).toBe(32)
+    expect(offered.sort()).toEqual(['bill-0', 'bill-5', 'proof'])
+    const all = h.history.preview(session, session.deriveMessages(), { turn: 1, step: 2 })
+    const text = JSON.stringify(all.map(row => row.content))
+    for (const i of [0, 5]) expect(text.split(source[i * 2]!.content)).toHaveLength(2)
+    expect(text.split('Orchard receipt verified.')).toHaveLength(2)
+    expect(text.includes('Reply 0.')).toBe(keep)
+  })
 
 it.each([['decrease', 32], ['default', 512], ['increase', 1024]] as const)(
   'passes the preset ranking allowance to the selector after a %s vote', async (choice, expected) => {

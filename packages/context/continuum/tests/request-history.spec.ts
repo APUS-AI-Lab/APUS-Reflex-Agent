@@ -740,7 +740,7 @@ describe('Continuum request history', () => {
     expect(history.preview(session, input, point)).not.toContainEqual(interpretation)
   })
 
-  it('recovers a task change beyond fifty dispatches without reviving replaced verification', async () => {
+  it.each([false, true])('recovers a task change beyond fifty dispatches without stale verification (split: %s)', async (split) => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
@@ -763,6 +763,7 @@ describe('Continuum request history', () => {
       const point = { turn: 1, step }
       const state = registry.stateOf(session, 'continuumWork')!
       const plan = prepareWork(state, messages, { ...settings, longTaskEvidence: enabled }, point, () => true)
+      if (split) history.bindRecent(session, { ...point, current: () => true, groups: [] })
       history.bindWork(session, plan)
       return history.project(session, messages, point).map(m => m.id)
     }
@@ -1099,6 +1100,8 @@ describe('Continuum request history', () => {
     const position = { turn: 1, step: 2 }
     expect(history.project(session, native, position)).toEqual(native)
 
+    expect(history.project(session, [...native, ...native], position)).toEqual(native)
+    expect(history.project(session, [query, ...group, ...structuredClone(group)], position)).toEqual(native)
     const [left, right] = results
     const repeated = createToolResultMessage({
       callId: ids[0]!, content: [{ type: 'text', text: 'extra result' }], isError: false,
@@ -1226,6 +1229,77 @@ describe('Continuum request history', () => {
       .toEqual([input])
     allowed = false
     expect(history.project(session, native, next)).toEqual([input])
+  })
+
+  it('keeps a native operation from the last five rounds above the optional limit without task work', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('independent-operation'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 1, evidenceRecall: true, evidencePlan: { mode: 'active' }, historyAllowed: () => true,
+    })
+    const prompt = user('Inspect this file.')
+    const [call, result] = workPair('inspect', 'read', { path: 'status.txt' }, 'Still under review.')
+    const point = { turn: 1, step: 1 }
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', point)
+    session.append('user/message', prompt, { surfaceOp: 'append' })
+    history.project(session, session.deriveMessages(), point)
+    const prefixEnd = session.snapshotEvents().at(-1)!.seq
+    const dispatch = session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+    const reply = session.append('assistant/message', { ...point, prefixEnd, message: call, stream: [] }, { surfaceOp: 'append' })
+    for (const block of call.content) if (block.type === 'tool-call') {
+      session.append('tool/call', { ...point, callId: block.id, name: block.name, arguments: block.arguments })
+    }
+    session.append('llm/dispatch-settled', { sessionId: session.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+    session.append('tool/result', { ...point, message: result }, { surfaceOp: 'append' })
+    const next = { turn: 1, step: 2 }
+    history.bindRecent(session, { ...next, current: () => true, groups: [] })
+    const native = session.deriveMessages()
+    expect(history.preview(session, native, next)).toEqual([prompt, call, result])
+    expect(history.preview(session, native.slice(0, -1), next)).toEqual([prompt])
+    history.bindWork(session, workPlan([call, result]))
+    expect(history.project(session, native, next)).toEqual([prompt, call, result])
+  })
+
+  it('keeps the complete native tool exchange when a separate task plan is empty, expired or full', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('independent-tool-group'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 2048, evidenceRecall: true, evidencePlan: { mode: 'active', groupedEvidence: true }, historyAllowed: () => true,
+    })
+    const question = user('Check the two readings.')
+    const first = workPair('success', 'memory_search', { query: 'first' }, 'First observation')
+    const second = workPair('failed', 'memory_search', { query: 'second' }, 'Read unavailable')
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [...first[0].content, ...second[0].content] })
+    const failure = { ...second[1], isError: true }
+    const step = { turn: 1, step: 1 }
+    const next = { turn: 1, step: 2 }
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', question, { surfaceOp: 'append' })
+    session.append('step/start', step)
+    session.append('assistant/message', { ...step, message: call, stream: [] }, { surfaceOp: 'append' })
+    for (const block of call.content) if (block.type === 'tool-call') {
+      session.append('tool/call', { ...step, callId: block.id, name: block.name, arguments: block.arguments })
+    }
+    for (const message of [first[1], failure]) session.append('tool/result', { ...step, message }, { surfaceOp: 'append' })
+    let granted = true
+    history.guardLookup(session, first[1].toolCallId, () => granted, [], undefined, 'First observation')
+    const plan = { ...next, current: () => true, groups: [] }
+    history.bindRecent(session, plan)
+    const native = session.deriveMessages()
+    const expected = [question, call, first[1], failure]
+    expect(history.preview(session, native, next)).toEqual(expected)
+    for (const task of [plan, { ...plan, current: () => false }, workPlan([call, first[1], failure])]) {
+      history.bindWork(session, { ...task, ...next })
+      expect(history.project(session, native, next)).toEqual(expected)
+      expect(history.preview(session, native.slice(0, -1), next)).toEqual([question])
+    }
+    granted = false
+    expect(history.preview(session, native, next)).toEqual([question])
   })
 
   it('keeps parallel native lookups with a reasoning block but refuses altered or incomplete groups', async () => {
@@ -1451,6 +1525,40 @@ describe('Continuum request history', () => {
     allowed = false
     expect(history.project(session, all, position)).toEqual(view)
     expect(all).toHaveLength(11)
+  })
+
+  it('drops only the task addition when the recorded model window has no spare capacity', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(TokenMeter)
+    const session = ctx.sessions.create(SessionId('task-capacity'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 2048, evidencePlan: { mode: 'active' }, historyAllowed: () => true,
+    })
+    const point = { turn: 1, step: 2 }
+    const prompt = user('Verify the inventory.')
+    const notice = createUserMessage({ source: { kind: 'continuum-work', form: 'notice', summary: 'Task progress check' },
+      content: [{ type: 'text', text: 'Verify the earlier inventory check before repeating it.' }] })
+    const config = { provider: 'mock', model: 'mock', maxTokens: 32 }
+    const tools = [{ name: 'inspect', description: 'Read the stock count.', parameters: {} }]
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', prompt, { surfaceOp: 'append' })
+    session.append('user/message', notice, { surfaceOp: 'append' })
+    session.append('request/header', { reason: 'initial', header: { config, tools } })
+    const native = session.deriveMessages()
+    const exact = ctx.tokenMeter.measureRequest({ ...config, tools, messages: native }) + config.maxTokens
+    const current = () => true
+    history.bindRecent(session, { ...point, current, groups: [] })
+    history.bindWork(session, { ...point, current, notice: notice.id, groups: [{ ids: [notice.id], priority: 1, requires: [prompt.id] }] })
+    session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: exact })
+    expect(history.preview(session, native, point, [], true)).toEqual([prompt])
+    expect(history.project(session, native, point)).toEqual([prompt, notice])
+    session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: exact - 1 })
+    expect(history.project(session, native, point)).toEqual([prompt])
+    expect(() => { history.assertRequestFits({ ...config, tools, messages: native }, exact - 1) }).toThrow(/before dispatch/u)
   })
 
   it('allows an exact capacity fit and rejects one token less', async () => {

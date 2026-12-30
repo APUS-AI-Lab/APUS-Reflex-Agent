@@ -26,7 +26,7 @@ class MemorySources {
   private opened: Step | undefined
   readonly readable = new Set<number>()
   readonly users = new Map<SessionSeq, SessionEvent<'user/message'>>()
-  readonly positions = new Map<SessionSeq, { time: number; opened?: Step }>()
+  readonly positions = new Map<SessionSeq, { time: number; opened?: Step; message: Message }>()
   replay = false
   next = 0
 
@@ -38,8 +38,8 @@ class MemorySources {
     if (event.type === 'user/message') this.users.set(event.seq, event)
     const message = deriveEventMessage(event)
     if (message && message.role !== 'system' && message.role !== 'developer') this.readable.add(event.seq)
-    if (isIndexableSourceEvent(event)) {
-      this.positions.set(event.seq, { time: event.time, ...(this.opened && { opened: this.opened }) })
+    if (message && isIndexableSourceEvent(event)) {
+      this.positions.set(event.seq, { message, time: event.time, ...(this.opened && { opened: this.opened }) })
     }
     // Older index-only records need the original human text during restoration.
     if (event.type === 'continuum/memory-index' || event.type === 'continuum/memory-record'
