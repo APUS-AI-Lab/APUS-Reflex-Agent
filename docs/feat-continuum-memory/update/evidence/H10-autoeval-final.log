@@ -1,0 +1,154 @@
+........................................................................ [  5%]
+........................................................................ [ 10%]
+........................................................................ [ 15%]
+........................................................................ [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 31%]
+...................FFFF................................................. [ 36%]
+........................................................................ [ 42%]
+........................................................................ [ 47%]
+........................................................................ [ 52%]
+........................................................................ [ 58%]
+........................................................................ [ 63%]
+........................................................................ [ 68%]
+........................................................................ [ 73%]
+........................................................................ [ 79%]
+........................................................................ [ 84%]
+........ss.............................................................. [ 89%]
+........................................................................ [ 95%]
+...................................................................      [100%]
+=================================== FAILURES ===================================
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-events-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f82e0025a60>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1501/test_membench_real_http_chain_0')
+result_first = False, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:288: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-result-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f82e0026d50>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1501/test_membench_real_http_chain_1')
+result_first = True, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:288: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-events-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f82e0027500>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1501/test_membench_real_http_chain_2')
+result_first = False, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:288: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-result-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f82e0001850>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1501/test_membench_real_http_chain_3')
+result_first = True, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:288: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-result-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-result-first]
+4 failed, 1357 passed, 2 skipped in 26.09s

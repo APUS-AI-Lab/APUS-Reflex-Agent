@@ -1,0 +1,52 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+_ test_score_uses_the_run_identity_of_the_production_sink[run-other-expected_scores0] _
+
+verdict_run = 'run-other', expected_scores = []
+
+    @pytest.mark.parametrize('verdict_run, expected_scores', [('run-other', []), ('run-actual', [0])])
+    def test_score_uses_the_run_identity_of_the_production_sink(verdict_run, expected_scores) -> None:
+        from types import SimpleNamespace
+    
+        from autoeval.benchmarks.event_sink import EventEnvelope, EventSink
+    
+        class Client(_ScoreStorageClient):
+            def create_trace_id(self, seed: str | None = None) -> str:
+                return f'trace-{seed}'
+    
+            def start_observation(self, **_kwargs: Any) -> Any:
+                node = SimpleNamespace(
+                    _otel_span=SimpleNamespace(set_attribute=lambda *_: None),
+                    end=lambda **_: None,
+                    update=lambda **_: None,
+                )
+                node.start_observation = lambda **_: node
+                return node
+    
+        client = Client()
+        client.visible = True
+        sink = EventSink(client, benchmark='membench', harness='APUS', model='m')
+        store = _response_store(sink)
+        try:
+            envelope = EventEnvelope.from_json({
+                'evaluation_id': 'eval-response', 'case_id': 'membench:0',
+                'source_session_id': 'session-0', 'root_session_id': 'session-0',
+                'trace_kind': 'evaluation_case', 'trigger_kind': 'evaluation',
+                'request_id': 'req-0', 'run_id': 'run-actual', 'trace_user_id': 'fixture-user',
+                'run_user': 'fixture-user', 'seq': 1, 'first_seq': 1, 'final': True,
+                'event': {'type': 'run/end', 'seq': 1, 'time': 1700000000000, 'data': {}},
+            })
+            sink.accept(envelope)
+            assert sink.is_closed('eval-response', 'membench:0')
+            store.accept(_response_result(run_id=verdict_run, resolved=False, reward=0.0))
+            store.retry_pending('eval-response')
+>           assert [score['value'] for score in client.submitted] == expected_scores
+E           assert [0] == []
+E             
+E             Left contains one more item: 0
+E             Use -v to get more diff
+
+tests/benchmarks/test_evaluation_results.py:1557: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_evaluation_results.py::test_score_uses_the_run_identity_of_the_production_sink[run-other-expected_scores0]
+1 failed, 1 passed, 60 deselected in 0.19s

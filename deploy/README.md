@@ -20,3 +20,27 @@ enableHistoryTimeline: true
 每实例按 8 道题配置 `DSH_MAX_RUNTIMES=8`，分别提供 `CONTINUUM_MEMORY_USER_PARTITION` 和独立可写的文件型 `CONTINUUM_MEMORY_INDEX_PATH`。评测只读取本题会话，不能复用 Web 归档或其他实例的索引。通过已有部署环境提供模型与 Jev 的地址、模型名和密钥，设置 `JEV_PROTOCOL=openjev`、`JEV_ENABLE_THINKING=false`、`LLM_CONTEXT_WINDOW=1048576` 和 `LLM_MAX_TOKENS=65536`。这些是 v7 实例参数，不是所有入口的默认值。
 
 先用对应入口的 `--dump-config` 核对插件是否各出现一次，确认没有找不到目标 ID 的警告。再检查实际环境覆盖：v7 每实例默认允许 16 个 Jev 请求，每会话最多 8 个；40 个检索工作进程中为查询保留 8 个。若启用额外的 Jev 输入和批次 token 预算，须同时设置两项并将并发降至 8 以内。配置检查不代表已完成真实评测。
+
+## DeepSWE 独立长任务开启臂
+
+每题 3 小时的独立 SDK 使用 [长任务配置生成器](deepswe-memory.mjs)，不要把 Web 实例中的四段插件配置直接当作最后一层。生成器复用同版日常配置及两个长任务预设，单独设置 360 秒召回活动总额、4,096 个问题上限和 12 秒工作判断等待时间。主模型推理和工具执行不占用召回时钟；多路重叠读取只扣一次。每次工作总结仍最多 1,024 个输出词元、60 秒。第 1 步结束后可用一次，此后每 20 步释放一次，每个用户轮次最多 12 次，结束时可用一次剩余额度。间隔满 5 步且没有新说明时，只有来源不再全部可见的本轮有效解读才有机会补送。补送不调用模型，不替代原始依据，也不延长作答时限。
+
+仅在配套插件构建验证通过、已分配新的独立 SDK 私有目录后，在容器内从 `/workspace` 执行以下命令。容器须已挂载同版 `deploy`、`vendor` 和插件制品，并提供本批独立的 `CONTINUUM_MEMORY_USER_PARTITION`、当前模型和 Jev 配置。`/sdk-state` 不与其他实例共享。每份覆盖层使用新路径，已经存在时拒绝覆盖。
+
+```bash
+set -euo pipefail
+set -C
+umask 077
+set -a
+. deploy/long-task.env.example
+. deploy/long-task-progress.env.example
+set +a
+: "${CONTINUUM_MEMORY_USER_PARTITION:?需要本批独立的记忆分区}"
+export CONTINUUM_MEMORY_ENABLED=true CONTINUUM_MEMORY_MODE=active CONTINUUM_JEV_MODE=active
+export CONTINUUM_MEMORY_INDEX_PATH=/sdk-state/index/records.sqlite
+export DSH_PROFILE=sdk DSH_PATCHES=/workspace/deploy/evaluation.patch.yml:/sdk-state/deepswe.patch.yml
+node deploy/deepswe-memory.mjs render > /sdk-state/deepswe.patch.yml
+node apps/cli/lib/bin.js --profile sdk --patch deploy/evaluation.patch.yml --patch /sdk-state/deepswe.patch.yml --dump-config | node deploy/deepswe-memory.mjs verify
+```
+
+使用同一环境启动独立 SDK。`verify` 校验长任务开关、分区、索引路径及合成后的四个插件身份和配置结构，并用安装包的配置解析器确认新增选项会拒绝非法值。它不执行来自标准输入的表达式，也不证明运行中的进程已加载新版本。打包前先用 TypeScript 编译当前源码，打包器读取的是 `lib/types`，不能沿用旧的编译结果。合成失败、环境未启用、插件版本或预算字段不符时不投题。首题须再核实际工作日志、派发引用和召回时钟，检查辅助调用没有挤占交付时间；仅有索引或日志文件不算完成。未选择本覆盖层的普通会话和 LongMemEval 不改变预算。

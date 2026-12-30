@@ -72,6 +72,11 @@
         mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
         selection: rank
         evidenceSelection: true
+        evidenceRanking: !!js 'process.env.CONTINUUM_JEV_EVIDENCE_RANKING ?? "legacy"'
+        rankConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RANK_CONCURRENCY ?? 8)'
+        nativeEvidenceClassification: !!js 'process.env.CONTINUUM_JEV_NATIVE_EVIDENCE_CLASSIFICATION === "1"'
+        rankCoarseChars: !!js 'Number(process.env.CONTINUUM_JEV_RANK_COARSE_CHARS ?? 256)'
+        rankPageBytes: !!js 'Number(process.env.CONTINUUM_JEV_RANK_PAGE_BYTES ?? 32768)'
         candidateOptionRows: !!js 'Number(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_ROWS ?? 32)'
         candidateOptionKinds: !!js '(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_KINDS ?? "").split(",").map(v => v.trim()).filter(Boolean)'
         protectLexicalRecall: true
@@ -98,6 +103,7 @@
         taskGrant: !!js 'process.env.CONTINUUM_MEMORY_TASK_GRANT?.trim()'
         sharedGrant: !!js 'process.env.CONTINUUM_MEMORY_SHARED_GRANT?.trim()'
         evidenceRecall: true
+        evidencePlan: !!js 'process.env.CONTINUUM_JEV_EVIDENCE_RANKING === "tiered" ? ({ mode: "active", groupedEvidence: process.env.CONTINUUM_GROUPED_EVIDENCE !== "0", pointBudget: 16 }) : undefined'
         protectLexicalRecall: true
         scopes: !!js 'JSON.parse(process.env.CONTINUUM_MEMORY_SCOPES || "[\"workspace\"]")'
         maxCandidates: 128

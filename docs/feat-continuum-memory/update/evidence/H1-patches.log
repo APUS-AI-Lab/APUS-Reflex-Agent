@@ -1,0 +1,4 @@
+deploy/evaluation.patch.yml
+deploy/evaluation-cjoff.patch.yml
+deploy/system3/runtime.patch.yml
+/home/Project/AutoEval/config/autoeval-continuum.patch.yml

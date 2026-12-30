@@ -12,7 +12,12 @@ export interface System3ProcessSupervisionConfig {
   /** `observe` records notices only; `advise` also tells the main model what to do next. */
   readonly mode: 'observe' | 'advise'
   /** Optional dedicated evaluation budget and time to reserve for checks and delivery. */
-  readonly longTask?: false | { readonly budgetMs: number; readonly reserveMs: number }
+  readonly longTask?: false | {
+    /** Total elapsed milliseconds allowed for the unattended task. */
+    readonly budgetMs: number
+    /** Milliseconds reserved for final checks and delivery within the task budget. */
+    readonly reserveMs: number
+  }
   /** Occurrences of the same tool failure in one turn that raise `repeated-error`. */
   readonly repeatedError: number
   /** Failed tool calls in one turn that raise `failed-attempts`. */

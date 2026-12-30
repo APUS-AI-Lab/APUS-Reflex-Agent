@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/home/Project/Harness/APUS-Reflex-Agent/docs/update/evidence/H7-summary-view-roundtrip.py", line 79, in <module>
+    assert check_views(first, reports) == 36
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/Project/Harness/APUS-Reflex-Agent/docs/update/evidence/H7-summary-view-roundtrip.py", line 36, in check_views
+    key = (metadata['source_session_id'], metadata['source_session_seq'])
+           ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'source_session_id'

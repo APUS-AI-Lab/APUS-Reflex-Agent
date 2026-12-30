@@ -112,6 +112,8 @@ kind: "package-reference"
 
 ### 读取与追踪
 
+当派发记录引用私有工作记忆时，`buildRequestView` 需要由获准的请求历史服务读取当时的确切版本。版本不可用或摘要校验不符时，读取方会明确报告不支持重建，不会用当前总结替代。
+
 `readSession` 通过 `Session.create` 回放日志，复用恢复的校验。`readSurface`、`listEvents` 与 `traceEvent` 共用一次 `foldSurface` 遍历，把事件分类为 `current`、`shadowed` 或 `log-only`，并校验从零开始且连续的 seq、表层标记的适用性以及替换或引用完整性；任何违规都以 `SESSION_QUERY_INVALID_SURFACE` 失败。追踪是一次性的：会话血缘只读取一次语料库并确定性遍历父级与后代树；事件追踪沿位置替换者跟进到最终节点，同时保持被引用源事件链接不传递。
 
 </details>

@@ -1,0 +1,39 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_native_monitor_refuses_a_different_run_event_target ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1491/test_native_monitor_refuses_a_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f73f7fb8530>
+
+    def test_native_monitor_refuses_a_different_run_event_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                kwargs.pop("monitor_context", None)
+                return super().run(instruction, **kwargs)
+    
+        monkeypatch.setenv("DSH_MONITOR_EVENT_URL", "http://default.invalid/v1/events")
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+            run_id = service.start_run({
+                "instruction": "Do not send this to a different receiver.",
+                "event_url": "http://other.invalid/v1/events",
+            })
+            _wait_for(lambda: service.run_state(run_id)["status"] in {"completed", "failed"}, "run settlement")
+>           assert service.run_state(run_id)["status"] == "failed"
+E           AssertionError: assert 'completed' == 'failed'
+E             
+E             - failed
+E             + completed
+
+python/sdk/tests/test_service.py:262: AssertionError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_service.py::test_native_monitor_refuses_a_different_run_event_target
+1 failed, 162 deselected in 0.59s

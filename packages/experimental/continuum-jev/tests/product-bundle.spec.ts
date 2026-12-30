@@ -170,6 +170,7 @@ it.each(['full', 'lite'] as const)('loads active Continuum defaults in the %s pr
     mode: 'active',
     selection: 'rank',
     evidenceSelection: true, protectLexicalRecall: true,
+    evidenceRanking: 'legacy',
     candidateOptionRows: 32, candidateOptionKinds: [],
     privacyPolicy: {
       mode: 'controlled',

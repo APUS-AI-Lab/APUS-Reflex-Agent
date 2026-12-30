@@ -1,0 +1,90 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+(node:3319612) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ ❯ |thread-safe| packages/storage/storage-sqlite/tests/sqlite-backend.spec.ts (23 tests | 1 failed) 117ms
+     × propagates filesystem errors other than an existing database file 12ms
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:43:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-fjdgmm/#monitor
+    at file:///tmp/dsh-monitor-loader-fjdgmm/#include
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/storage/storage-sqlite/tests/sqlite-backend.spec.ts > sqlite backend specifics > propagates filesystem errors other than an existing database file
+AssertionError: promise resolved "SqliteKvUnit{ …(6) }" instead of rejecting
+
+- Expected
++ Received
+
+- Error {
+-   "message": "rejected promise",
++ SqliteKvUnit {
++   "closed": false,
++   "descriptor": {
++     "hasGlobal": true,
++     "name": "specimen",
++     "tables": [
++       "records",
++     ],
++     "version": 1,
++   },
++   "globalSelect": StatementSync {
++     "expandedSQL": "SELECT value FROM unit_globals WHERE unit = NULL",
++     "sourceSQL": "SELECT value FROM unit_globals WHERE unit = ?",
++   },
++   "globalUpsert": StatementSync {
++     "expandedSQL": "INSERT INTO unit_globals (unit, value) VALUES (NULL, NULL) ON CONFLICT(unit) DO UPDATE SET value = excluded.value",
++     "sourceSQL": "INSERT INTO unit_globals (unit, value) VALUES (?, ?) ON CONFLICT(unit) DO UPDATE SET value = excluded.value",
++   },
++   "onClose": [Function anonymous],
++   "tables": Map {
++     "records" => {
++       "remove": StatementSync {
++         "expandedSQL": "DELETE FROM \"u_specimen_records\" WHERE key = NULL",
++         "sourceSQL": "DELETE FROM \"u_specimen_records\" WHERE key = ?",
++       },
++       "selectAll": StatementSync {
++         "expandedSQL": "SELECT key, value FROM \"u_specimen_records\"",
++         "sourceSQL": "SELECT key, value FROM \"u_specimen_records\"",
++       },
++       "selectKeys": StatementSync {
++         "expandedSQL": "SELECT key FROM \"u_specimen_records\"",
++         "sourceSQL": "SELECT key FROM \"u_specimen_records\"",
++       },
++       "selectOne": StatementSync {
++         "expandedSQL": "SELECT value FROM \"u_specimen_records\" WHERE key = NULL",
++         "sourceSQL": "SELECT value FROM \"u_specimen_records\" WHERE key = ?",
++       },
++       "upsert": StatementSync {
++         "expandedSQL": "INSERT INTO \"u_specimen_records\" (key, value) VALUES (NULL, NULL) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
++         "sourceSQL": "INSERT INTO \"u_specimen_records\" (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
++       },
++     },
++   },
+  }
+
+ ❯ packages/storage/storage-sqlite/tests/sqlite-backend.spec.ts:233:45
+    231|     await chmod(dir, 0o500)
+    232|     const backend = backendAt(join(dir, 'storage.db'))
+    233|     await expect(backend.kv.open(DESCRIPTOR)).rejects.toMatchObject({ …
+       |                                             ^
+    234|     await backend.close()
+    235|     await chmod(dir, 0o700)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 10 passed (11)
+      Tests  1 failed | 108 passed (109)
+   Start at  15:59:32
+   Duration  5.24s (transform 6.31s, setup 2.92s, import 6.86s, tests 1.75s, environment 1ms)
+

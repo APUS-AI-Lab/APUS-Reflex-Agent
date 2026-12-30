@@ -129,12 +129,12 @@
         # A native gateway handles every tag in one decision. Stop after one failure, without automated probes.
         stopOnProviderFailure: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
         strictStructuredDecision: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev"'
-        maxConcurrentRequests: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 4) : undefined'
-        maxConcurrentPerSession: !!js 'process.env.JEV_MAX_CONCURRENT_PER_SESSION ? Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION) : (process.env.JEV_PROTOCOL?.trim() === "openjev" ? 2 : undefined)'
+        maxConcurrentRequests: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? (process.env.CONTINUUM_JEV_EVIDENCE_RANKING === "tiered" ? 8 : 4)) : undefined'
+        maxConcurrentPerSession: !!js 'process.env.JEV_MAX_CONCURRENT_PER_SESSION ? Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION) : (process.env.JEV_PROTOCOL?.trim() === "openjev" ? (process.env.CONTINUUM_JEV_EVIDENCE_RANKING === "tiered" ? Math.min(8, Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 8)) : 2) : undefined)'
         maxInputTokens: !!js 'process.env.JEV_MAX_INPUT_TOKENS ? Number(process.env.JEV_MAX_INPUT_TOKENS) : undefined'
         maxBatchTokens: !!js 'process.env.JEV_MAX_BATCH_TOKENS ? Number(process.env.JEV_MAX_BATCH_TOKENS) : undefined'
         maxRequestBytes: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_REQUEST_BYTES ?? 32768) : undefined'
-        maxInFlightBytes: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_IN_FLIGHT_BYTES ?? 65536) : undefined'
+        maxInFlightBytes: !!js 'process.env.JEV_PROTOCOL?.trim() === "openjev" ? Number(process.env.JEV_MAX_IN_FLIGHT_BYTES ?? (process.env.CONTINUUM_JEV_EVIDENCE_RANKING === "tiered" ? 3 * 32768 * 8 : 65536)) : undefined'
         protocol: !!js 'process.env.JEV_PROTOCOL?.trim() || "chat-completions"'
         # The served model thinks before answering unless its chat template is
         # told not to, which outlasts System3's 3 s skill-selection deadline:
@@ -173,11 +173,14 @@
         evidenceCoverageMode: active
         evidencePlan:
           mode: active
+          groupedEvidence: !!js 'process.env.CONTINUUM_JEV_EVIDENCE_RANKING === "tiered" ? process.env.CONTINUUM_GROUPED_EVIDENCE !== "0" : undefined'
           scanRefs: 200
           pointBudget: 16
           maxRetainedRefs: 200
           pageRows: 128
+        evidenceUse: !!js 'process.env.CONTINUUM_TURN_MEMORY === "1" || undefined'
         workContext:
+          turnMemory: !!js 'process.env.CONTINUUM_TURN_MEMORY === "1" ? ({ mode: "active", root: process.env.CONTINUUM_TURN_MEMORY_ROOT || "/web-state/work-journal", recentTurnCount: 5, matchTasks: true, summary: { maxCalls: 2, maxTokens: 1024, timeoutMs: 60000 } }) : undefined'
           mode: active
           maxRefs: 128
           maxBytes: 16384
@@ -235,6 +238,11 @@
         compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
         batchTagConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_BATCH_TAG_CONCURRENCY ?? (process.env.JEV_PROTOCOL?.trim() === "openjev" ? 4 : 1))'
         evidenceSelection: true
+        evidenceRanking: !!js 'process.env.CONTINUUM_JEV_EVIDENCE_RANKING ?? "legacy"'
+        rankConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RANK_CONCURRENCY ?? 8)'
+        nativeEvidenceClassification: !!js 'process.env.CONTINUUM_JEV_NATIVE_EVIDENCE_CLASSIFICATION === "1"'
+        rankCoarseChars: !!js 'Number(process.env.CONTINUUM_JEV_RANK_COARSE_CHARS ?? 256)'
+        rankPageBytes: !!js 'Number(process.env.CONTINUUM_JEV_RANK_PAGE_BYTES ?? 32768)'
         candidateOptionRows: !!js 'Number(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_ROWS ?? 32)'
         candidateOptionKinds: !!js '(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_KINDS ?? "").split(",").map(v => v.trim()).filter(Boolean)'
         minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'

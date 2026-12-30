@@ -1,0 +1,39 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+/home/Project/Harness/APUS-Reflex-Agent/scripts/runtime-build-manifest.ts:128
+  if (!required.every(entry => files.includes(entry))) throw new Error('runtime build manifest does not cover every required entry')
+                                                             ^
+
+
+Error: runtime build manifest does not cover every required entry
+    at main (/home/Project/Harness/APUS-Reflex-Agent/scripts/runtime-build-manifest.ts:128:62)
+    at <anonymous> (/home/Project/Harness/APUS-Reflex-Agent/scripts/runtime-build-manifest.ts:133:23)
+    at ModuleJob.run (node:internal/modules/esm/module_job:345:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:665:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+
+Node.js v22.20.0
+/home/Project/Harness/APUS-Reflex-Agent/packages/boot/app-boot/src/runtime-build-manifest.ts:104
+  if (digestArtifactFiles(root, paths).sha256 !== fields.artifactDigest) throw new Error('runtime build artifact digest mismatch')
+                                                                               ^
+
+
+Error: runtime build artifact digest mismatch
+    at verifyRuntimeBuildManifest (/home/Project/Harness/APUS-Reflex-Agent/packages/boot/app-boot/src/runtime-build-manifest.ts:104:80)
+    at main (/home/Project/Harness/APUS-Reflex-Agent/scripts/runtime-build-manifest.ts:117:23)
+    at <anonymous> (/home/Project/Harness/APUS-Reflex-Agent/scripts/runtime-build-manifest.ts:133:23)
+    at ModuleJob.run (node:internal/modules/esm/module_job:345:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:665:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+
+Node.js v22.20.0
+
+ Test Files  3 passed (3)
+      Tests  10 passed (10)
+   Start at  17:40:03
+   Duration  1.97s (transform 2.24s, setup 741ms, import 2.13s, tests 1.34s, environment 0ms)
+

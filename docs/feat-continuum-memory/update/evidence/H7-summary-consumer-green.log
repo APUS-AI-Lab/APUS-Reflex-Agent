@@ -1,0 +1,185 @@
+........................................................F...F.........FF [ 63%]
+.........................................                                [100%]
+=================================== FAILURES ===================================
+_________ test_batch_append_repairs_tail_without_duplicate_inbox_rows __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1516/test_batch_append_repairs_tail0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f8aa1149a90>
+
+    def test_batch_append_repairs_tail_without_duplicate_inbox_rows(
+        tmp_path: Path, monkeypatch,
+    ) -> None:
+        from autoeval.benchmarks.event_sink import EventEnvelope
+        from autoeval.benchmarks.hub_server import _BatchQueue
+    
+        state_dir = tmp_path / "state"
+        sink = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        first = _report(1, kind="step/end")
+        second = _report(2, kind="step/end")
+        sink.accept(first)
+        inbox = next(state_dir.glob("*/inbox.jsonl"))
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(state_dir))
+        queue = _BatchQueue()
+        queue.enqueue([EventEnvelope.from_json(asdict(second))])
+        queue.close()
+        tail = json.dumps(asdict(second), ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+        with inbox.open("ab") as stream:
+            stream.write(tail[: len(tail) // 2])
+    
+        from types import SimpleNamespace
+    
+        from autoeval.benchmarks import event_sink as module
+    
+        original_reader = module._private_reader
+    
+        class BoundedReader:
+            def __init__(self, stream):
+                self.stream = stream
+    
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+    
+            def __iter__(self):
+                return iter(self.stream)
+    
+            def read(self, size=-1):
+                assert 0 <= size <= 1_048_576, "repair must not read the whole inbox at once"
+                return self.stream.read(size)
+    
+        @contextlib.contextmanager
+        def read_inbox(path):
+            with original_reader(path) as stream:
+                yield SimpleNamespace(buffer=BoundedReader(stream.buffer)) if path == inbox else stream
+    
+        monkeypatch.setattr(module, "_private_reader", read_inbox)
+        with sink.batch():
+            sink.accept(second)
+    
+        records = [json.loads(line) for line in inbox.read_text(encoding="utf-8").splitlines()]
+>       assert records == [asdict(first), asdict(second)]
+E       AssertionError: assert [{'evaluation...seq': 2, ...}] == [{'evaluation...seq': 2, ...}]
+E         
+E         At index 0 diff: {'evaluation_id': 'eval-1', 'case_id': 'c1', 'source_session_id': 'session-1', 'seq': 1, 'event': {'type': 'step/end', 'seq': 1, 'time': 1700000000001, 'data': {}}, 'first_seq': 1, 'final': False, 'question': 'do the task', 'question_type': 'unknown', 'benchmark': 'terminalbench', 'harness': 'APUS', 'model': 'deepseek-v4.1-flash', 'run_user': 'eval-user-1', 'trace_user_id': None, 'trace_kind': 'evaluation_case', 'trigger_kind': 'evaluation', 'run_id': '', 'request_id': '', 'delivery_seq': None, 'parent_session_id': None, 'root_session_id': None, 'datase...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests/benchmarks/test_event_sink.py:1590: AssertionError
+_______ test_private_inbox_and_final_receipt_survive_a_receiver_restart ________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1516/test_private_inbox_and_final_r0')
+
+    def test_private_inbox_and_final_receipt_survive_a_receiver_restart(tmp_path: Path) -> None:
+        state_dir = tmp_path / "state"
+        first_client = _Client()
+        sink = EventSink(
+            first_client, benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        report = _source_report("main", 7, 1, "step/end")
+        final = _source_report(
+            "main:service",
+            1,
+            2,
+            "run/end",
+            final=True,
+            final_response="FINAL",
+            finish_reason="completed",
+        )
+    
+        sink.accept(report)
+        inboxes = list(state_dir.glob("*/inbox.jsonl"))
+        assert len(inboxes) == 1
+        inbox = inboxes[0]
+>       assert [json.loads(line) for line in inbox.read_text().splitlines()] == [asdict(report)]
+E       AssertionError: assert [{'evaluation...seq': 7, ...}] == [{'evaluation...seq': 7, ...}]
+E         
+E         At index 0 diff: {'evaluation_id': 'eval-1', 'case_id': 'c1', 'source_session_id': 'main', 'seq': 7, 'event': {'type': 'step/end', 'seq': 7, 'time': 1700000000001, 'data': {}}, 'first_seq': 1, 'final': False, 'question': 'root task', 'question_type': 'unknown', 'benchmark': '', 'harness': '', 'model': '', 'run_user': 'eval-user-1', 'trace_user_id': None, 'trace_kind': 'evaluation_case', 'trigger_kind': 'evaluation', 'run_id': '', 'request_id': '', 'delivery_seq': 1, 'parent_session_id': None, 'root_session_id': 'main', 'dataset_version': '', 'dataset_sha256': '', 'reque...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests/benchmarks/test_event_sink.py:1694: AssertionError
+_ test_recovery_separates_new_reports_from_a_preserved_interrupted_tail[{"evaluation_id":] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1516/test_recovery_separates_new_re0')
+interrupted = b'{"evaluation_id":'
+
+    @pytest.mark.parametrize("interrupted", [b'{"evaluation_id":', b'{"text":"\xe4'])
+    def test_recovery_separates_new_reports_from_a_preserved_interrupted_tail(
+        tmp_path: Path,
+        interrupted: bytes,
+    ) -> None:
+        state_dir = tmp_path / "state"
+        sink = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        sink.accept(_source_report("main", 1, 1, "step/start"))
+        inbox = next(state_dir.glob("*/inbox.jsonl"))
+        with inbox.open("ab") as stream:
+            stream.write(interrupted)
+        recovered = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        final = _source_report(
+            "main:service", 1, 2, "run/end", final=True, final_response="REAL ANSWER"
+        )
+    
+        receipt = recovered.accept(final)
+    
+        assert receipt.recovery_required is True
+        lines = inbox.read_bytes().splitlines()
+        assert lines[1] == interrupted
+>       assert json.loads(lines[-1]) == asdict(final)
+E       AssertionError: assert {'evaluation_...'seq': 1, ...} == {'evaluation_...'seq': 1, ...}
+E         
+E         Omitting 25 identical items, use -vv to show
+E         Right contains 1 more item:
+E         {'summary_request_view': None}
+E         Use -v to get more diff
+
+tests/benchmarks/test_event_sink.py:2045: AssertionError
+_ test_recovery_separates_new_reports_from_a_preserved_interrupted_tail[{"text":"\xe4] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1516/test_recovery_separates_new_re1')
+interrupted = b'{"text":"\xe4'
+
+    @pytest.mark.parametrize("interrupted", [b'{"evaluation_id":', b'{"text":"\xe4'])
+    def test_recovery_separates_new_reports_from_a_preserved_interrupted_tail(
+        tmp_path: Path,
+        interrupted: bytes,
+    ) -> None:
+        state_dir = tmp_path / "state"
+        sink = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        sink.accept(_source_report("main", 1, 1, "step/start"))
+        inbox = next(state_dir.glob("*/inbox.jsonl"))
+        with inbox.open("ab") as stream:
+            stream.write(interrupted)
+        recovered = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        final = _source_report(
+            "main:service", 1, 2, "run/end", final=True, final_response="REAL ANSWER"
+        )
+    
+        receipt = recovered.accept(final)
+    
+        assert receipt.recovery_required is True
+        lines = inbox.read_bytes().splitlines()
+        assert lines[1] == interrupted
+>       assert json.loads(lines[-1]) == asdict(final)
+E       AssertionError: assert {'evaluation_...'seq': 1, ...} == {'evaluation_...'seq': 1, ...}
+E         
+E         Omitting 25 identical items, use -vv to show
+E         Right contains 1 more item:
+E         {'summary_request_view': None}
+E         Use -v to get more diff
+
+tests/benchmarks/test_event_sink.py:2045: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_batch_append_repairs_tail_without_duplicate_inbox_rows
+FAILED tests/benchmarks/test_event_sink.py::test_private_inbox_and_final_receipt_survive_a_receiver_restart
+FAILED tests/benchmarks/test_event_sink.py::test_recovery_separates_new_reports_from_a_preserved_interrupted_tail[{"evaluation_id":]
+FAILED tests/benchmarks/test_event_sink.py::test_recovery_separates_new_reports_from_a_preserved_interrupted_tail[{"text":"\xe4]
+4 failed, 109 passed in 1.57s

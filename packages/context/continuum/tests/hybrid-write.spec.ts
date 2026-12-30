@@ -1216,6 +1216,33 @@ describe('hybrid create indexing', () => {
     ])
   })
 
+  it('keeps the independent recall allowance active without a task projection', async () => {
+    const h = await harness(Promise.resolve(), false, 'explicit', false, {
+      sessionId: 'recall-without-task', sharing: 'session', coverage: true,
+      evidencePlan: { mode: 'active', groupedEvidence: true },
+      workContext: { mode: 'off', maxRefs: 128, maxAgeMs: 60000, maxBytes: 16384, advice: false,
+        recallBudgetRanges: { maxExcerptBytes: { min: 1024, base: 2048, max: 8192 } } },
+    })
+    const resolve = h.adapter.resolveModel.bind(h.adapter)
+    h.adapter.resolveModel = async (provider, model) => ({
+      ...await resolve(provider, model), context: { contextWindow: 65536 }, defaultMaxTokens: 2048,
+    })
+    const source = sourceMessage(h.agent)
+    h.service.create(h.agent, { id: MemoryId('independent-record'), kind: 'fact', scope: 'workspace', content: 'red green',
+      sourceRefs: [{ sessionId: h.agent.session.id, eventSeq: source.seq }] })
+    await h.service.whenSettled(h.agent)
+    const mounted: ContinuumMemorySelector = h.selector
+    const votes: object[] = []
+    mounted.judgeWork = async (_, input) => {
+      votes.push({ lane: input.lane, range: input.recallBudgets?.maxExcerptBytes, groups: input.rows.length })
+      return undefined
+    }
+    h.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check red green.' }] }))
+    await h.agent.whenIdle()
+    expect(votes).toEqual([{ lane: 'recall', range: { min: 1024, base: 2048, max: 8192 }, groups: 0 }])
+    expect(h.adapter.requests).toHaveLength(1)
+  })
+
   it('omits a read limit above the entire corpus and does not trim history on an unseen work group', async () => {
     const h = await harness(Promise.resolve(), false, 'explicit', false, {
       sessionId: 'small-corpus', sharing: 'session', coverage: true,
@@ -1232,12 +1259,16 @@ describe('hybrid create indexing', () => {
     const mounted: ContinuumMemorySelector = h.selector
     const sent: object[] = []
     mounted.judgeWork = async (_, input) => {
-      sent.push({ reads: input.recallBudgets?.maxSourceReads, history: input.historyBudget, excerpt: input.recallBudgets?.maxExcerptBytes })
+      sent.push({ lane: input.lane, empty: !input.rows.length, reads: input.recallBudgets?.maxSourceReads,
+        history: input.historyBudget, excerpt: input.recallBudgets?.maxExcerptBytes })
       return undefined
     }
     h.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check red green.' }] }))
     await h.agent.whenIdle()
-    expect(sent).toEqual([{ reads: undefined, history: undefined, excerpt: { min: 1024, base: 2048, max: 8192 } }])
+    expect(sent).toEqual([
+      { lane: 'task', empty: false, reads: undefined, history: undefined, excerpt: undefined },
+      { lane: 'recall', empty: true, reads: undefined, history: undefined, excerpt: { min: 1024, base: 2048, max: 8192 } },
+    ])
   })
 
   it('resizes the actual hybrid excerpt and invalidates an oversized cached recall', async () => {

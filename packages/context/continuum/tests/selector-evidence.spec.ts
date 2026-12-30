@@ -309,3 +309,33 @@ describe('declared dual-function recall never falls back to lexical injection', 
     expect(messages[1]?.source).toMatchObject({ recordIds: ['migration'] })
   })
 })
+
+it.each([true, false])('reconstructs only complete tiered group witnesses from stored distributions (valid=%s)', async (valid) => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  const session = Session.create(SessionId('tiered-group-replay'))
+  const records = store()
+  records.create({ id: MemoryId('alternate'), kind: 'fact', scope: 'workspace', content: 'Another migration notice.',
+    sourceRefs: [{ sessionId: SessionId('source'), eventSeq: SessionSeq(2) }] })
+  const memory = new ContinuumMemoryController(records, { enabled: true, mode: 'active', reflexMounted: true })
+  const ids = ['migration', 'budget', 'alternate']
+  const options = ['keep', 'basis_0_1_2', 'basis_1_0_2', 'basis_2_0_1', 'drop', 'uncertain']
+  const group = 'joint_m0_m1_m2'
+  const probabilities = Object.fromEntries(options.map(key => [`${group}__${key}`, key === 'basis_0_1_2' ? 0.95 : 0.01]))
+  const selector: ContinuumMemorySelector = {
+    select: async () => selection(ids.slice(0, 2), {
+      ...settled(ids), policy: { selection: 'rank', evidenceSelection: true, minRelevance: 0.7, evidenceRanking: 'tiered-v1' },
+      batches: [{ response: { answers: { fine_m0: { type: 'choice', probabilities: Object.fromEntries(ids.flatMap((_, i) =>
+        ['keep', 'drop', 'exclude'].map(name => [`m${i}__${name}`, name === 'drop' ? 0.32 : 1 / 150]))) } } } }],
+      annotations: [{ target: 0, kind: group, ids: ids.slice(0, 2) }],
+      response: { answers: { [`groups_${group}`]: { type: 'choice', probabilities: valid ? probabilities : { bad: 1 } } } },
+    }),
+  }
+  installContinuumMemoryControllerContext(ctx, () => memory, () => ({ scopes: ['workspace'] }), {
+    maxCandidates: 3, candidatePool: 'all', maxExcerptBytes: 100, maxTotalBytes: 512,
+    evidencePlan: { mode: 'active', groupedEvidence: true },
+  }, () => selector)
+  const { messages } = await recall(ctx, session)
+  const source = messages.find(m => m.source.kind === 'continuum-memory')?.source
+  expect(source?.recordIds ?? []).toEqual(valid ? ['migration', 'budget'] : [])
+})

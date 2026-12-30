@@ -682,6 +682,8 @@ export interface WorkJudgement extends WorkEvidence {
 export interface HistoryProjectionEventData {
   /** Work classification is not a long-term ranking. Prepared means durable intent, never delivery. */
   readonly work?: WorkEvidence
+  /** Only an identity; the rendered work input is not a historical conversation message. */
+  readonly workInput?: import('./work-persistence.ts').WorkInputReference
   readonly version: 1
   readonly turn: number
   readonly step: number

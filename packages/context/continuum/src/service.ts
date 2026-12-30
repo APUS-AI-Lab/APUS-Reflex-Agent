@@ -37,6 +37,13 @@ import {
 import { MemoryAccess, type MemoryGrants, classifyStatement, memoryDomain, memoryPublication, sessionOnly, type MemoryPublication } from './sharing.ts'
 import { ContinuumRequestHistory } from './request-history.ts'
 import { resolveRecallBudgets, workProjection } from './work-context.ts'
+import { WorkChain, type WorkChainView } from './work-chain.ts'
+import { WorkJournal } from './work-persistence.ts'
+import { matchTask, relateWork } from './work-selection.ts'
+import { mergeEarlierWork, summarizeStep } from './work-summary.ts'
+import type { VerifyFusion } from './work-integration.ts'
+import { historyDisabled } from './round-history.ts'
+import type { Assignment, Confirmation, WorkRelation } from './work-memory.ts'
 import { indexedBody } from './memory-index.ts'
 import { installLookupBudget } from './lookup-budget.ts'
 import { isIndexableSourceEvent, memorySources, observeMemorySource } from './memory-sources.ts'
@@ -68,6 +75,8 @@ declare module '@deepseek-ai/cordis' {
 
 /** Profile settings accepted by direct service consumers before Loader normalization. */
 export interface ContinuumConfig extends ContinuumMemoryContextConfig {
+  /** Offer source-bound references after final memory selection, off unless explicitly enabled. */
+  readonly evidenceUse?: boolean | undefined
   readonly enabled: boolean
   readonly mode: 'off' | 'shadow' | 'active'
   readonly scopes: string[]
@@ -241,6 +250,12 @@ interface ReplayStep extends ReplayJudgement {
   readonly candidates: readonly ContinuumExecutionCandidate[]
 }
 
+const summaryLimits = {
+  maxCalls: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
+  maxTokens: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
+  timeoutMs: z.number().step(1).min(1).max(2147483647).required(),
+}
+
 /** Typed schema fields reusable by profile providers with their own defaults. */
 export const ContinuumConfigFields = {
   enabled: z.boolean().default(false).volatile(),
@@ -256,6 +271,7 @@ export const ContinuumConfigFields = {
   taskGrant: z.string().min(1),
   sharedGrant: z.string().min(1),
   evidenceRecall: z.boolean().default(false),
+  evidenceUse: z.union([z.const(undefined), z.boolean()]),
   evidencePlan: z.union([z.const(undefined), z.object({
     mode: z.union([z.const('off'), z.const('shadow'), z.const('active')]).default('off'),
     groupedEvidence: z.union([z.const(undefined), z.boolean()]),
@@ -341,6 +357,18 @@ export const ContinuumConfigFields = {
     maxAgeMs: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
     advice: z.boolean().default(false),
     longTaskEvidence: z.union([z.const(undefined), z.boolean()]),
+    turnMemory: z.union([z.const(undefined), z.object({
+      mode: z.union([z.const('off'), z.const('shadow'), z.const('active')]).default('off'),
+      revisitAfterSteps: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
+      recentTurnCount: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(5),
+      matchTasks: z.boolean().default(false),
+      summary: z.union([z.const(undefined), z.object({
+        ...summaryLimits,
+        stepsPerCall: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
+      })]),
+      merge: z.union([z.const(undefined), z.object(summaryLimits)]),
+      root: z.string().min(1).required(),
+    })]),
     recallBudgetRanges: z.union([z.const(undefined), z.const(true), z.dict(z.object({
       min: z.number().step(1).min(1).required(),
       base: z.union([z.const(undefined), z.number().step(1).min(1)]),
@@ -405,8 +433,31 @@ export type LessonVerifier = (input: {
   readonly current: () => boolean
 } | undefined
 
+/** Trusted host decisions. A generated suggestion never becomes an authorization. */
+export interface WorkAuthority {
+  /** Certify a proposed presentation against all original items. No authority means no substitution. */
+  verifyIntegration?: VerifyFusion
+  /** @param input - The authorized human statement before the first dispatch.
+   * @returns An explicit local task and its permitted links, or no host binding.
+   */
+  assign?(input: { agent: Agent; turn: number; text: string }): Assignment | undefined
+  /** @param input - A closed step for which the host can verify native outcomes.
+   * @returns Confirmed results with their source basis, not a prediction.
+   */
+  verify?(input: { agent: Agent; turn: number; step: number; taskId: string }): Confirmation | undefined
+}
+
 /** Access the active Session's source-backed memory. */
 export interface ContinuumMemoryService {
+  /** @param authority - Exclusive trusted owner of task directives and verified outcomes.
+   * @returns A disposer that revokes future updates.
+   */
+  registerWorkAuthority?(authority: WorkAuthority): () => void
+  /** Inspect a detached, owner-bound Session work chain.
+   * @param agent - Live owner of the requested Session.
+   * @returns No view when the feature or its read grant is unavailable.
+   */
+  workChainSnapshot?(agent: Agent): WorkChainView | undefined
   /** Register the host's read-only verifier for reviewed lessons, never a model-generated approval.
    * @param verifier - Checks identity, applicability, approval and successful remediation for the current scope.
    * @returns A disposer that revokes the registration and any pending advice.
@@ -1119,7 +1170,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         throw new RangeError('evidencePlan.pageRows requires maxRetainedRefs and must not exceed it')
       }
     }
-    const recallBudgets = resolveRecallBudgets(config.workContext)
+    const recallBudgets = resolveRecallBudgets(config.workContext, plan?.mode === 'active')
     const range = config.workContext?.historyRetainRange
     if ((range || recallBudgets) && ctx.get('requestHistory') !== undefined) {
       throw new TypeError('historyRetainRange and recallBudgetRanges require Continuum to provide the request history')
@@ -1176,6 +1227,9 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     }
     const scoped = this.scoped
     const work = config.workContext
+    // A journal belongs to this exact permission epoch. Never resolve an old chain under a new grant.
+    const workOwner = (session: Session) => JSON.stringify([config.userPartition, config.sharing,
+      config.projectGrant, config.taskGrant, config.sharedGrant, new MemoryAccess(config, session.id, true).readable(config.scopes)])
     const lookupStepLimits = recallBudgets ? new WeakMap<Session, {
       readonly maxHistoryLookupSteps: number
       readonly maxStalledLookups: number
@@ -1197,7 +1251,17 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     lookupStepLimits, lookupProgress, plan?.mode === 'active', () => this.permitted('readback') && this.permitted('recall'),
     plan?.supplementalCues) : undefined
     if (ctx.get('requestHistory') === undefined) new ContinuumRequestHistory(ctx, this, {
-      answerNotice, historyRetainRange: range,
+      answerNotice, historyRetainRange: range, evidenceUse: config.evidenceUse,
+      workInput: (session, turn, step, ref, visible) => {
+        if (!work?.turnMemory || !this.canReadWork()) return
+        if (ref !== undefined) {
+          const reader = new WorkJournal(work.turnMemory.root, workOwner(session), session, true)
+          try { return reader.input(turn, step, work.maxBytes, work.turnMemory.recentTurnCount, ref, visible) } finally { reader.close() }
+        }
+        if (work.mode !== 'active' || work.turnMemory.mode !== 'active') return
+        return this.workChains.get(session)?.journal.input(turn, step, work.maxBytes, work.turnMemory.recentTurnCount, undefined, visible,
+          work.turnMemory.revisitAfterSteps)
+      },
       evidenceRecall, evidencePlan: config.evidencePlan, historyAllowed: () => this.permitted('readback') && this.permitted('recall'),
       evidenceCoverageMode: config.evidenceCoverageMode, conflict: config.conflict,
       ...(config.historyRetainTokens === undefined ? {} : { historyRetainTokens: config.historyRetainTokens }),
@@ -1295,13 +1359,142 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         ? (agent, query, selected, authorized, current, signal) => this.relatedRecall(agent, query, selected, authorized, current, signal)
         : undefined)
     })
-    ctx.on('agent/created', ({ agent }) => { this.agentsBySession.set(agent.session.id, agent) })
-    ctx.on('agent/pre-step', ({ agent, signal }, next) => {
+    ctx.on('agent/created', ({ agent }) => {
+      this.agentsBySession.set(agent.session.id, agent)
+      if (work && work.mode !== 'off' && work.turnMemory && work.turnMemory.mode !== 'off' && this.canReadWork()) {
+        const journal = new WorkJournal(work.turnMemory.root, workOwner(agent.session), agent.session)
+        try {
+          this.workChains.set(agent.session, new WorkChain(agent.session.id, journal, work.turnMemory.recentTurnCount))
+        } catch (error) {
+          journal.close()
+          throw error
+        }
+      }
+    })
+    if (work?.turnMemory && work.turnMemory.mode !== 'off') ctx.on('tools/result', (exec, result) => {
+      if (exec.agent && !exec.parent && !result.isError && this.canReadWork() && !this.workAuthority?.verify) {
+        this.workChains.get(exec.agent.session)?.observeMutation(exec.callId, exec.name, result.value)
+      }
+    })
+    const finishWork = async (agent: Agent, signal: AbortSignal, final = false) => {
+      const chain = this.workChains.get(agent.session)
+      const limits = work?.turnMemory?.summary
+      const current = () => this.canReadWork() && this.workChains.get(agent.session) === chain
+      if (!work || !limits || !chain || !current()) return
+      try {
+        const timing = async (text: string, turn: number, step: number) => {
+          const selector = ctx.get('continuumMemorySelector')
+          const history: unknown = ctx.get('requestHistory')
+          const allowed = () => current() && !signal.aborted && this.permitted('sendToJev')
+            && sameService(selector, ctx.get('continuumMemorySelector'))
+          if (work.mode !== 'active' || work.turnMemory?.mode !== 'active' || !allowed()
+            || !selector?.judgeWork || !(history instanceof ContinuumRequestHistory)) return true
+          const remaining = limits.maxCalls - (chain.latest()?.summaryAttempts ?? 0)
+          const id = `summary:${turn}:${step}`
+          const plan = { turn, step: final ? step : step + 1, current: allowed, groups: [{ ids: [id], priority: 1 }] }
+          const answer = await selector.judgeWork(agent, { lane: 'summary', owner: selector, current: allowed,
+            query: final ? 'Will a later turn need this outcome beyond the reply itself?'
+              : remaining === 1 ? 'Last opportunity: does this correct a reading, resolve a gap or establish a stable result worth recording now rather than waiting?'
+                : 'Does this change what is known?',
+            revision: id, rows: [{ ids: [id], text }],
+            prepare: evidence => history.prepareWorkBatch(agent.session, plan, evidence) }, signal)
+          if (!allowed()) return false
+          const vote = answer?.evidence
+          if (!answer?.applied || vote?.phase !== 'settled' || vote.groups.length !== 1 || vote.groups[0]?.length !== 1
+            || vote.groups[0][0] !== id || vote.labels?.length !== 1 || vote.labels[0]?.length !== 1) return !final && remaining > 1
+          return vote.labels[0][0] === 'summarize'
+        }
+        return await summarizeStep(ctx, agent.session, chain, limits, work.maxBytes, signal, current, timing, final)
+      } catch {
+        signal.throwIfAborted()
+        ctx.logger.warn('Continuum: work update unavailable; retaining the last accepted summary.')
+      }
+    }
+    ctx.on('agent/turn-stopping', async ({ agent, signal }) => {
+      await finishWork(agent, signal, true)
+      const chain = this.workChains.get(agent.session)
+      const limits = work?.turnMemory?.merge
+      const authority = this.workAuthority
+      const verify = authority?.verifyIntegration
+      if (!work || !limits || !chain || !verify) return
+      const current = () => this.workAuthority === authority && this.canReadWork() && this.workChains.get(agent.session) === chain
+      try {
+        await mergeEarlierWork(ctx, agent.session, chain, limits, work.maxBytes, signal, current, verify)
+      } catch {
+        signal.throwIfAborted()
+        ctx.logger.warn('Continuum: work integration unavailable; retaining the original statements.')
+      }
+    })
+    ctx.on('agent/pre-step', async ({ agent, signal, turn, step }, next) => {
+      const changed = step > 1 && await finishWork(agent, signal)
       // The turn signal outlives this pre-step; a step it opens is cancelled with the same signal.
       this.turnSignals.set(agent, signal)
-      return next()
+      const decision = await next()
+      const session = agent.session
+      const chain = this.workChains.get(session)
+      if (!chain || !work || decision.kind !== 'enter' || !this.canReadWork()) return decision
+      const compare = async (readings: string[]): Promise<WorkRelation[]> => {
+        if (!readings.length || work.mode !== 'active' || work.turnMemory?.mode !== 'active') return []
+        const selector = ctx.get('continuumMemorySelector')
+        const history: unknown = ctx.get('requestHistory')
+        const current = () => !signal.aborted && this.workChains.get(session) === chain && this.canReadWork()
+          && this.permitted('sendToJev') && sameService(selector, ctx.get('continuumMemorySelector'))
+        if (!selector?.judgeWork || !(history instanceof ContinuumRequestHistory) || !current()) return []
+        try {
+          const view = history.preview(session, session.deriveMessages(), { turn, step }, decision.messages, true)
+          const links = await relateWork({ agent, history, selector, current, turn, step, signal, view,
+            readings, maxRefs: work.maxRefs, maxBytes: work.maxBytes })
+          if (current()) return links
+        } catch {
+          signal.throwIfAborted()
+          ctx.logger.warn('Continuum: evidence comparison unavailable; keeping original statements.')
+        }
+        return []
+      }
+      if (changed) chain.relate(changed.position, await compare(changed.readings))
+      const message = decision.messages.find(m => m.source.kind === 'user')
+      if (step === 1 && message && !historyDisabled(message.content.flatMap(b => b.type === 'text' ? b.text : []).join(' '))) {
+        let assigned: Assignment | undefined
+        try {
+          assigned = this.workAuthority?.assign?.({ agent, turn,
+            text: message.content.flatMap(b => b.type === 'text' ? b.text : []).join('\n') })
+        } catch {
+          ctx.logger.warn('Continuum: task assignment unavailable; keeping this turn isolated.')
+          return decision
+        }
+        const goal = ctx.get('sessionProjections')?.stateOf(session, 'goal')?.current?.goal
+        const history: unknown = ctx.get('requestHistory')
+        const selector = ctx.get('continuumMemorySelector')
+        let taskId = assigned?.taskId ?? (goal && `goal:${goal.id}`)
+        if (!taskId && work.turnMemory?.matchTasks && selector?.judgeWork && history instanceof ContinuumRequestHistory) {
+          const current = () => !signal.aborted && this.workChains.get(session) === chain && this.canReadWork()
+            && this.permitted('sendToJev') && sameService(selector, ctx.get('continuumMemorySelector'))
+          const tasks = chain.goals().filter(task => task.firstTurn < turn && task.currentObjectives.length)
+          if (current()) taskId = await matchTask({ agent, message, signal, turn, tasks, current, selector, history,
+            maxBytes: work.maxBytes, maxRefs: work.maxRefs })
+          if (!current()) return decision
+        }
+        if (taskId) {
+          const earlier = new Map<string, number>()
+          for (const [text, slot] of chain.priorReadings(taskId)) {
+            if (slot && slot.turn < turn) earlier.set(text, slot.turn)
+            if (earlier.size >= work.maxRefs) break
+          }
+          const byDigest = new Map([...earlier].map(([text, n]) => [createHash('sha256').update(text).digest('hex'), n]))
+          const links = await compare([...earlier.keys()])
+          if (this.workChains.get(session) === chain && this.canReadWork() && !signal.aborted) {
+            this.workBindings.set(session, { id: message.id, assignment: assigned ?? { taskId },
+              relations: links.map(row => ({ ...row, priorTurn: byDigest.get(row.reading) })) })
+          }
+        }
+      }
+      return decision
+    })
+    ctx.effect(() => () => {
+      for (const agent of this.agentsBySession.values()) this.releaseWork(agent.session)
     })
     ctx.on('agent/disposed', ({ agent }) => {
+      this.releaseWork(agent.session)
       this.projections.get(agent)?.controller.setSwitch({ enabled: false, mode: 'off', reflexMounted: false })
       this.invalidateReaders(agent.session)
       this.projections.delete(agent)
@@ -1312,6 +1505,82 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       this.replayAdmissionSessions.delete(agent.session)
       this.conflictWrites?.cancel(agent.session)
       this.disposedAgents.add(agent)
+    })
+    ctx.on('session/event', (session, event) => {
+      const chain = this.workChains.get(session)
+      if (chain && this.canReadWork()) {
+        const bound = this.workBindings.get(session)
+        const binding = event.type === 'user/message' && bound?.id === event.data.id ? bound.assignment : undefined
+        if (binding || event.type === 'turn/end') this.workBindings.delete(session)
+        try {
+          chain.observe(event, binding, binding ? bound?.relations : undefined)
+        } catch {
+          this.releaseWork(session)
+          ctx.logger.warn('Continuum: work update could not be confirmed. Reopen the Session to restore its last revision.')
+          return
+        }
+        if (event.type === 'step/end' && this.workAuthority?.verify) {
+          const owner = this.agentsBySession.get(session.id)
+          const latest = chain.latest()
+          if (owner?.session === session && latest && 'turn' in latest && latest.status === 'active'
+            && latest.turn === event.data.turn && latest.steps === event.data.step) {
+            const position = { turn: latest.turn, step: latest.steps, version: latest.version }
+            try {
+              const confirmation = this.workAuthority.verify({ agent: owner, ...position, taskId: latest.taskId })
+              if (confirmation) chain.confirm(position, confirmation)
+            } catch {
+              ctx.logger.warn('Continuum: the host did not confirm this step; no result was inferred.')
+            }
+          }
+        }
+      }
+    })
+    // Count settlements in the observed turn, not provider attempts or replayed events from other turns.
+    const counters = new WeakMap<Session, {
+      dispatches: number
+      workProjections: number
+      automaticDecisions: number
+      admissions: number
+      admissionFailures: number
+      rankingFailures: number
+      rankingDecisions: number
+      unscored: number
+    }>()
+    ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/start' && process.env.DSH_HISTORY_DIAGNOSTICS === '1') {
+        counters.set(session, { dispatches: 0, workProjections: 0, automaticDecisions: 0, admissions: 0, admissionFailures: 0,
+          rankingFailures: 0, rankingDecisions: 0, unscored: 0 })
+      }
+      const counts = counters.get(session)
+      if (!counts) return
+      const kind: string = event.type
+      if (kind === 'llm/dispatch') counts.dispatches++
+      if (event.type === 'continuum/history-projection' && event.data.workInput) counts.workProjections++
+      if (event.type === 'continuum/memory-recall-decision') counts.automaticDecisions++
+      // The optional selector owns its event types; no dependency on the provider package.
+      const data: unknown = event.data
+      if (data && typeof data === 'object') {
+        if (kind === 'continuum/memory-admission' && 'phase' in data && data.phase === 'settled') {
+          counts.admissions++
+          if ('failure' in data && data.failure) counts.admissionFailures++
+        }
+        if (kind === 'continuum/memory-decision' && 'evaluation' in data) {
+          const vote = data.evaluation
+          if (vote && typeof vote === 'object' && 'phase' in vote && vote.phase === 'settled'
+            && !('stage' in vote && vote.stage === 'direction')) {
+            counts.rankingDecisions++
+            if ('failure' in data && data.failure) counts.rankingFailures++
+            if ('unscoredIds' in vote && Array.isArray(vote.unscoredIds)) counts.unscored += vote.unscoredIds.length
+          }
+        }
+      }
+      if (event.type !== 'turn/end') return
+      counters.delete(session)
+      const turn = this.workChains.get(session)?.latest()
+      const work = turn?.turn === event.data.turn ? { summaryAttempts: turn.summaryAttempts ?? 0,
+        summaryFailures: turn.summaryFailures?.length ?? 0, interpretations: turn.summary.interpretations.length,
+        pendingObservations: turn.pendingObservations?.length ?? 0 } : {}
+      process.stderr.write(`DSH_MEMORY_TURN ${JSON.stringify({ ...counts, ...work })}\n`)
     })
     ctx.on('session/event', (session, event) => {
       this.freshSources.get(session)?.push(event)
@@ -1376,6 +1645,33 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         if (!sessions || !await sessions.flush(agent.session)) throw new Error('Memory handoff requires confirmed session sources')
       }
     })
+  }
+
+  private workAuthority?: WorkAuthority | undefined
+
+  registerWorkAuthority(authority: WorkAuthority): () => void {
+    if (this.workAuthority) throw new Error('Work authority is already registered')
+    this.workAuthority = authority
+    return () => { if (this.workAuthority === authority) this.workAuthority = undefined }
+  }
+
+  private readonly workChains = new WeakMap<Session, WorkChain>()
+  private readonly workBindings = new WeakMap<Session, { id: string; assignment: Assignment; relations: WorkRelation[] }>()
+
+  private releaseWork(session: Session): void {
+    const chain = this.workChains.get(session)
+    this.workChains.delete(session)
+    chain?.journal.close()
+  }
+
+  private canReadWork(): boolean {
+    const state = this.state()
+    return state.enabled && state.mode === 'active' && this.permitted('readback') && this.permitted('recall')
+  }
+
+  workChainSnapshot(agent: Agent): WorkChainView | undefined {
+    if (this.agentsBySession.get(agent.session.id) !== agent || !this.canReadWork()) return
+    return this.workChains.get(agent.session)?.snapshot()
   }
 
   state(): ReturnType<ContinuumMemoryController['state']> {

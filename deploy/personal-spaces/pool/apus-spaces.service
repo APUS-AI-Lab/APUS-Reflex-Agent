@@ -1,0 +1,22 @@
+[Unit]
+Description=APUS on-demand execution pool
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/data/apus-spaces/bin
+ExecStart=/usr/bin/python3 -IB /data/apus-spaces/bin/pool.py
+Environment=APUS_SLOTS=4 APUS_IDLE_SECONDS=1800
+Restart=on-failure
+RestartSec=15
+RuntimeDirectory=apus-spaces
+RuntimeDirectoryMode=0711
+UMask=0077
+TimeoutStopSec=100
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

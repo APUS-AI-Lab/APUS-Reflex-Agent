@@ -1,5 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import Jev from '../src/index.ts'
 
 const decision = (prefix: string, count: number) => ({
@@ -104,4 +104,44 @@ it('rechecks a queued provider registration before sending the pinned request', 
     await expect(pending).resolves.toMatchObject({ kind: 'unknown' })
     expect(seen).toEqual(['first0'])
   } finally { gate.resolve(undefined); dispose(); await ctx.fiber.dispose() }
+})
+
+it.each([16, 64])('bounds the native waiting queue at %i independently of its single HTTP permit', async (capacity) => {
+  const ctx = new Context()
+  const release = Promise.withResolvers<undefined>()
+  const ready = Promise.withResolvers<undefined>()
+  let active = 0
+  let peak = 0
+  let sent = 0
+  vi.stubGlobal('fetch', async () => {
+    peak = Math.max(peak, ++active)
+    sent++
+    ready.resolve(undefined)
+    await release.promise
+    active--
+    return Response.json({ object: 'structured_decision', model: 'test', usage: { input_tokens: 2, output_tokens: 0 },
+      answers: { check: { type: 'noul', noul: 0.9, probabilities: { yes: 0.9, no: 0.1 } } } })
+  })
+  try {
+    await ctx.plugin(Jev, { endpoint: 'http://localhost', model: 'test', strictStructuredDecision: true,
+      maxConcurrentRequests: 1, maxConcurrentPerSession: 1, ...(capacity === 64 ? { maxQueuedRequests: 64 } : {}) })
+    const sessions = [{}, {}, {}, {}]
+    const ask = (i: number) => ctx.jev.scoreNoulBatch({ model: 'test', state: { i },
+      questions: { check: { type: 'noul', instructions: 'Does the source support the claim?' } } }, undefined, sessions[i % 4])
+    const first = ask(0)
+    await ready.promise
+    const queued = Promise.allSettled(Array.from({ length: capacity + 1 }, (_, i) => ask(i + 1)))
+    expect(sent).toBe(1)
+    release.resolve(undefined)
+    await first
+    const results = await queued
+    expect(results.at(-1)).toMatchObject({ status: 'rejected', reason: { failure: { code: 'rate-limited' } } })
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(capacity)
+    expect(sent).toBe(capacity + 1)
+    expect(peak).toBe(1)
+  } finally {
+    release.resolve(undefined)
+    vi.unstubAllGlobals()
+    await ctx.fiber.dispose()
+  }
 })

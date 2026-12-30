@@ -107,6 +107,8 @@ export interface Config {
   readonly maxRequestBytes?: number
   /** Total input bytes reserved by active requests on this service. Protected default: 64 KiB. */
   readonly maxInFlightBytes?: number
+  /** Maximum waiting groups per instance. Defaults to 16 per active permit; the byte limit applies independently. */
+  readonly maxQueuedRequests?: number
   /** Total input reservations of waiting groups, separate from active requests. */
   readonly maxQueuedBytes?: number
   /** Maximum consecutive online grants before an eligible background group takes a turn. */
@@ -160,6 +162,7 @@ export default class Jev extends TypertRemoteService {
     maxRequestBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
     maxInFlightBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
     maxOnlineBurst: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(4),
+    maxQueuedRequests: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
     maxQueuedBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
     stopOnProviderFailure: z.boolean().default(false),
     stopOnUncertainDispatch: z.boolean().default(false),
@@ -182,6 +185,7 @@ export default class Jev extends TypertRemoteService {
   private readonly maxRequestBytes: number | undefined
   private readonly maxInFlightBytes: number | undefined
   private activeBytes = 0
+  private readonly maxQueuedRequests: number
   private readonly maxQueuedBytes: number
   private queuedBytes = 0
   private onlineBurst = 0
@@ -209,13 +213,15 @@ export default class Jev extends TypertRemoteService {
     this.stopOnProviderFailure = this.stopOnUncertainDispatch || config.stopOnProviderFailure === true
     this.strictStructuredDecision = config.strictStructuredDecision === true
     const bounded = this.strictStructuredDecision || this.stopOnProviderFailure
-      || config.maxInFlightBytes !== undefined || config.maxRequestBytes !== undefined || config.maxQueuedBytes !== undefined
+      || config.maxInFlightBytes !== undefined || config.maxRequestBytes !== undefined
+      || config.maxQueuedBytes !== undefined || config.maxQueuedRequests !== undefined
     this.maxConcurrentRequests = config.maxConcurrentRequests ?? (bounded ? 4 : undefined)
     this.maxInFlightBytes = config.maxInFlightBytes ?? (bounded ? 65_536 : undefined)
     this.maxRequestBytes = config.maxRequestBytes ?? (bounded ? Math.min(32_768, this.maxInFlightBytes ?? 32_768) : undefined)
     if (this.maxInFlightBytes !== undefined && this.maxRequestBytes !== undefined && this.maxRequestBytes > this.maxInFlightBytes) {
       throw new JevConfigurationError('maxRequestBytes cannot exceed maxInFlightBytes')
     }
+    this.maxQueuedRequests = config.maxQueuedRequests ?? (this.maxConcurrentRequests ?? Infinity) * MAX_JEV_QUESTIONS
     this.maxQueuedBytes = config.maxQueuedBytes ?? Math.min(Number.MAX_SAFE_INTEGER, (this.maxInFlightBytes ?? 65_536) * MAX_JEV_QUESTIONS)
     this.maxOnlineBurst = config.maxOnlineBurst ?? 4
     this.perSession = config.maxConcurrentPerSession
@@ -409,6 +415,9 @@ export default class Jev extends TypertRemoteService {
     const provider = this.enabled() ? this.lookup(this.defaultProviderId()) : undefined
     return provider instanceof SystemOneProvider && provider.info.id === this.builtinProviderId && provider.nativeNoulBatch
   }
+
+  /** True when ordinary and native binary requests both omit the effort setting. */
+  get nativeNoulParity(): boolean { return this.strictStructuredDecision && this.nativeNoulBatch }
 
   /** Whether native tagging can use the provider's session queues instead of the legacy process queue. */
   get sessionScheduling(): boolean { return this.perSession !== undefined }
@@ -679,10 +688,9 @@ export default class Jev extends TypertRemoteService {
     lane: object, bytes: number, tokens: number, background: boolean, execute: (stop?: AbortSignal) => Promise<T>,
     signal?: AbortSignal, siblings?: AbortController,
   ): Promise<T> {
-    const limit = this.maxConcurrentRequests ?? Infinity
     const stop = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal
     stop.throwIfAborted()
-    if (this.queued >= limit * MAX_JEV_QUESTIONS || bytes > this.maxQueuedBytes - this.queuedBytes) {
+    if (this.queued >= this.maxQueuedRequests || bytes > this.maxQueuedBytes - this.queuedBytes) {
       throw new JevProviderError({ code: 'rate-limited', message: 'Jev request queue is full' })
     }
     await new Promise<void>((resolve, reject) => {

@@ -1,0 +1,66 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_persisted_request_view_body_is_read_back_from_its_inbox_line _______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1475/test_persisted_request_view_bo0')
+
+    def test_persisted_request_view_body_is_read_back_from_its_inbox_line(tmp_path: Path) -> None:
+        """视图正文只留在收件箱；内存只保存 dispatch 到行偏移的索引。
+    
+        跨批场景：第一批发 dispatch/assistant/settled，第二批才来 step/end 与
+        turn/end。若视图正文被丢弃而没有按偏移回读，第二批的投影就再也配不上
+        这次调用，节点只能标 unverifiable。
+        """
+        state_dir = tmp_path / "state"
+        client = _Client()
+        sink = EventSink(
+            client, benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir,
+        )
+        try:
+            view = _view(3, 1, 1)
+            first: list[EventEnvelope] = [
+                _report_from(1, 1, kind="turn/start"),
+                _report_from(2, 1, kind="step/start"),
+            ]
+            first.extend(_llm_call(3, 1, 1, view=view))
+            for envelope in first:
+                sink.accept(envelope)
+            case = sink._cases[("eval-1", "c1")]
+            # 视图已随收件箱提交，内存里不再保留正文副本，只留行偏移。
+            assert case.request_views == {}
+            positions = case.request_view_positions["session-1"]
+            assert [(entry[0], entry[1], entry[2]) for entry in positions] == [(3, 1, 1)]
+            inbox = next(state_dir.glob("*/inbox.jsonl"))
+            before = inbox.read_bytes()
+    
+            for envelope in [
+                _report_from(6, 1, kind="step/end"),
+                _report_from(7, 1, kind="turn/end"),
+            ]:
+                sink.accept(envelope)
+            # 原收件箱逐字未改：新事件只追加，已写行一个字节都没重写。
+            after = inbox.read_bytes()
+            assert after.startswith(before)
+            assert after[len(before):].count(b"\n") == 2
+    
+            inputs = _response_inputs(client)
+            assert inputs, "the response node was not written"
+            assert inputs[0]["request_view"] == view
+            source = case.streams["session-1"]
+            assert source.state.relations_state["request_view_consumed"] == {"session-1:3"}
+>           assert sink._request_views_for(case.origin.trace_key, case) == {}
+E           AssertionError: assert {'session-1':...rn': 1, ...}]} == {}
+E             
+E             Left contains 1 more item:
+E             {'session-1': [{'dispatchSeq': 3,
+E                             'header': {'model': 'm'},
+E                             'messages': [{'content': 'native prompt', 'role': 'user'}],
+E                             'prefixEnd': 2,
+E                             'projectionTypes': ['messages'],...
+E             
+E             ...Full output truncated (5 lines hidden), use '-vv' to show
+
+tests/benchmarks/test_event_sink.py:2295: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_persisted_request_view_body_is_read_back_from_its_inbox_line
+1 failed, 76 deselected in 0.35s

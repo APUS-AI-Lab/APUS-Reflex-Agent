@@ -255,6 +255,11 @@
     - id: ui-sidebar
       name: '@deepseek-ai/dsh-client-ui-sidebar'
 
+    # Only the personal space gateway serves the browser-bound /spaces page.
+    - id: ui-my-space
+      name: '@deepseek-ai/dsh-client-ui-my-space'
+      disabled: !!js "process.env.APUS_PERSONAL_SPACES !== '1'"
+
     - id: dsh-code-ui
       name: dsh-code-ui
 

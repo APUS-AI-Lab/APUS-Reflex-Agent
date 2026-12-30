@@ -1,0 +1,314 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..FFF................................................................... [ 32%]
+........................................................................ [ 64%]
+........FFF............................................................. [ 97%]
+......                                                                   [100%]
+=================================== FAILURES ===================================
+__ test_native_monitor_capability_moves_reporting_and_passes_the_run_context ___
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_native_monitor_capability0')
+
+    def test_native_monitor_capability_moves_reporting_and_passes_the_run_context(tmp_path: Path) -> None:
+        class _NativeHarness(_FakeHarness):
+            def __init__(self) -> None:
+                super().__init__()
+                self.monitor_contexts: list[object] = []
+    
+            @property
+            def capabilities(self) -> list[str]:
+                return ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: object):
+                self.monitor_contexts.append(kwargs.get("monitor_context"))
+                return super().run(instruction, **{k: v for k, v in kwargs.items() if k != "monitor_context"})
+    
+        harness = _NativeHarness()
+        harness.gate.set()
+        delivered: list[object] = []
+    
+        class _Sink:
+            def post(self, url: str, payload: object, timeout: float) -> None:
+                delivered.append(payload)
+    
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+            event_callback=_Sink(),
+        )
+        try:
+            run_id = service.start_run({
+                "instruction": "ordinary task", "event_url": "http://monitor.invalid/v1/events",
+                "run_user": "eval-native",
+            })
+>           _wait_for(lambda: bool(harness.prompts), "the monitored prompt")
+
+python/sdk/tests/test_service.py:231: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+predicate = <function test_native_monitor_capability_moves_reporting_and_passes_the_run_context.<locals>.<lambda> at 0x7fa4189ec720>
+description = 'the monitored prompt', timeout = 2.0
+
+    def _wait_for(predicate, description: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.005)
+>       raise AssertionError(f"timed out waiting for {description}")
+E       AssertionError: timed out waiting for the monitored prompt
+
+python/sdk/tests/test_service.py:153: AssertionError
+___________ test_native_monitor_refuses_a_different_run_event_target ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_native_monitor_refuses_a_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa418c9f4d0>
+
+    def test_native_monitor_refuses_a_different_run_event_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                kwargs.pop("monitor_context", None)
+                return super().run(instruction, **kwargs)
+    
+        monkeypatch.setenv("DSH_MONITOR_EVENT_URL", "http://default.invalid/v1/events")
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+            run_id = service.start_run({
+                "instruction": "Do not send this to a different receiver.",
+                "event_url": "http://other.invalid/v1/events",
+            })
+            _wait_for(lambda: service.run_state(run_id)["status"] in {"completed", "failed"}, "run settlement")
+            assert service.run_state(run_id)["status"] == "failed"
+>           assert "native monitor receiver" in service.run_state(run_id)["error"]
+E           assert 'native monitor receiver' in "AttributeError: 'HarnessService' object has no attribute '_monitor_event_url'"
+
+python/sdk/tests/test_service.py:263: AssertionError
+______ test_native_monitor_marks_a_debug_replay_run_with_its_real_trigger ______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_native_monitor_marks_a_de0')
+
+    def test_native_monitor_marks_a_debug_replay_run_with_its_real_trigger(tmp_path: Path) -> None:
+        class _NativeHarness(_FakeHarness):
+            def __init__(self) -> None:
+                super().__init__()
+                self.monitor_contexts: list[object] = []
+    
+            @property
+            def capabilities(self) -> list[str]:
+                return ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: object):
+                self.monitor_contexts.append(kwargs.get("monitor_context"))
+                return super().run(instruction, **{k: v for k, v in kwargs.items() if k != "monitor_context"})
+    
+        harness = _NativeHarness()
+        harness.gate.set()
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+            event_callback=type("_Sink", (), {"post": lambda *_args: None})(),
+        )
+        try:
+            run_id = service.start_run({
+                "history_messages": [{"role": "user", "content": "past"}],
+                "current_user_query": "now", "event_url": "http://monitor.invalid/v1/events",
+            })
+>           _wait_for(lambda: bool(harness.monitor_contexts), "the monitored replay prompt")
+
+python/sdk/tests/test_service.py:295: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+predicate = <function test_native_monitor_marks_a_debug_replay_run_with_its_real_trigger.<locals>.<lambda> at 0x7fa4189efba0>
+description = 'the monitored replay prompt', timeout = 2.0
+
+    def _wait_for(predicate, description: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.005)
+>       raise AssertionError(f"timed out waiting for {description}")
+E       AssertionError: timed out waiting for the monitored replay prompt
+
+python/sdk/tests/test_service.py:153: AssertionError
+_____ test_native_evaluation_context_uses_registered_case_identity[False] ______
+
+with_history = False
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_native_evaluation_context0')
+
+    @pytest.mark.parametrize("with_history", [False, True])
+    def test_native_evaluation_context_uses_registered_case_identity(with_history: bool, tmp_path: Path) -> None:
+        contexts: list[dict[str, Any]] = []
+    
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                contexts.append(kwargs.pop("monitor_context"))
+                after_replay = kwargs.pop("after_history_replay", None)
+                if after_replay is not None:
+                    after_replay()
+                return super().run(instruction, **kwargs)
+    
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+            run_id = service.start_run({
+                "session_id": "root", "request_id": "request-1",
+                "evaluation_id": "eval-1", "case_id": "case-1", "trace_user_id": " trace-user ",
+                "run_user": "batch-user", "benchmark": "longmemevalv2", "dataset_version": "small",
+                "dataset_sha256": "b" * 64,
+                **({"history_messages": [{"role": "user", "content": "Earlier question"}],
+                    "current_user_query": "Current question"} if with_history else {"instruction": "Current question"}),
+            })
+>           _wait_for(lambda: service.run_state(run_id)["status"] == "completed", "the evaluation run")
+
+python/sdk/tests/test_service.py:5749: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+predicate = <function test_native_evaluation_context_uses_registered_case_identity.<locals>.<lambda> at 0x7fa418b25800>
+description = 'the evaluation run', timeout = 2.0
+
+    def _wait_for(predicate, description: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.005)
+>       raise AssertionError(f"timed out waiting for {description}")
+E       AssertionError: timed out waiting for the evaluation run
+
+python/sdk/tests/test_service.py:153: AssertionError
+______ test_native_evaluation_context_uses_registered_case_identity[True] ______
+
+with_history = True
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_native_evaluation_context1')
+
+    @pytest.mark.parametrize("with_history", [False, True])
+    def test_native_evaluation_context_uses_registered_case_identity(with_history: bool, tmp_path: Path) -> None:
+        contexts: list[dict[str, Any]] = []
+    
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                contexts.append(kwargs.pop("monitor_context"))
+                after_replay = kwargs.pop("after_history_replay", None)
+                if after_replay is not None:
+                    after_replay()
+                return super().run(instruction, **kwargs)
+    
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+            run_id = service.start_run({
+                "session_id": "root", "request_id": "request-1",
+                "evaluation_id": "eval-1", "case_id": "case-1", "trace_user_id": " trace-user ",
+                "run_user": "batch-user", "benchmark": "longmemevalv2", "dataset_version": "small",
+                "dataset_sha256": "b" * 64,
+                **({"history_messages": [{"role": "user", "content": "Earlier question"}],
+                    "current_user_query": "Current question"} if with_history else {"instruction": "Current question"}),
+            })
+>           _wait_for(lambda: service.run_state(run_id)["status"] == "completed", "the evaluation run")
+
+python/sdk/tests/test_service.py:5749: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+predicate = <function test_native_evaluation_context_uses_registered_case_identity.<locals>.<lambda> at 0x7fa418b268e0>
+description = 'the evaluation run', timeout = 2.0
+
+    def _wait_for(predicate, description: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.005)
+>       raise AssertionError(f"timed out waiting for {description}")
+E       AssertionError: timed out waiting for the evaluation run
+
+python/sdk/tests/test_service.py:153: AssertionError
+______ test_run_state_reads_native_monitor_state_without_python_reporting ______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1492/test_run_state_reads_native_mo0')
+
+    def test_run_state_reads_native_monitor_state_without_python_reporting(tmp_path: Path) -> None:
+        """A native owner's cursor comes from the SDK, not from Python's own outbox.
+    
+        The runtime reports what it accepted, stored and closed. Reading that back
+        is the only way ``run_state`` can tell a stored trace from a queued one;
+        when the runtime is gone the answer is ``unverified``, never last-known
+        counters presented as current.
+        """
+        calls: list[tuple[str, str]] = []
+    
+        class _NativeHarness(_FakeHarness):
+            @property
+            def capabilities(self) -> list[str]:
+                return ["session-monitor-v1"]
+    
+            monitor_contexts: list[object]
+            phase = "accepted"
+    
+            def __init__(self) -> None:
+                super().__init__()
+                self.monitor_contexts = []
+    
+            def run(self, instruction: str, **kwargs: object):
+                self.monitor_contexts.append(kwargs.get("monitor_context"))
+                return super().run(instruction, **{k: v for k, v in kwargs.items() if k != "monitor_context"})
+    
+            def monitor_status(self, session_id: str, run_id: str) -> dict[str, Any]:
+                calls.append((session_id, run_id))
+                phase = self.phase
+                return {
+                    "sessionId": session_id,
+                    "runId": run_id,
+                    "phase": phase,
+                    "acceptedThrough": 4,
+                    "pending": 0 if phase != "accepted" else 1,
+                    **({"storedThrough": 4, "traceId": "trace-native"}
+                       if phase in {"stored", "closed"} else {}),
+                }
+    
+        harness = _NativeHarness()
+        harness.gate.set()
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+        )
+        try:
+            run_id = service.start_run({"instruction": "native run", "session_id": "native-run"})
+>           _wait_for(lambda: service.run_state(run_id)["status"] == "completed", "the run")
+
+python/sdk/tests/test_service.py:5807: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+predicate = <function test_run_state_reads_native_monitor_state_without_python_reporting.<locals>.<lambda> at 0x7fa418b26c00>
+description = 'the run', timeout = 2.0
+
+    def _wait_for(predicate, description: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.005)
+>       raise AssertionError(f"timed out waiting for {description}")
+E       AssertionError: timed out waiting for the run
+
+python/sdk/tests/test_service.py:153: AssertionError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_service.py::test_native_monitor_capability_moves_reporting_and_passes_the_run_context
+FAILED python/sdk/tests/test_service.py::test_native_monitor_refuses_a_different_run_event_target
+FAILED python/sdk/tests/test_service.py::test_native_monitor_marks_a_debug_replay_run_with_its_real_trigger
+FAILED python/sdk/tests/test_service.py::test_native_evaluation_context_uses_registered_case_identity[False]
+FAILED python/sdk/tests/test_service.py::test_native_evaluation_context_uses_registered_case_identity[True]
+FAILED python/sdk/tests/test_service.py::test_run_state_reads_native_monitor_state_without_python_reporting
+6 failed, 216 passed in 54.54s

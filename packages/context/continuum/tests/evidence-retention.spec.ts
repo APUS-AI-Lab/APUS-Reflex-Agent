@@ -24,9 +24,13 @@ function harness(overrides?: {
   vote?: Parameters<typeof workVotes>[0]
   ignoreThreshold?: boolean
   resolve?: () => string
+  selected?: number
   pool?: number
   source?: string
+  firstQuote?: string
   sourceDay?: string
+  evidenceUse?: boolean
+  taskOff?: boolean
   query?: string
   skipIndex?: boolean
   secondary?: string
@@ -42,15 +46,17 @@ function harness(overrides?: {
       resolve: () => ({ scopes: ['workspace'], userPartition: resolve() }),
       visible: () => records.snapshot(),
     } } : {})
-  const workContext = { mode: 'active' as const, maxRefs: 128, maxAgeMs: 60000, maxBytes: 16384, advice: false }
-  if (overrides?.vote) new SessionProjectionRegistry(ctx).register(workProjection(workContext))
+  const workContext = { mode: overrides?.taskOff ? 'off' as const : 'active' as const,
+    maxRefs: 128, maxAgeMs: 60000, maxBytes: 16384, advice: false }
+  if (overrides?.vote && !overrides.taskOff) new SessionProjectionRegistry(ctx).register(workProjection(workContext))
   const config = {
     ...(overrides?.grouped ? { evidencePlan: { mode: 'active' as const, groupedEvidence: true } } : {}),
     ...(overrides?.vote ? { workContext, workAllowed: () => true } : {}),
-    maxCandidates: 2, maxPool: overrides?.pool ?? 8, maxRerankCandidates: 2,
+    maxCandidates: overrides?.selected ?? 2, maxPool: overrides?.pool ?? 8, maxRerankCandidates: overrides?.selected ?? 2,
     maxExcerptBytes: 200, maxTotalBytes: 1024, evidenceRecall: true, requireSelector: true, trace: true,
   }
-  const projection = new ContinuumRequestHistory(ctx, controller, { ...config, historyRetainTokens: overrides?.sourceDay ? 2048 : 1,
+  const projection = new ContinuumRequestHistory(ctx, controller, { ...config, evidenceUse: overrides?.evidenceUse,
+    historyRetainTokens: overrides?.sourceDay && !overrides.firstQuote ? 2048 : 1,
     ...(overrides?.grouped ? { historyAllowed: () => true } : {}) })
   const input = question(overrides?.query ?? 'Which taxes did I pay?')
   const original = session.append('user/message', question(overrides?.source ?? 'I paid property taxes in March.'), { surfaceOp: 'append' })
@@ -69,7 +75,7 @@ function harness(overrides?: {
     })
     if (id !== 'rent' || !overrides?.skipIndex) controller.observe(record)
   }
-  add('rent', overrides?.source ?? 'I paid property taxes in March.')
+  add('rent', overrides?.firstQuote ?? overrides?.source ?? 'I paid property taxes in March.')
   let fail = false
   const selector: ContinuumMemorySelector = {
     select: async (_, { candidates, limits }) => {
@@ -100,19 +106,22 @@ function harness(overrides?: {
   return { step, add, original, other, read, session, controller, projection, selector, fail: () => { fail = true } }
 }
 
-async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = false) {
+async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = false, evidenceUse = false, paged = false) {
   const ctx = new Context()
   const workContext = { mode: 'active' as const, maxRefs: 32, maxAgeMs: 60000, maxBytes: 65536, advice: false }
   if (vote) new SessionProjectionRegistry(ctx).register(workProjection(workContext))
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  const session = Session.create(SessionId('evidence-review'))
+  const session = paged ? new SessionStore(ctx).create(SessionId('evidence-review')) : Session.create(SessionId('evidence-review'))
   const agent = { session } as Agent
   const records = new MemoryRecordStore()
   const source = session.append('user/message', question('The calibration offset is minus seven.'), { surfaceOp: 'append' })
   const fact = records.create({ id: MemoryId('offset'), kind: 'fact', scope: 'workspace',
     content: 'The calibration offset is minus seven.', sourceRefs: [{ sessionId: session.id, eventSeq: source.seq }] })
+  const extra = paged && session.append('user/message', question('The calibration offset changed.'), { surfaceOp: 'append' })
+  const pageRecord = extra && records.create({ id: MemoryId('changed'), kind: 'fact', scope: 'workspace',
+    content: 'The calibration offset changed.', sourceRefs: [{ sessionId: session.id, eventSeq: extra.seq }] })
   const other = vote && records.create({ id: MemoryId('instrument'), kind: 'fact', scope: 'workspace',
     content: 'Instrument reading needs a baseline.', sourceRefs: [{ sessionId: session.id, eventSeq: source.seq }] })
   const extras = vote ? Array.from({ length: 8 }, (_, index) => records.create({
@@ -120,11 +129,13 @@ async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = f
     sourceRefs: [{ sessionId: session.id, eventSeq: source.seq }],
   })) : []
   let visible: readonly MemoryRecord[] = other ? [fact, other, ...extras] : [fact]
+  if (pageRecord) visible = [...visible, pageRecord]
   let principal = 'lab'
   const controller = new ContinuumMemoryController(records, { enabled: true, mode: 'active', reflexMounted: true }, {
     authority: { resolve: () => ({ scopes: ['workspace'], userPartition: principal }), visible: () => visible },
   })
   controller.observe(fact)
+  if (pageRecord) controller.observe(pageRecord)
   if (other) controller.observe(other)
   for (const record of extras) controller.observe(record)
   const limits: { maxCandidates: number; maxExcerptBytes: number; maxTotalBytes: number }[] = []
@@ -134,15 +145,23 @@ async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = f
     runtimeConfiguration: () => ({ mode: 'active', selection: 'rank', evidenceSelection: true, minRelevance: 0.7 }),
     select: async (_, { candidates, limits: applied }) => {
       if (applied) limits.push(applied)
+      if (paged && candidates.length === 2) {
+        const ids = ['offset', 'changed']
+        return { mode: 'active', baselineIds: ids, selectedIds: ids, outcome: 'jev', evaluation: {
+          ...thresholdEvidence(ids), annotations: [{ target: 0, kind: 'compare', ids }],
+        } }
+      }
       const ids = candidates.map(row => row.id)
       return { mode: 'active', baselineIds: ids, selectedIds: ids, outcome: 'jev', evaluation: thresholdEvidence(ids) }
     },
   }
   ctx.provide('continuumMemorySelector', selector)
-  const history = new ContinuumRequestHistory(ctx, controller, { historyRetainTokens: 2048, evidenceRecall: true })
+  const history = new ContinuumRequestHistory(ctx, controller, { historyRetainTokens: 2048, evidenceRecall: true,
+    ...(evidenceUse ? { evidenceUse, evidencePlan: { mode: 'active' as const }, historyAllowed: () => true } : {}) })
   installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }), {
+    ...(evidenceUse ? { workContext: { ...workContext, mode: 'off' as const }, workAllowed: () => true } : {}),
     memorySearchLimit: 2, maxCandidates: vote ? 128 : 2, maxExcerptBytes: 256, maxTotalBytes: 1024, evidenceRecall: true,
-    ...(planned ? { evidencePlan: { mode: 'active' as const } } : {}),
+    ...(planned ? { evidencePlan: { mode: 'active' as const, ...(paged ? { maxRetainedRefs: 2, pageRows: 1 } : {}) } } : {}),
     ...(vote ? { workContext, workAllowed: () => true, recallBudgets: {
       maxExcerptBytes: { min: 1024, base: 2048, max: 8192 }, maxTotalBytes: { min: 32768, base: 131072, max: 262144 },
       memorySearchLimit: { min: 4, base: 12, max: 24 }, lookupLimit: { min: 8, base: 32, max: 128 },
@@ -156,7 +175,7 @@ async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = f
   }, () => Promise.resolve({ kind: 'enter' as const, messages: [current] }))
   await step(1)
   const id = ToolCallId('check-offset')
-  const args = { query: 'calibration offset' }
+  const args = { query: 'calibration offset', ...(paged ? { limit: 1 } : {}) }
   const result = await ctx.tools.execute({ name: 'memory_search', callId: id, arguments: args, agent, signal: new AbortController().signal })
   expect(result.isError).toBeFalsy()
   expect(JSON.stringify(result.content)).toContain(fact.content)
@@ -168,7 +187,9 @@ async function lookupFixture(vote?: Parameters<typeof workVotes>[0], planned = f
     arguments: { query: 'another observation' }, agent, signal: new AbortController().signal })
   const search = (number: number, limit?: number) => ctx.tools.execute({ name: 'memory_search', callId: ToolCallId(`probe-${number}`),
     arguments: { query: `calibration record ${number}`, ...(limit ? { limit } : {}) }, agent, signal: new AbortController().signal })
-  return { fact, input, call, answer, projected, step, selector, searchAgain, history, session, limits, search,
+  const advance = (cursor: string) => ctx.tools.execute({ name: 'memory_search', callId: ToolCallId('page-two'),
+    arguments: { ...args, cursor }, agent, signal: new AbortController().signal })
+  return { fact, input, call, answer, advance, projected, step, selector, searchAgain, history, session, limits, search,
     setVisible: (rows: MemoryRecord[]) => { visible = rows },
     changeReader: () => { principal = 'other' } }
 }
@@ -213,6 +234,137 @@ describe('authorized evidence across steps', () => {
     await h.step(2)
     expect(reads[0]).toEqual([])
     expect(reads[1]).toMatchObject([{ identity: selection.identity, goals: [1], delivered: ['rent', 'cabin'] }])
+  })
+
+  it('maps settled relations to the actual recall order, without recalling or classifying again', async () => {
+    const tail = ' Unrelated background.'.repeat(450)
+    const secondary = 'The adjusted reading was lower.' + tail
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', vote: () => ({}), evidenceUse: true,
+      source: 'The baseline reading was stable.' + tail, secondary, query: 'Compare reading changes.' })
+    if (!h.other) throw new Error('Missing second reading')
+    h.add('adjusted', secondary, h.other.seq)
+    h.selector.direct = async () => [{ text: 'Compare reading changes.', purposes: ['compare'] }]
+    let selections = 0
+    h.selector.select = async (_, input) => {
+      selections++
+      const ids = input.candidates.map(c => c.id)
+      return { mode: 'active', outcome: 'jev', baselineIds: ids, selectedIds: ids,
+        evaluation: { ...thresholdEvidence(ids), annotations: [{ target: 0, kind: 'compare', ids },
+          { target: 0, kind: 'counter', ids: [ids[0]!, 'absent'] }] } }
+    }
+    h.session.append('request/header', { reason: 'initial', header: { config: { provider: 'mock', model: 'mock', maxTokens: 128 } } })
+    h.session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 8192 })
+    const selected = await h.step(1)
+    const decisions = h.session.snapshotEvents().filter(e => e.type === 'continuum/memory-recall-decision')
+    expect({ selections, reasons: decisions.map(e => e.data.reason), selected: selected.toSorted() })
+      .toEqual({ selections: 1, reasons: ['injected'], selected: ['adjusted', 'rent'] })
+    const point = { turn: 1, step: 1 }
+    const view = h.projection.project(h.session, h.session.deriveMessages(), point)
+    const note = view.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(JSON.stringify(note?.content)).toContain('compare')
+    expect(JSON.stringify(note?.content)).toContain('partial')
+    expect(JSON.stringify(note?.content)).toContain('1.1 user')
+    expect(JSON.stringify(note?.content)).toContain('1.2 user')
+    expect(JSON.stringify(note?.content)).toContain('2024-03-01')
+    expect(JSON.stringify(note?.content)).not.toContain('counter')
+    expect(JSON.stringify(note?.content)).not.toContain('adjusted reading')
+    expect(selections).toBe(1)
+  })
+
+  it('keeps a settled joint ballot without optional group metadata, but only with both visible originals', async () => {
+    const first = 'The instrument has a reference mark.' + ' Background.'.repeat(900)
+    const next = 'The next instrument reading crossed the reference mark.' + ' Additional context.'.repeat(600)
+    const h = harness({ grouped: true, sourceDay: '2028-04-03', vote: () => ({}), evidenceUse: true,
+      source: first, secondary: next, query: 'Check the instrument reference mark.' })
+    if (!h.other) throw new Error('Missing the second source')
+    h.add('next', next, h.other.seq)
+    h.selector.direct = async (_, text) => [{ text, purposes: ['fact'] }]
+    const ids = ['rent', 'next']
+    h.selector.select = async () => ({ mode: 'active', outcome: 'jev', selectedIds: ids, baselineIds: ids, evaluation: {
+      strategy: 'batch-relevance', phase: 'settled', policy: { selection: 'rank', minRelevance: 0.7, evidenceSelection: true },
+      unscoredIds: [], questionBindings: ids.map((candidateId, i) => ({ key: `m${i}`, candidateId, stage: 'relevance' })),
+      response: { answers: Object.fromEntries(['m0', 'm1', 'joint_m0_m1'].map(key => [key,
+        { type: 'choice', choice: key === 'm1' ? 'drop' : 'keep', confidence: 0.91 }])) },
+      annotations: [{ target: 0, kind: 'joint_m0_m1', ids }],
+    } })
+    const config = { provider: 'test', model: 'test', maxTokens: 128 }
+    h.session.append('request/header', { reason: 'initial', header: { config } })
+    h.session.append('request/context', { ...config, contextWindow: 8192 })
+    expect(await h.step(1)).toEqual(ids)
+    const note = h.session.deriveMessages().find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(JSON.stringify(note?.content)).toContain('read together: 1.1 + 1.2')
+    const view = h.session.deriveMessages().filter(m => m.source.kind !== 'continuum-memory')
+    expect(h.projection.project(h.session, view, { turn: 1, step: 1 })).not.toContainEqual(note)
+  })
+
+  it('connects a retained user premise and the selected excerpt without rendering the premise twice', async () => {
+    const current = 'The revised sensor reading changed.' + ' Other signals.'.repeat(600)
+    const premise = 'The sensor reading is provisional.'
+    const h = harness({ grouped: true, sourceDay: '2028-05-14', vote: () => ({}), evidenceUse: true,
+      source: current, secondary: premise, query: 'Compare the sensor readings.' })
+    if (!h.other) throw new Error('Missing second reading')
+    h.add('second', premise, h.other.seq)
+    h.selector.direct = async () => [{ text: 'Compare the sensor readings.', purposes: ['compare'] }]
+    h.selector.select = async (_, input) => {
+      const ids = input.candidates.map(c => c.id)
+      return { mode: 'active', outcome: 'jev', baselineIds: ids, selectedIds: ids, evaluation: {
+        ...thresholdEvidence(ids), annotations: [{ target: 0, kind: 'requires', ids: ['rent', 'second'] }],
+      } }
+    }
+    const config = { provider: 'mock', model: 'mock', maxTokens: 128 }
+    h.session.append('request/header', { reason: 'initial', header: { config } })
+    h.session.append('request/context', { ...config, contextWindow: 16384 })
+    expect(await h.step(1)).toEqual(['rent'])
+    const point = { turn: 1, step: 1 }
+    const native = h.session.deriveMessages()
+    const source = h.other.data
+    const view = h.projection.project(h.session, native, point)
+    expect(view).toContainEqual(h.other.data)
+    const note = view.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(JSON.stringify(note?.content)).toContain('1.1 requires U1')
+    expect(JSON.stringify(note?.content)).not.toContain('provisional')
+    expect(h.projection.project(h.session, native.filter(m => m.id !== source.id), point)).not.toContainEqual(note)
+  })
+
+  it('binds an original statement clock to its retained message without leaking the source or displacing it', async () => {
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', source: 'The unit is in the north wing.',
+      query: 'Where is the unit?', vote: () => ({}), evidenceUse: true })
+    const config = { provider: 'mock', model: 'mock', maxTokens: 128 }
+    h.session.append('request/header', { reason: 'initial', header: { config } })
+    h.session.append('request/context', { ...config, contextWindow: 8192 })
+    await h.step(2)
+    const point = { turn: 1, step: 2 }
+    const native = h.session.deriveMessages()
+    const view = h.projection.project(h.session, native, point)
+    const note = view.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(view).toContainEqual(h.original.data)
+    expect(JSON.stringify(note?.content)).toContain('2024-03-01')
+    expect(JSON.stringify(note?.content)).not.toContain('north wing')
+    const original = view.filter(m => m !== note)
+    expect(h.projection.preview(h.session, native, point)).toEqual(original)
+    expect(h.projection.project(h.session, native, point, () => {})).toEqual(original)
+    const tampered = native.map(m => m.id === note?.id ? { ...m, content: [] } : m)
+    expect(h.projection.project(h.session, tampered, point)).toEqual(original)
+    h.session.append('request/context', { ...config, contextWindow: 128 })
+    expect(h.projection.project(h.session, native, point)).toEqual(original)
+    h.session.append('request/context', { ...config, contextWindow: 8192 })
+    h.controller.invalidate()
+    expect(h.projection.project(h.session, native, point)).not.toContainEqual(note)
+  })
+
+  it.each([false, true])('preserves source dates without a live task plan (task off: %s)', async (taskOff) => {
+    const h = harness({ grouped: true, sourceDay: '2024-03-01', source: 'I paid the property tax yesterday.',
+      query: 'When did I pay the property tax?', taskOff, vote: () => ({}) })
+    await h.step(2)
+    const point = { turn: 1, step: 2 }
+    const native = h.session.deriveMessages()
+    h.projection.bindWork(h.session)
+    const shown = h.projection.project(h.session, native, point)
+    const hint = shown.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Source dates')
+    expect(JSON.stringify(hint?.content ?? [])).toContain('yesterday=2024-02-29')
+    expect(shown).toContainEqual(h.original.data)
+    h.controller.invalidate()
+    expect(h.projection.preview(h.session, native, point)).not.toContainEqual(hint)
   })
 
   const pages = ['history_read', 'history_search', 'later page', 'wrong offset', 'altered page'] as const
@@ -336,6 +488,143 @@ describe('authorized evidence across steps', () => {
     expect(calls).toEqual([{ current: ['other'], earlier: [source] }])
   })
 
+  it.each([false, true])('does not automatically repeat an intact, retained recall when adding another fact (guide: %s)', async (evidenceUse) => {
+    const h = harness({ grouped: true, evidenceUse, secondary: 'I paid sales taxes in July.' })
+    if (!h.other) throw new Error('Missing second statement')
+    const point = { turn: 1, step: 1 }
+    h.session.append('step/start', point)
+    expect(await h.step(1)).toEqual(['rent'])
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    const dispatch = h.session.append('llm/dispatch', { ...point, prefixEnd, sessionId: h.session.id })
+    const answer = h.session.append('assistant/message', { ...point, prefixEnd, stream: [], message: createAssistantMessage({
+      source: { provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Check other taxes.' }],
+    }) }, { surfaceOp: 'append' })
+    h.session.append('llm/dispatch-settled', { sessionId: h.session.id, dispatchSeq: dispatch.seq, settlementSeq: answer.seq })
+    h.session.append('step/end', point)
+    h.add('sales', 'I paid sales taxes in July.', h.other.seq)
+    h.session.append('step/start', { turn: 1, step: 2 })
+    expect(await h.step(2)).toEqual(['rent', 'sales'])
+    h.controller.invalidate()
+    expect(h.projection.preview(h.session, h.session.deriveMessages(), { turn: 1, step: 2 })
+      .some(message => message.source.kind === 'continuum-memory')).toBe(false)
+  })
+
+  it.each(['keep', 'other', 'weak', 'unjudged', 'missing-anchor'])('delivers only a bound gap review (%s)', async (kind) => {
+    const h = harness({ grouped: true, secondary: 'I paid municipal taxes in March.' })
+    if (!h.other) throw new Error('Missing second source')
+    h.add('other', 'I paid municipal taxes in March.', h.other.seq)
+    h.selector.select = async () => {
+      const ids = ['rent', 'other']
+      const key = kind === 'other' ? 'gap_m1_m7' : 'gap_m1_m0'
+      return { mode: 'active', outcome: 'jev', baselineIds: ids, selectedIds: kind === 'missing-anchor' ? ['other'] : ids,
+        evaluation: { ...thresholdEvidence(ids), policy: { selection: 'rank', minRelevance: 0.7, evidenceSelection: true },
+          unscoredIds: kind === 'unjudged' ? ['other'] : [], batches: [{ response: { answers: {
+            m0: { type: 'choice', choice: 'keep', confidence: 0.95 }, m1: { type: 'choice', choice: 'exclude', confidence: 0.91 },
+          } } }], response: { answers: { [key]: { type: 'choice', choice: 'keep', confidence: kind === 'weak' ? 0.52 : 0.91 } } } } }
+    }
+    h.session.append('step/start', { turn: 1, step: 1 })
+    expect(await h.step(1)).toEqual(kind === 'keep' ? ['rent', 'other'] : kind === 'missing-anchor' ? [] : ['rent'])
+  })
+
+  it.each(['overlap', 'inside', 'independent', 'ambiguous', 'condition'])('retains the exact uncovered tax statements: %s', async (kind) => {
+    const march = 'March taxes: $21.'
+    const april = 'April taxes: $34.'
+    const may = 'May taxes: $55.'
+    const firstQuote = kind === 'condition' ? 'April taxes: $34' : `${march}\n${april}`
+    const next = kind === 'inside' ? april : kind === 'condition' ? `${firstQuote} before discount.` : `${april}\n${may}`
+    const source = kind === 'condition' ? next : `${firstQuote}\n${may}${kind === 'ambiguous' ? `\n${next}` : ''}`
+    const h = harness({ grouped: true, evidenceUse: true, firstQuote, source, secondary: next })
+    if (!h.other) throw new Error('Missing second statement')
+    const point = { turn: 1, step: 1 }
+    h.session.append('step/start', point)
+    expect(await h.step(1)).toEqual(['rent'])
+    const prefixEnd = h.session.snapshotEvents().at(-1)!.seq
+    const dispatch = h.session.append('llm/dispatch', { ...point, prefixEnd, sessionId: h.session.id })
+    const answer = h.session.append('assistant/message', { ...point, prefixEnd, stream: [], message: createAssistantMessage({
+      source: { provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Check other taxes.' }],
+    }) }, { surfaceOp: 'append' })
+    h.session.append('llm/dispatch-settled', { sessionId: h.session.id, dispatchSeq: dispatch.seq, settlementSeq: answer.seq })
+    h.session.append('step/end', point)
+    h.add('later', next, kind === 'independent' ? h.other.seq : h.original.seq)
+    h.session.append('step/start', { turn: 1, step: 2 })
+    expect(await h.step(2)).toEqual(kind === 'inside' ? ['rent'] : ['rent', 'later'])
+    if (kind === 'inside') return
+    const rows = h.session.deriveMessages().filter(m => m.source.kind === 'continuum-memory')
+    const body = rows.at(-1)?.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('')
+    if (kind !== 'overlap') { expect(body).toContain(next); return }
+    expect(body).toContain(may)
+    expect(body).not.toContain(april)
+    expect(body).toContain(`record-content-utf16:[${april.length + 1},${next.length})`)
+    const missing = h.session.deriveMessages().filter(m => m.id !== rows[0]?.id)
+    expect(h.projection.preview(h.session, missing, { turn: 1, step: 2 }).some(m => m.id === rows[1]?.id)).toBe(false)
+  })
+
+  it('does not repeat a bridge covered by two independently retained quotes', async () => {
+    const lines = ['March property taxes including levy: $21.', 'April taxes: $34.', 'May taxes: $55.', 'June property taxes: $89.']
+    const h = harness({ grouped: true, selected: 3, source: lines.join('\n'), firstQuote: lines.slice(0, 2).join('\n') })
+    h.add('right', lines.slice(2).join('\n'), h.original.seq)
+    h.add('bridge', lines.slice(1, 3).join('\n'), h.original.seq)
+    h.session.append('step/start', { turn: 1, step: 1 })
+    const ids = await h.step(1)
+    expect(ids.sort()).toEqual(['rent', 'right'])
+  })
+
+  it('combines coverage from both edges without losing the middle tax statement', async () => {
+    const lines = ['March property taxes, including city levy: $21.', 'April taxes: $34.', 'May taxes: $55.',
+      'June taxes: $89.', 'July property taxes, including city levy: $144.']
+    const h = harness({ grouped: true, selected: 3, source: lines.join('\n'), firstQuote: lines.slice(0, 2).join('\n') })
+    h.add('right', lines.slice(3).join('\n'), h.original.seq)
+    h.add('middle', lines.slice(1, 4).join('\n'), h.original.seq)
+    h.session.append('step/start', { turn: 1, step: 1 })
+    await h.step(1)
+    const body = h.session.deriveMessages().filter(m => m.source.kind === 'continuum-memory')
+      .flatMap(m => m.content.flatMap(b => b.type === 'text' ? [b.text] : [])).join('\n')
+    for (const line of lines) expect(body.split(line)).toHaveLength(2)
+  })
+
+  it.each(['forward', 'reverse', 'contained', 'separate', 'time'])('merges same-page tax quotes only for one event: %s', async (kind) => {
+    const march = 'March taxes: $21.'
+    const april = 'April taxes: $34.'
+    const may = 'May taxes: $55.'
+    const first = `${march}\n${april}`
+    const next = `${april}\n${may}`
+    const source = `${first}\n${may}`
+    const h = harness({ grouped: true, source, firstQuote: kind === 'reverse' ? next : kind === 'contained' ? april : first,
+      secondary: next, ...(kind === 'time' ? { sourceDay: '2026-03-01' } : {}) })
+    if (!h.other) throw new Error('Missing second statement')
+    h.add('later', kind === 'reverse' ? first : kind === 'contained' ? source : next, kind === 'separate' ? h.other.seq : h.original.seq)
+    h.session.append('step/start', { turn: 1, step: 1 })
+    await h.step(1)
+    const quote = h.session.deriveMessages().find(m => m.source.kind === 'continuum-memory')
+    const body = quote?.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('')
+    expect(body).toContain(march)
+    expect(body).toContain(may)
+    expect(body?.split(april).length).toBe(kind === 'separate' || kind === 'time' ? 3 : 2)
+    if (kind === 'contained') expect(quote?.source).toMatchObject({ recordIds: ['later'] })
+  })
+
+  it.each(['revision:1', 'revision:2'])('checks the persisted recall revision before treating it as current: %s', async (revision) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = Session.create(SessionId('tax-record'))
+    const records = new MemoryRecordStore()
+    const record = records.create({ id: MemoryId('tax'), scope: 'workspace', kind: 'fact', content: 'March taxes: $21.',
+      sourceRefs: [{ sessionId: SessionId('source'), eventSeq: SessionSeq(0) }] })
+    const controller = new ContinuumMemoryController(records, { enabled: true, mode: 'active', reflexMounted: true })
+    installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['workspace'] }),
+      { maxCandidates: 2, maxExcerptBytes: 200, maxTotalBytes: 1024 })
+    session.append('user/message', createUserMessage({
+      source: { kind: 'continuum-memory', form: 'recall', version: 1, recordIds: ['tax'] },
+      content: [{ type: 'text', text: `## Continuum memory\n[memory:"tax" ${revision}]\n${record.content}` }],
+    }), { surfaceOp: 'append' })
+    const messages = [question('March taxes?')]
+    const result = await agentEvents(ctx, { session } as Agent).waterfall('agent/pre-step', {
+      messages, turn: 1, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages }))
+    expect(result.kind === 'enter' && result.messages.filter(m => m.source.kind === 'continuum-memory'))
+      .toHaveLength(revision === 'revision:1' ? 0 : 1)
+  })
+
   it('does not mark an undelivered projection as covered on the next automatic read', async () => {
     const h = harness({ grouped: true })
     const requests: string[] = []
@@ -374,6 +663,93 @@ describe('authorized evidence across steps', () => {
     expect((await h.step(2)).includes('rent')).toBe(read)
     const last = h.session.snapshotEvents().findLast(e => e.type === 'continuum/memory-recall-decision')
     expect(last?.data.reason).toBe(read ? 'injected' : 'no-query-match')
+  })
+
+  it('binds a delivered memory_search excerpt to its actual tool receipt and drops the aid on revocation', async () => {
+    const h = await lookupFixture(undefined, true, true)
+    const s = h.session
+    const point = { turn: 1, step: 1 }
+    s.append('step/start', point)
+    const config = { provider: 'test', model: 'test', maxTokens: 128 }
+    s.append('request/header', { reason: 'initial', header: { config } })
+    s.append('request/context', { ...config, contextWindow: 16384 })
+    h.history.project(s, s.deriveMessages(), point)
+    const prefixEnd = s.snapshotEvents().at(-1)!.seq
+    const dispatch = s.append('llm/dispatch', { ...point, prefixEnd, sessionId: s.id })
+    const reply = s.append('assistant/message', { ...point, prefixEnd, stream: [], message: h.call }, { surfaceOp: 'append' })
+    s.append('llm/dispatch-settled', { sessionId: s.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+    s.append('tool/call', { ...point, callId: h.answer.toolCallId, name: 'memory_search', arguments: '{"query":"calibration offset"}' })
+    const receipt = s.append('tool/result', { ...point, message: h.answer }, { surfaceOp: 'append' })
+    s.append('step/end', point)
+    const next = { turn: 1, step: 2 }
+    s.append('step/start', next)
+    const decision = await h.step(2)
+    if (decision.kind !== 'enter') throw new Error('Expected to enter step two.')
+    for (const m of decision.messages) if (m.id !== h.input.id) s.append('user/message', m, { surfaceOp: 'append' })
+    const native = s.deriveMessages()
+    const view = h.history.project(s, native, next)
+    expect(view).toContainEqual(h.answer)
+    const note = view.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(JSON.stringify(note?.content)).toContain(`Tool result 1, event #${receipt.seq}`)
+    expect(JSON.stringify(note?.content)).toContain(`S1.1 user #${h.fact.sourceRefs[0].eventSeq}`)
+    expect(JSON.stringify(note?.content)).not.toContain('minus seven')
+    h.changeReader()
+    const after = h.history.project(s, native, next)
+    expect(after).not.toContainEqual(note)
+    expect(after).not.toContainEqual(h.answer)
+  })
+
+  it('binds a second page only to the exact first page still delivered with it', async () => {
+    const h = await lookupFixture(undefined, true, true, true)
+    const s = h.session
+    const config = { provider: 'test', model: 'test', maxTokens: 128 }
+    s.append('request/header', { reason: 'initial', header: { config } })
+    s.append('request/context', { ...config, contextWindow: 16384 })
+    const next = async (step: number) => {
+      const point = { turn: 1, step }
+      s.append('step/start', point)
+      if (step > 1) {
+        const decision = await h.step(step)
+        if (decision.kind !== 'enter') throw new Error('Expected a visible step')
+        for (const m of decision.messages) if (m.id !== h.input.id) s.append('user/message', m, { surfaceOp: 'append' })
+      }
+      const view = h.history.project(s, s.deriveMessages(), point)
+      const prefixEnd = s.snapshotEvents().at(-1)!.seq
+      const dispatch = s.append('llm/dispatch', { ...point, prefixEnd, sessionId: s.id })
+      return { point, prefixEnd, dispatch, view }
+    }
+    const write = (state: Awaited<ReturnType<typeof next>>, call: typeof h.call, answer: typeof h.answer) => {
+      const { point, prefixEnd, dispatch } = state
+      const block = call.content[0]
+      if (block?.type !== 'tool-call') throw new Error('Expected a lookup')
+      const reply = s.append('assistant/message', { ...point, prefixEnd, stream: [], message: call }, { surfaceOp: 'append' })
+      s.append('llm/dispatch-settled', { sessionId: s.id, dispatchSeq: dispatch.seq, settlementSeq: reply.seq })
+      s.append('tool/call', { ...point, callId: block.id, name: block.name, arguments: block.arguments })
+      s.append('tool/result', { ...point, message: answer }, { surfaceOp: 'append' })
+      s.append('step/end', point)
+    }
+    const first = h.answer.content[0]
+    const cursor = first?.type === 'text' && first.text.match(/cursor=(\S+)/u)?.[1]
+    if (!cursor) throw new Error('The first page must carry a real cursor')
+    write(await next(1), h.call, h.answer)
+    const second = await next(2)
+    expect(second.view).toContainEqual(h.answer)
+    const result = await h.advance(cursor)
+    expect(result.isError).toBe(false)
+    const id = ToolCallId('page-two')
+    const call = createAssistantMessage({ source: { provider: 'test', model: 'test' }, content: [{ type: 'tool-call', id,
+      name: 'memory_search', arguments: JSON.stringify({ query: 'calibration offset', limit: 1, cursor }) }] })
+    const answer = createToolResultMessage({ callId: id, isError: false, content: result.content })
+    write(second, call, answer)
+    const final = await next(3)
+    expect(final.view).toContainEqual(h.answer)
+    expect(final.view).toContainEqual(answer)
+    const note = final.view.find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
+    expect(JSON.stringify(note?.content)).toContain('compare S2.1 against S1.1')
+    h.setVisible([h.fact])
+    const revoked = h.history.project(s, s.deriveMessages(), final.point)
+    expect(revoked).not.toContainEqual(note)
+    expect(revoked).not.toContainEqual(answer)
   })
 
   it('does not reuse an empty lookup grant for an invented observation', async () => {
@@ -479,6 +855,21 @@ describe('authorized evidence across steps', () => {
     expect(visible()).toEqual([h.input, h.call, h.answer, call, response])
     h.changeReader()
     expect(visible()).toEqual([h.input])
+  })
+
+  it('keeps a temporary pause from closing the next step or revoking a verified tool result', async () => {
+    const h = await lookupFixture()
+    const direct = h.selector.direct?.bind(h.selector)
+    let paused = true
+    h.selector.recallPaused = () => paused
+    h.selector.direct = async () => undefined
+    await h.step(2)
+    expect((await h.searchAgain()).isError).toBe(true)
+    expect(h.projected()).toEqual([h.input.id, h.call.id, h.answer.id])
+    paused = false
+    h.selector.direct = direct!
+    await h.step(3)
+    expect((await h.search(3)).isError).toBeFalsy()
   })
 
   it('stops new searches on a failed direction without revoking the settled evidence', async () => {

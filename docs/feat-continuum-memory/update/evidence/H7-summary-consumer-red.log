@@ -1,0 +1,50 @@
+F.....                                                                   [100%]
+=================================== FAILURES ===================================
+______ test_summary_view_belongs_only_to_its_own_settled_compaction[None] ______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1515/test_summary_view_belongs_only0')
+defect = None
+
+    @pytest.mark.parametrize("defect", [None, "session", "compaction", "settlement", "unmarked", "absent"])
+    def test_summary_view_belongs_only_to_its_own_settled_compaction(tmp_path, defect):
+        client = _Client()
+        sink = EventSink(client, benchmark="terminalbench", harness="APUS", model="m", state_dir=tmp_path)
+        start, summary, end = [_report_json(seq, final=seq == 2) for seq in range(3)]
+        start["event"].update(type="compaction/start", data={"compactionId": "c-1"})
+        summary["event"].update(type="compaction/summary", data={
+            "compactionId": "c-1", "llmStreamCall": defect != "unmarked",
+            "summary": [{"type": "text", "text": "summary output"}],
+            "rawOutput": [{"type": "text", "text": "summary output"}],
+            "provider": "native", "model": "summary-model",
+        })
+        end["event"].update(type="run/end", data={"status": "succeeded"})
+        view = {
+            "version": 1, "sessionId": "wrong" if defect == "session" else "session-1",
+            "compactionId": "wrong" if defect == "compaction" else "c-1",
+            "settlementSeq": 2 if defect == "settlement" else 1,
+            "provider": "native", "model": "summary-model",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "actual summary input"}]}],
+        }
+        if defect != "absent":
+            summary["summary_request_view"] = view
+        try:
+            for report in (start, summary, end):
+                sink.accept(EventEnvelope.from_json(report))
+            remaining = list(client.roots)
+            nodes = []
+            while remaining:
+                node = remaining.pop()
+                if node.name.startswith("compaction_summary"):
+                    nodes.append(node)
+                remaining.extend(node.children)
+            node, = nodes
+>           assert node.values["metadata"]["request_view_status"] == ("native" if defect is None else "unverified")
+E           AssertionError: assert 'unverified' == 'native'
+E             
+E             - native
+E             + unverified
+
+tests/benchmarks/test_event_sink.py:698: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_summary_view_belongs_only_to_its_own_settled_compaction[None]
+1 failed, 5 passed, 78 deselected in 0.36s

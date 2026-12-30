@@ -1,0 +1,29 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts (8 tests | 1 failed | 7 skipped) 37ms
+   × recovers the first shard of a source when the cursor write was interrupted 33ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts > recovers the first shard of a source when the cursor write was interrupted
+Error: recovery must not read every record body
+ ❯ packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts:84:67
+     82|     await expect(outbox.enqueue(source(0))).rejects.toThrow(/first sou…
+     83|     crash.mockRestore()
+     84|     const forbidden = vi.spyOn(unit, 'loadAll').mockRejectedValue(new …
+       |                                                                   ^
+     85|     const recovered = await DurableMonitorOutbox.open(unit, 'run-c', l…
+     86|     expect(recovered.status()).toMatchObject({ acceptedThrough: 0, pen…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 7 skipped (8)
+   Start at  15:57:10
+   Duration  532ms (transform 269ms, setup 275ms, import 78ms, tests 37ms, environment 0ms)
+

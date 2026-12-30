@@ -1,6 +1,6 @@
 /** Rebuild a model request from the exact durable Session prefix named by its dispatch. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { Message, RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import type {
   EpochHeader, SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionMessageProjection, SessionSeq,
@@ -115,6 +115,10 @@ export interface RequestView {
   projectionTypes: string[]
 }
 
+function canRestoreWork(value: unknown): value is { restoreWorkInput(session: Session, prefix: SessionSeq): Message[] } {
+  return typeof value === 'object' && value !== null && 'restoreWorkInput' in value && typeof value.restoreWorkInput === 'function'
+}
+
 /** The durable facts one query resolves before rebuilding. */
 interface DispatchFacts {
   header: SessionHeader
@@ -180,9 +184,21 @@ export async function buildRequestView(ctx: Context, query: RequestViewQuery): P
     }
     retained = new Set(ids)
   }
-  const messages = retained === undefined
+  let messages = retained === undefined
     ? derivedMessages
     : derivedMessages.filter(message => retained.has(String(message.id)))
+  const projection = historyProjection?.data
+  if (projection && typeof projection === 'object' && 'workInput' in projection) {
+    const history: unknown = ctx.get('requestHistory')
+    if (!canRestoreWork(history)) {
+      throw new RequestViewUnsupportedError('the recorded work input requires its authorized history provider')
+    }
+    try {
+      messages = history.restoreWorkInput(rebuilt, facts.dispatch.data.prefixEnd)
+    } catch (error) {
+      throw new RequestViewUnsupportedError('the recorded work input cannot be restored', { cause: error })
+    }
+  }
   return {
     sessionId: query.sessionId,
     dispatchSeq: facts.dispatch.seq,

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>APUS 个人空间</title>
+<style>
+:root{color-scheme:light dark;--page:#f1f4f8;--panel:#fff;--ink:#192236;--muted:#51647d;--line:#dce4ed;--accent:#2255cb;--error:#af3038}
+@media(prefers-color-scheme:dark){:root{--page:#101115;--panel:#1c1e25;--ink:#f5f6fb;--muted:#b7bece;--line:#353a46;--accent:#305cd8;--error:#ff9c95}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.7 system-ui,sans-serif;background:var(--page);color:var(--ink);display:grid;min-height:100svh;place-items:center;padding:16px}main{padding:clamp(22px,5vw,42px);width:min(100%,500px);min-width:0;border-radius:22px;border:1px solid var(--line);background:var(--panel);box-shadow:0 16px 64px #12224c0c}header{display:flex;align-items:center;gap:10px;font-weight:650;font-size:16px}svg{width:32px}h1{font-size:28px;line-height:1.3;margin:32px 0 14px}p{margin:0 0 22px;color:var(--muted)}button,a{font:inherit;cursor:pointer;text-decoration:none;border:none;border-radius:10px;text-align:center;background:var(--accent);color:white;padding:12px 18px;font-weight:600;display:block;width:100%}button:disabled{opacity:.6;cursor:wait}small{display:block;margin-top:24px;border-top:1px solid var(--line);padding-top:18px;color:var(--muted);font-size:14px}#error{color:var(--error);margin-top:10px}input{min-width:0;width:100%;padding:12px;font:14px monospace;color:inherit;background:var(--page);border:1px solid var(--line);border-radius:8px}section{display:flex;gap:8px;margin:8px 0 22px}#copy{width:auto;padding:8px 14px;color:var(--ink);background:var(--page);white-space:nowrap}[hidden]{display:none!important}
+</style></head>
+<body><main>
+<header><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#4784ff" d="M16 1 30 27H20l-4-9-4 9H2z"/><circle cx="16" cy="27" r="4" fill="#56bfbd"/></svg>APUS · 个人空间</header>
+<h1 id="title">领取个人空间</h1>
+<p id="intro">每个浏览器可领取一个空间。你有自己的会话、记忆和项目目录，计算资源由所有人共享。</p>
+<button id="claim" hidden>领取我的空间</button>
+<div id="ready" hidden><label for="link">我的专属网址</label><section><input id="link" readonly><button id="copy">复制</button></section><a href="/" id="enter">进入我的空间</a></div>
+<div id="error" role="alert"></div>
+<small id="note">请用常用浏览器打开，避免使用无痕窗口。领取会占用一个名额，重复打开不会再扣。不要在公用设备上领取。</small>
+<noscript>请开启 JavaScript 后重新打开邀请链接。</noscript>
+</main>
+<script nonce="@@NONCE@@">
+const el = id => document.getElementById(id);
+const code = location.hash.slice(1);
+function showSpace(url) {
+  history.replaceState(null,'',url);
+  document.title = '我的 APUS 空间';
+  el('title').textContent = '你的空间已就绪';
+  el('intro').textContent = '请收藏下方网址。首次进入需要启动工作环境，之后可以在这个浏览器中继续使用。';
+  el('claim').hidden = true;
+  el('ready').hidden = false;
+  el('link').value = url;
+  el('note').textContent = '网址本身不是登录凭据。换设备或清除浏览器数据后，请联系管理员核验身份并恢复访问。请勿分享浏览器数据。';
+}
+const owner='@@SPACE@@';
+if(owner) showSpace(location.origin+'/u/'+owner);
+else if(location.pathname==='/invite' && /^[A-Za-z0-9_-]{43}$/.test(code)) el('claim').hidden=false;
+else {
+  el('title').textContent='需要邀请链接';
+  el('intro').textContent='请打开管理员发来的完整邀请链接。如果已经领取过，请使用原来的浏览器。';
+  el('note').textContent='公共工作区仍使用之前的公共版链接。';
+}
+el('claim').onclick=async()=>{
+  el('claim').disabled=true;
+  el('error').textContent='';
+  try {
+    const r=await fetch('/claim',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+    const data=await r.json();
+    if(r.ok) showSpace(data.url);
+    else el('error').textContent=data.error||'领取未完成，请刷新页面后重试。';
+  } catch {el('error').textContent='连接中断，请在当前浏览器中重试。'}
+  finally {el('claim').disabled=false;}
+};
+el('copy').onclick=async()=>{try {await navigator.clipboard.writeText(el('link').value);el('copy').textContent='已复制';} catch {el('link').select();}};
+el('enter').onclick=()=>{el('enter').textContent='正在进入…';};
+</script></body></html>

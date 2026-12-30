@@ -11,8 +11,8 @@ function patch(name) {
   return load(readFileSync(new URL(`../${name}.patch.yml`, import.meta.url), 'utf8'), { schema: entryListSchema })
 }
 
-function assemble(layers, env = {}) {
-  const base = ['llm-pi-ai', 'sdk-jsonrpc-server', 'session-telemetry-otel'].map(id => ({ id }))
+function assemble(layers, env = {}, extra = []) {
+  const base = [...extra, 'llm-pi-ai', 'sdk-jsonrpc-server', 'session-telemetry-otel'].map(id => ({ id }))
   // Like app-boot, give each composition its own inserted rows: later patches mutate those rows.
   const rows = applyEntryPatches(base, structuredClone(layers.flat()), (message, id) => assert.fail(`${message}: ${id}`))
   const ctx = { process: { env: { JEV_PROTOCOL: 'openjev', CONTINUUM_MEMORY_USER_PARTITION: 'test-partition',
@@ -221,5 +221,49 @@ test('both evaluation profiles require explicit option families even with a cust
     assert.deepEqual(assemble(layers, { CONTINUUM_JEV_CANDIDATE_OPTION_KINDS: '' })('continuum-jev').candidateOptionKinds, [])
     assert.equal(enabled('continuum-jev').candidateOptionRows, 64)
     assert.deepEqual(enabled('jev'), base('jev'))
+  }
+})
+
+test('adaptive evidence routing is opt-in across Web and both SDK overlays', () => {
+  for (const layers of [[patch('system3/runtime')], [patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const extra = layers[0][0].id === 'webserver' ? ['webserver', 'session-log-deepseek', 'ui-settings-models', 'llm-deepseek', 'agent-default-model'] : []
+    const current = assemble(layers, {}, extra)('continuum-jev')
+    assert.equal(current.evidenceRanking, 'legacy')
+    assert.equal(current.rankConcurrency, 8)
+    assert.equal(current.nativeEvidenceClassification, false)
+    const native = assemble(layers, { CONTINUUM_JEV_NATIVE_EVIDENCE_CLASSIFICATION: '1' }, extra)('continuum-jev')
+    assert.equal(native.nativeEvidenceClassification, true)
+    assert.equal(native.evidenceRanking, 'legacy')
+    const tiered = assemble(layers, { CONTINUUM_JEV_EVIDENCE_RANKING: 'tiered', CONTINUUM_JEV_RANK_CONCURRENCY: '3' }, extra)
+    assert.equal(tiered('continuum-jev').evidenceRanking, 'tiered')
+    assert.equal(tiered('continuum-jev').rankConcurrency, 3)
+    assert.equal(tiered('continuum-memory').evidencePlan.groupedEvidence, true)
+    const active = assemble(layers, { CONTINUUM_JEV_EVIDENCE_RANKING: 'adaptive', CONTINUUM_JEV_RANK_PAGE_BYTES: '16000' }, extra)('continuum-jev')
+    assert.equal(active.evidenceRanking, 'adaptive')
+    assert.equal(active.rankPageBytes, 16000)
+    assert.deepEqual(active.candidateOptionKinds, current.candidateOptionKinds)
+  }
+})
+
+test('tiered SDK supports eight native pages without overriding explicit host ceilings', () => {
+  const select = env => assemble([patch('evaluation')], { CONTINUUM_JEV_EVIDENCE_RANKING: 'tiered', ...env })('jev')
+  assert.equal(select({}).maxConcurrentRequests, 8)
+  assert.equal(select({}).maxConcurrentPerSession, 8)
+  assert.ok(select({}).maxInFlightBytes >= 3 * 32768 * 8)
+  const limited = select({ JEV_MAX_CONCURRENT_REQUESTS: '3', JEV_MAX_IN_FLIGHT_BYTES: '65536' })
+  assert.equal(limited.maxConcurrentPerSession, 3)
+  assert.equal(limited.maxInFlightBytes, 65536)
+})
+
+test('turn summaries use a private root and bounded calls only when explicitly enabled', () => {
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const legacy = assemble(layers, { CONTINUUM_WORK_CHAIN: '1' })('continuum-memory')
+    assert.equal(legacy.workContext.turnMemory, undefined)
+    const active = assemble(layers, { CONTINUUM_WORK_CHAIN: '1', CONTINUUM_TURN_MEMORY: '1',
+      CONTINUUM_TURN_MEMORY_ROOT: '/private/work' })('continuum-memory')
+    assert.deepEqual(active.workContext.turnMemory, { mode: 'active', root: '/private/work', recentTurnCount: 5,
+      matchTasks: true, summary: { maxCalls: 2, maxTokens: 1024, timeoutMs: 60000 } })
+    assert.equal(active.evidenceUse, true)
+    assert.equal(active.workContext.longTaskEvidence, true)
   }
 })

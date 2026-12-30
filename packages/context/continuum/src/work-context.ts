@@ -20,6 +20,8 @@ export interface WorkSettings {
   readonly advice: boolean
   /** Track current task evidence independently of the recent inference window. */
   readonly longTaskEvidence?: boolean | undefined
+  /** Session-local turn summaries, separate from the transient execution selector. */
+  readonly turnMemory?: import('./work-chain.ts').TurnMemorySettings | undefined
   /** Optional inclusive limits around the configured recent-history token allowance. */
   readonly historyRetainRange?: { readonly min: number; readonly max: number } | undefined
   /** Independent query allowances. Unlisted fields keep their configured value. */
@@ -40,9 +42,10 @@ const presets = {
 
 /** Validate and freeze the optional allowances before installing any work or lookup consumers.
  * @param settings - Profile work selection, with either the complete preset or an explicit subset.
+ * @param independent - An active evidence plan owns its recall allowances even without task work.
  * @returns Only active allowances. Unlisted dimensions keep their original fixed settings.
  */
-export function resolveRecallBudgets(settings?: WorkSettings): RecallBudgets | undefined {
+export function resolveRecallBudgets(settings?: WorkSettings, independent = false): RecallBudgets | undefined {
   const configured = settings?.recallBudgetRanges
   if (configured === undefined) return undefined
   if (configured !== true && Object.keys(configured).some(key => !Object.hasOwn(presets, key))) {
@@ -59,7 +62,7 @@ export function resolveRecallBudgets(settings?: WorkSettings): RecallBudgets | u
     }
     ranges[key] = Object.freeze({ min, base, max })
   }
-  return settings?.mode === 'active' && Object.keys(ranges).length ? Object.freeze(ranges) : undefined
+  return (independent || settings?.mode === 'active') && Object.keys(ranges).length ? Object.freeze(ranges) : undefined
 }
 
 const workRef = z.object({
@@ -526,6 +529,30 @@ export function taskProgress(plan: WorkPlan): { plan: WorkPlan; notice: UserMess
   return { plan: { ...plan, notice: notice.id, groups: [...plan.groups, reminder] }, notice }
 }
 
+/** Reuse an independent history finding only for a complete group still offered by this step.
+ * @param plan - Current authorized history window.
+ * @param evidence - Original settled ballot, possibly containing obsolete task groups.
+ * @param rows - Exact message groups eligible for the present judgement.
+ * @returns A history plan without treating a partial cache hit as a newly settled request.
+ */
+export function reuseHistoryAnswers(plan: WorkPlan, evidence: WorkJudgement, rows: readonly Pick<WorkGroup, 'ids'>[]): WorkPlan {
+  const labels = evidence.labels
+  if (evidence.phase !== 'settled' || labels?.length !== evidence.groups.length || !plan.current()) return plan
+  const keys = evidence.groups.map(ids => JSON.stringify(ids))
+  if (new Set(keys).size !== keys.length) return plan
+  const offered = new Set(rows.map(row => JSON.stringify(row.ids)))
+  const eligible = new Set(plan.groups.filter(group => group.readEvidence?.()).map(group => JSON.stringify(group.ids)))
+  const keep = (_: unknown, i: number) => offered.has(keys[i] ?? '') && eligible.has(keys[i] ?? '')
+  const groups = evidence.groups.filter(keep)
+  if (groups.length === keys.length) return applyWorkAnswers(plan, evidence, false).plan
+  // Never renumber a joint judgement or transfer a correction to a different anchor.
+  if (!groups.length || labels.some(row => row.some(tag => tag.includes(':') || tag === 'needsUpdate'))) return plan
+  const partial = { ...evidence, groups, labels: labels.filter(keep) }
+  const { evidence: applied, ...updated } = applyWorkAnswers(plan, partial, false).plan
+  if (applied !== partial) return plan
+  return { ...updated, historyVotes: [...updated.historyVotes ?? [], partial] }
+}
+
 /** Apply only exact bindings. Advice never substitutes for the cited messages.
  * @param plan - Local selection.
  * @param evidence - Classified sources and their labels.
@@ -539,8 +566,9 @@ export function applyWorkAnswers(plan: WorkPlan, evidence: WorkJudgement, advice
   const matches = plan.groups.filter(g => byGroup.has(JSON.stringify(g.ids)))
   if (byGroup.size !== labels.length || matches.length !== labels.length) return { plan }
   // A later work receipt must not erase an independent settled window of history.
-  if (plan.evidence && plan.evidence !== evidence && plan.groups.some(g => g.replayRound || g.jointEvidence)) {
-    const historyVotes = [...plan.historyVotes ?? [], plan.evidence].flatMap((previous) => {
+  if ((plan.evidence || plan.historyVotes?.length) && plan.evidence !== evidence
+    && plan.groups.some(g => g.replayRound || g.jointEvidence)) {
+    const historyVotes = [...plan.historyVotes ?? [], ...plan.evidence ? [plan.evidence] : []].flatMap((previous) => {
       if (previous.phase !== 'settled' || previous.labels?.length !== previous.groups.length) return []
       // Preserve the ballot's positions. A joint vote still needs its tag on every member at projection time.
       const masked = previous.groups.map(ids => byGroup.has(JSON.stringify(ids)))

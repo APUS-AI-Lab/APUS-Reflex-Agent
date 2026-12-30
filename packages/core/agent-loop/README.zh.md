@@ -104,7 +104,7 @@ const handle = await ctx.agents.create({
 | [`src/tool-calls.ts`](src/tool-calls.ts) | 工具调度：独占屏障与有界并行池 |
 | [`src/runtime-context.ts`](src/runtime-context.ts) | 逐步骤运行时上下文快照处理 |
 | [`src/constants.ts`](src/constants.ts) | `DEFAULT_MAX_PARALLEL_TOOL_CALLS` |
-| [`src/invariant.ts`](src/invariant.ts) | 不变式配套：从会话日志重建请求 |
+| [`src/invariant.ts`](src/invariant.ts) | 对照会话日志检查请求；若请求引用了工作记忆，还须核对当时绑定的版本 |
 
 ### 创建与拆除
 

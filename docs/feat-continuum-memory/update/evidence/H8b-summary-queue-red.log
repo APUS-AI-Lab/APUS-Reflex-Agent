@@ -1,0 +1,42 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox.spec.ts (5 tests | 2 failed) 94ms
+   × persists the base summary when only its optional request view would exceed the byte limit 13ms
+   × keeps an exact-fit request view unchanged across retries and reopen 8ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox.spec.ts > persists the base summary when only its optional request view would exceed the byte limit
+Error: monitor outbox byte limit reached
+ ❯ packages/session/session-telemetry-autoeval/src/outbox.ts:304:15
+    302|       if (queuedBytes > this.limits.maxBytes) {
+    303|         await this.commit({ ...state, phase: 'degraded' })
+    304|         throw new Error('monitor outbox byte limit reached')
+       |               ^
+    305|       }
+    306|       const queuedCount = Math.max(state.pending.length, state.eventCo…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox.spec.ts > keeps an exact-fit request view unchanged across retries and reopen
+Error: monitor source sequence conflicts with queued payload
+ ❯ packages/session/session-telemetry-autoeval/src/outbox.ts:291:19
+    289|           if (!isDeepStrictEqual(prior, event)) {
+    290|             await this.commit({ ...state, phase: 'degraded' })
+    291|             throw new Error('monitor source sequence conflicts with qu…
+       |                   ^
+    292|           }
+    293|           break
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 3 passed (5)
+   Start at  02:40:34
+   Duration  601ms (transform 292ms, setup 289ms, import 77ms, tests 94ms, environment 0ms)
+

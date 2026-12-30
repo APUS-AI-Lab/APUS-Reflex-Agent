@@ -1,0 +1,44 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/session-query/tool-history-recall/tests/tool-history-recall.spec.ts (13 tests | 1 failed | 12 skipped) 60ms
+     × checks current attachment bytes only for history_read 58ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session-query/tool-history-recall/tests/tool-history-recall.spec.ts > history recall over compaction checkpoints > checks current attachment bytes only for history_read
+AssertionError: expected 'Source event #1, characters 0–30 of 3…' to contain 'event #1, block 2 (file): unsupported'
+
+- Expected
++ Received
+
+- event #1, block 2 (file): unsupported
++ Source event #1, characters 0–30 of 30:
++
++ #1 User: literal anchor
++ [file]
++
++ [end of source event]
++
++ Attachment readback on this page:
++ event #1, block 2 (file): unverified
+
+ ❯ packages/session-query/tool-history-recall/tests/tool-history-recall.spec.ts:198:76
+    196|       throw new AttachmentError('provider cannot verify files', 'ATTAC…
+    197|     })
+    198|     expect(text(await mounted.call('history_read', { event: event.seq …
+       |                                                                            ^
+    199|     release()
+    200|     expect(text(await mounted.call('history_read', { event: event.seq …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 12 skipped (13)
+   Start at  15:41:10
+   Duration  1.28s (transform 860ms, setup 255ms, import 828ms, tests 60ms, environment 0ms)
+

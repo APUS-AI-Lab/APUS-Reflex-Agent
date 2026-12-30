@@ -1,0 +1,40 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| scripts/runtime-build-manifest.spec.ts (8 tests | 1 failed | 7 skipped) 30ms
+     × enumerates workspace runtime output without declarations or build caches 27ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| scripts/runtime-build-manifest.spec.ts > runtime build manifest > enumerates workspace runtime output without declarations or build caches
+AssertionError: expected [ 'apps/cli/lib/bin.js', …(2) ] to deeply equal [ 'apps/cli/lib/bin.js', …(3) ]
+
+- Expected
++ Received
+
+  [
+    "apps/cli/lib/bin.js",
+    "apps/cli/package.json",
+-   "deploy/evaluation.patch.yml",
+    "packages/sdk/server/lib/index.js",
+  ]
+
+ ❯ scripts/runtime-build-manifest.spec.ts:71:45
+     69|     writeFileSync(join(root, 'deploy/evaluation.patch.yml'), '[]')
+     70|     writeFileSync(join(root, 'deploy/.env'), 'ignored')
+     71|     expect(workspaceRuntimeArtifacts(root)).toEqual([entry, 'apps/cli/…
+       |                                             ^
+     72|     expect(captureRuntimeBuildSource(root)).toEqual({ sourceCommit: nu…
+     73|     rmSync(join(root, entry))
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 7 skipped (8)
+   Start at  17:40:51
+   Duration  493ms (transform 242ms, setup 281ms, import 37ms, tests 30ms, environment 0ms)
+

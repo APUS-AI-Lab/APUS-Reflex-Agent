@@ -1005,12 +1005,16 @@ export interface Config {
   readonly maxRequestBytes?: number
   /** Total input bytes reserved by active requests on this service. Protected default: 64 KiB. */
   readonly maxInFlightBytes?: number
+  /** Maximum waiting groups per instance. Defaults to 16 per active permit; the byte limit applies independently. */
+  readonly maxQueuedRequests?: number
   /** Total input reservations of waiting groups, separate from active requests. */
   readonly maxQueuedBytes?: number
   /** Maximum consecutive online grants before an eligible background group takes a turn. */
   readonly maxOnlineBurst?: number
   /** Stop built-in calls after a gateway failure until plugin reload. Defaults to four permits when enabled. */
   readonly stopOnProviderFailure?: boolean
+  /** Stop the built-in gateway after a dispatched timeout or invalid reply, not a caller withdrawal. */
+  readonly stopOnUncertainDispatch?: boolean
   /** Use the three-field native request and reserve shared state once per question. */
   readonly strictStructuredDecision?: boolean
   /**
@@ -1125,7 +1129,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-experimental-continuum-jev`
 
 - `refs`: [`System3DataClass`](../packages/experimental/system3-policy/src/index.ts) · [`System3PrivacyPolicy`](../packages/experimental/system3-policy/src/index.ts)
-- `source`: [`packages/experimental/continuum-jev/src/index.ts:386`](../packages/experimental/continuum-jev/src/index.ts)
+- `source`: [`packages/experimental/continuum-jev/src/index.ts:506`](../packages/experimental/continuum-jev/src/index.ts)
 
 ```ts config-catalog
 /** Profile settings resolve the same explicit configuration used by direct consumers. */
@@ -1133,6 +1137,21 @@ export type ContinuumJevProfileConfig = ContinuumJevConfig
 
 /** Resolved settings for a bounded relevance batch; privacy admission precedes network dispatch. */
 export interface ContinuumJevConfig {
+  /** Independent, calibrated log-odds for a single paired work classification. Omission disables it. */
+  readonly workDecision?: {
+    /** Record work advice in shadow mode or apply it in active mode. */
+    readonly mode: ContinuumJevMode
+    /** Maximum work decisions per turn and lane. */
+    readonly maxQuestions: number
+    /** Maximum wait for a work decision in milliseconds. */
+    readonly maxWaitMs: number
+    /** Replay history wait in milliseconds; defaults to the work wait. */
+    readonly historyWaitMs?: number | undefined
+    /** Version of the work classification rules recorded with each decision. */
+    readonly ruleVersion: string
+    /** Minimum affirmative log-odds for an accepted label. */
+    readonly logOdds: number
+  } | undefined
   /** Off skips scoring, shadow records advice, and active applies the scores its selection keeps. */
   readonly mode: ContinuumJevMode
   /** Provider dispatch deadline in milliseconds; Session durability uses its own I/O barrier. */
@@ -1155,8 +1174,19 @@ export interface ContinuumJevConfig {
   readonly initialCandidates?: number
   /** Total question budget per turn for direction, ranking, classification and search. */
   readonly maxRecallQuestions?: number | undefined
-  /** Total memory decision time per turn, including queue time and checkpoint waits. */
+  /** Shared turn limit including preparation and queue time. Explicit values always override the inherited limit. */
   readonly recallTimeoutMs?: number
+  /** Elapsed time by default; active-time shares only the union of outstanding reads. */
+  readonly recallClock?: 'elapsed' | 'active-time' | undefined
+  /** Opt-in initial allowance, credit per completed step and minimum useful read, within the turn cap. */
+  readonly recallPacing?: {
+    /** Initial active recall allowance in milliseconds. */
+    readonly initialMs: number
+    /** Milliseconds released from the remaining reserve after each new step. */
+    readonly refillMs: number
+    /** Minimum remaining milliseconds for starting another read while a reserve exists. */
+    readonly minimumMs: number
+  } | undefined
   /** Candidate count above which category matching controls eligibility. Omitted means 16. */
   readonly routeAbove?: number
   /** Keep positive lexical matches eligible when L1 does not confirm them. Off by default. */
@@ -1185,16 +1215,34 @@ export interface ContinuumJevConfig {
   readonly noMatchVetoAbove?: number
   /** Minimum support probability for an already selected user tag when no-match wins without veto. Default 0.10. */
   readonly noMatchProtectAtLeast?: number
-  /** Historical messages eligible for coalescing before dispatch; the native question and input limits still apply. */
+  /** Same-role records eligible for coalescing before dispatch; the native question and input limits still apply. */
   readonly compactBatchRows?: number
+  /** Use one native binary request for a bounded write-facet page when supported. */
+  readonly nativeWriteFacets?: boolean
+  /** Send independent evidence labels in unsplit OpenJev pages when ordinary requests also omit effort. */
+  readonly nativeEvidenceClassification?: boolean | undefined
   /** Process-wide tag batch ceiling. Omission allows four native batches or one legacy position batch. */
   readonly batchTagConcurrency?: number
+  /** Independent relevance pages in flight per selector, under the shared session and transport budgets. */
+  readonly relevanceConcurrency?: number
+  /** Local cost routing, three shared lists and additive independent review for active evidence ranking. */
+  readonly evidenceRanking?: 'legacy' | 'adaptive' | 'tiered' | undefined
+  /** Maximum simultaneous native pages in each tier of one selection. Defaults to eight. */
+  readonly rankConcurrency?: number | undefined
+  /** UTF-16 units per coarse excerpt. Shortened excerpts require a full fine ballot. */
+  readonly rankCoarseChars?: number | undefined
+  /** Conservative byte reservation per ranking page, including option overhead. */
+  readonly rankPageBytes?: number | undefined
+  /** Opt in to paired OpenJev options. Each page holds at most this many independent rows. */
+  readonly candidateOptionRows?: number | undefined
+  /** Only explicitly listed OpenJev decisions use paired options. An omitted or empty list disables pairing. */
+  readonly candidateOptionKinds?: readonly ('rank' | 'grouped' | 'role' | 'member' | 'facet')[] | undefined
   /**
    * Candidate count at most sent to Reflex relevance (K1), from 1 to 128.
    * Omitted means the protocol limit when the caller supplies no limits.
    */
   readonly maxRerankCandidates?: number
-  /** Candidate count at most selected from scored candidates (K2), at most K1. Omitted means K1, so every scored candidate is kept. */
+  /** Legacy K2 limit. Adaptive evidence keeps every qualified candidate. */
   readonly maxCandidates?: number
   /**
    * UTF-16 code units of a compacted message each tag question quotes; a longer message is quoted as its head and tail
@@ -1655,6 +1703,13 @@ export interface System3DelegationProgressConfig {
 export interface System3ProcessSupervisionConfig {
   /** `observe` records notices only; `advise` also tells the main model what to do next. */
   readonly mode: 'observe' | 'advise'
+  /** Optional dedicated evaluation budget and time to reserve for checks and delivery. */
+  readonly longTask?: false | {
+    /** Total elapsed milliseconds allowed for the unattended task. */
+    readonly budgetMs: number
+    /** Milliseconds reserved for final checks and delivery within the task budget. */
+    readonly reserveMs: number
+  }
   /** Occurrences of the same tool failure in one turn that raise `repeated-error`. */
   readonly repeatedError: number
   /** Failed tool calls in one turn that raise `failed-attempts`. */
@@ -3556,7 +3611,15 @@ export interface AutoEvalMonitorOptions {
     readonly maxAttempts: number
     /** Delay between attempts; a failed automatic batch or recovery retry waits for the longer of this and `attemptTimeoutMs`. */
     readonly retryDelayMs: number
-    /** Timeout of one send or receipt lookup attempt. */
+    /** Local batch preparation deadline. Defaults to one attempt per shard plus one for the cursor. */
+    readonly localTimeoutMs?: number
+    /** Encode an immutable batch before starting the transport clock. Completed runs use their own encoder. */
+    readonly prepare?: (
+      entries: readonly MonitorEnvelope[], signal: AbortSignal, finishing: boolean,
+    ) => Promise<(signal: AbortSignal) => Promise<unknown>>
+    /** Maximum time to collect a partial history batch before reading it back. Zero or absent disables waiting. */
+    readonly replayReadDelayMs?: number
+    /** Independent deadline for encoding, sending, and each receipt lookup. */
     readonly attemptTimeoutMs: number
     /** Reads one receipt query for the accepted position; unset skips closure confirmation. */
     readonly lookup?: (query: NativeReceiptQuery, signal: AbortSignal) => Promise<unknown>
@@ -3573,8 +3636,18 @@ export interface MonitorOutboxLimits {
   readonly batchItems: number
   /** Maximum UTF-8 bytes per JSON batch, including brackets and separators. */
   readonly batchBytes?: number
-  /** Optional maximum number of events retained in the outbox. */
+  /** Use the storage backend's ordered group write when available. */
+  readonly orderedBatchWrites?: boolean
+  /** Normal queue capacity. Without a reserve, a full queue waits for space when a sender is available. */
   readonly maxItems?: number
+  /** Extra local slots for an unconfirmed batch or recovery. The byte limit still applies. */
+  readonly reserveItems?: number
+}
+
+/** A source event followed by its stable run-wide delivery sequence. */
+export interface MonitorEnvelope extends MonitorSourceEnvelope {
+  /** Stable 1-based position of this event in the run's durable delivery queue. */
+  readonly delivery_seq: number
 }
 
 /** Query parameters accepted by the AutoEval receipt endpoint. */
@@ -3593,12 +3666,6 @@ export type NativeReceiptQuery = {
     readonly case_id: string
   }
 )
-
-/** A source event followed by its stable run-wide delivery sequence. */
-export interface MonitorEnvelope extends MonitorSourceEnvelope {
-  /** Stable 1-based position of this event in the run's durable delivery queue. */
-  readonly delivery_seq: number
-}
 
 /** Existing AutoEval source identity and JSON event fields. */
 export interface MonitorSourceEnvelope extends Readonly<Record<string, unknown>> {

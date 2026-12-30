@@ -1,6 +1,6 @@
 /** OpenJev option scoring through the public selector and its original receipts. */
 import { expect, it } from 'vitest'
-import { candidateOptionVotes, MemoryId } from '@deepseek-ai/dsh-continuum'
+import { candidateOptionVotes, MemoryId, rankPageVotes } from '@deepseek-ai/dsh-continuum'
 import { validateJevRequest, type JevRequest, type JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { admitContinuumMemory, selectContinuumMemory, type ContinuumJev, type ContinuumJevConfig } from '../src/index.ts'
 
@@ -189,4 +189,152 @@ it.each(['member', 'role'] as const)('enables only the requested %s annotations'
   expect(questions).toContain('q0_requires0_1')
   expect(result.evaluation.collections?.[0]?.matched).toEqual(kind === 'member' ? ['row3'] : [])
   expect(result.evaluation.annotations).toContainEqual({ target: 0, kind: 'add', ids: ['row1', 'row3'] })
+})
+
+const adaptive = { ...config, evidenceRanking: 'adaptive' as const, candidateOptionKinds: [] }
+function adaptiveFixture(review: 'keep' | 'exclude' = 'keep') {
+  const { provider, calls } = fixture()
+  provider.scoreChoiceBatch = async (request) => {
+    calls.push(request)
+    const answers = Object.fromEntries(Object.entries(request.questions).map(([key, question]) => {
+      const names = Object.keys(question.criteria)
+      const weights: number[] = names.map(name => key.endsWith('_keep') && name === 'm0' ? 1.1 : 1)
+      const sum = weights.reduce((a, b) => a + b, 0)
+      const probabilities = Object.fromEntries(names.map((name, i) => [name, weights[i]! / sum]))
+      return [key, { type: 'choice' as const, choice: names[0]!, confidence: probabilities[names[0]!]!, probabilities }]
+    }))
+    return { model: request.model, answers, usage: { inputTokens: 123, outputTokens: 0 } }
+  }
+  const decide = provider.decide.bind(provider)
+  provider.decide = async (request) => {
+    if (Object.values(request.questions)[0]?.type !== 'choice') return decide(request)
+    calls.push(request)
+    const answers = Object.fromEntries(Object.keys(request.questions).map((key) => {
+      const choice = key.startsWith('rescue_') ? review : 'keep'
+      return [key, { type: 'choice' as const, choice, confidence: 0.9,
+        probabilities: { keep: choice === 'keep' ? 0.9 : 0.05, drop: 0.05, exclude: choice === 'exclude' ? 0.9 : 0.05 } }]
+    }))
+    return { kind: 'ok', spec: provider.resolve(request), response: { model: 'model', answers } }
+  }
+  return { provider, calls }
+}
+
+it('uses three shared candidate lists and promotes only affirmative reviews within the row budget', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const result = await selectContinuumMemory(provider, { ...adaptive, maxRecallQuestions: 20 }, { ...input(16), retentionLimit: 1 })
+  expect(Object.keys(calls[0]!.questions)).toEqual(['rank3_m0_keep', 'rank3_m0_drop', 'rank3_m0_exclude'])
+  for (const q of Object.values(calls[0]!.questions)) expect(Object.keys(q.criteria ?? {})).toEqual(input(16).candidates.map((_, i) => `m${i}`))
+  expect(Object.keys(calls[1]!.questions)).toHaveLength(4)
+  expect(result.selectedIds).toHaveLength(4)
+  expect(result.evaluation.questionBindings).toHaveLength(16)
+  expect(result.evaluation.unscoredIds).toEqual([])
+  expect(result.evaluation.batches?.[0]?.response.usage?.input_tokens).toBe(123)
+})
+
+it('routes small and expensive pools locally without capping independent keeps', async () => {
+  for (const n of [2, 4, 12]) {
+    const { provider, calls } = adaptiveFixture()
+    const rows = input(n)
+    if (n === 12) for (const row of rows.candidates) row.excerpt = 'word '.repeat(850)
+    const result = await selectContinuumMemory(provider, adaptive, { ...rows, retentionLimit: 1 })
+    expect(Object.keys(calls[0]!.questions)[0]).toBe('m0')
+    expect(result.selectedIds).toHaveLength(n)
+  }
+})
+
+it('preserves batch keeps and combination eligibility when an independent review rejects a drop', async () => {
+  const { provider, calls } = adaptiveFixture('exclude')
+  const score = provider.scoreChoiceBatch!
+  provider.scoreChoiceBatch = async (request) => {
+    const result = await score(request)
+    const p = result.answers.rank3_m0_keep!
+    const probabilities = Object.fromEntries(Object.keys(p.probabilities).map((key, i) => [key, i ? 0.05 : 0.25]))
+    return { ...result, answers: { ...result.answers, rank3_m0_keep: { ...p, probabilities, confidence: 0.25 } } }
+  }
+  const result = await selectContinuumMemory(provider, { ...adaptive, maxRecallQuestions: 20 }, input(16))
+  expect(result.selectedIds).toEqual(['row0'])
+  const review = calls.find(req => Object.keys(req.questions).some(k => k.startsWith('rescue_')))
+  expect(review).toBeDefined()
+  expect(review?.questions).not.toHaveProperty('rescue_m0')
+  const votes = rankPageVotes(result.evaluation.batches![0]!.response.answers)!
+  for (const key of Object.keys(review!.questions)) expect(votes.get(key.slice(7))?.choice).toBe('drop')
+})
+
+it.each([256, 512, 1024])('balances short tails and binds all %i source options once', async (count) => {
+  const { provider, calls } = adaptiveFixture()
+  const result = await selectContinuumMemory(provider, { ...adaptive, maxRecallQuestions: count, rankPageBytes: 65536 }, input(count))
+  expect(calls).toHaveLength(Math.ceil(count / 255))
+  const keys = calls.flatMap((request) => {
+    const [first, ...others] = Object.values(request.questions).map(q => Object.keys(q.criteria ?? {}))
+    expect(others).toEqual([first, first])
+    expect(first!.length).toBeGreaterThan(2)
+    expect(first!.length).toBeLessThanOrEqual(255)
+    return first!
+  })
+  expect(keys).toEqual(Array.from({ length: count }, (_, i) => `m${i}`))
+  expect(result.evaluation.questionBindings).toHaveLength(count)
+})
+
+it('rejects missing native scores and does not resubmit an invalid page', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const score = provider.scoreChoiceBatch!
+  provider.scoreChoiceBatch = async request => ({ ...await score(request), answers: {} })
+  const result = await selectContinuumMemory(provider, adaptive, input(12))
+  expect(result.failure).toBe('invalid-response')
+  expect(result.selectedIds).toEqual([])
+  expect(calls).toHaveLength(1)
+})
+
+it('denies adaptive transmission before either dispatch and never exceeds remaining review slots', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const denied = await selectContinuumMemory(provider, { ...adaptive, privacyPolicy: { mode: 'local-only' } }, input(32))
+  expect(denied.evaluation.reason).toBe('privacy-denied')
+  expect(calls).toHaveLength(0)
+  const result = await selectContinuumMemory(provider, { ...adaptive, maxRecallQuestions: 33 }, input(32))
+  expect(result.selectedIds).toHaveLength(1)
+  expect(calls).toHaveLength(2)
+  expect(Object.keys(calls[1]!.questions)).toHaveLength(1)
+})
+
+it('does not send any adaptive page after its checkpoint is refused', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const result = await selectContinuumMemory(provider, adaptive, input(12), undefined, async () => undefined)
+  expect(result.evaluation.reason).toBe('persistence-unavailable')
+  expect(calls).toEqual([])
+})
+
+it('keeps a valid rank receipt on review timeout and stops all later calls', async () => {
+  const { provider, calls } = adaptiveFixture()
+  provider.decide = async (request) => {
+    calls.push(request)
+    return { kind: 'unknown', spec: provider.resolve(request), failure: { code: 'timeout', message: 'Service timeout' } }
+  }
+  const result = await selectContinuumMemory(provider, adaptive, input(32))
+  expect(result.failure).toBe('timeout')
+  expect(result.evaluation.batches).toHaveLength(1)
+  expect(result.evaluation.questionBindings).toHaveLength(32)
+  expect(result.evaluation.request?.questions).toHaveProperty('rescue_m1')
+  expect(calls).toHaveLength(2)
+})
+
+it('does not forward adaptive results after the selection loses permission', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const score = provider.scoreChoiceBatch!
+  let valid = true
+  provider.scoreChoiceBatch = async (request) => {
+    const response = await score(request)
+    valid = false
+    return response
+  }
+  const result = await selectContinuumMemory(provider, adaptive, { ...input(12), isCurrent: () => valid })
+  expect(result.evaluation.reason).toBe('invalidated')
+  expect(result.selectedIds).toEqual([])
+  expect(calls).toHaveLength(1)
+})
+
+it('preserves qualified keeps when the caller supplies no native column capability', async () => {
+  const { provider, calls } = adaptiveFixture()
+  const result = await selectContinuumMemory({ ...provider, nativeNoulBatch: false }, { ...adaptive, maxRecallQuestions: 18 }, input(18))
+  expect(result.selectedIds).toHaveLength(18)
+  expect(calls.map(c => Object.keys(c.questions).length)).toEqual([16, 2])
 })

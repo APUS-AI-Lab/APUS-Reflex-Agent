@@ -1,0 +1,396 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+........................................F............................... [ 32%]
+..............F.F........................F.............................. [ 65%]
+........................................................................ [ 98%]
+....                                                                     [100%]
+=================================== FAILURES ===================================
+____ test_pending_legacy_result_is_compacted_on_recovery_without_rerunning _____
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1411/test_pending_legacy_result_is_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f53ab109e50>
+
+    def test_pending_legacy_result_is_compacted_on_recovery_without_rerunning(
+        tmp_path, monkeypatch
+    ) -> None:
+        import json
+    
+        monkeypatch.setenv("DSH_DELIVERY_MAX_ATTEMPTS", "1")
+        monkeypatch.setenv("DSH_DELIVERY_RECOVERY_ATTEMPTS", "0")
+        harness = _FakeHarness()
+        harness.gate.set()
+    
+        class _Unavailable:
+            def post(self, url, payload, timeout):
+                raise OSError("unavailable")
+    
+        config = DeepSeekHarnessConfig(dsh_home=str(tmp_path))
+        service = HarnessService(
+            config, harness_factory=lambda _: harness, result_callback=_Unavailable()
+        )
+        try:
+            run_id = service.start_run(
+                {
+                    "instruction": "once",
+                    "request_id": "legacy-result",
+                    "callback_url": "http://benchmark.invalid/jobs/one/backend-result",
+                }
+            )
+            _wait_for(
+                lambda: service.run_state(run_id)["delivery_state"]["result"] == "failed",
+                "failed result",
+            )
+        finally:
+            service.close()
+        path = tmp_path / "evaluation-runs" / run_id / "state.json"
+        stored = json.loads(path.read_text())
+        result_reference = stored.get("result_record")
+        body = (
+            json.loads((path.parent / "records" / result_reference["file"]).read_text())
+            if isinstance(result_reference, dict)
+            else stored["result"]
+        )
+>       stored["result_report"]["result"] = {
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            **body,
+            "usage": {"input_tokens": 12, "output_tokens": 3},
+        }
+E       TypeError: 'NoneType' object does not support item assignment
+
+python/sdk/tests/test_service.py:1084: TypeError
+__ test_a_pending_legacy_result_report_is_corrected_with_the_recovered_status __
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1411/test_a_pending_legacy_result_r0')
+
+    def test_a_pending_legacy_result_report_is_corrected_with_the_recovered_status(
+        tmp_path,
+    ) -> None:
+        """A queued result the evaluator never received is still a draft.
+    
+        The recorded state claimed ``succeeded`` and held a result report with the
+        same status, but its result carried ``finish_reason=error`` and the report
+        was never delivered. Recovery must publish the truthful status on that
+        report instead of sending a success the turn never produced.
+        """
+        import json
+    
+        home = tmp_path / "home"
+        directory = home / "evaluation-runs" / "legacy-pending-result"
+        directory.mkdir(parents=True)
+        failure = {
+            "type": "turn/end",
+            "seq": 3,
+            "time": 3,
+            "data": {
+                "turn": 1,
+                "reason": {"kind": "error", "error": {"code": "AUTH", "status": 401}},
+            },
+        }
+        stored_result = {
+            "final_response": "",
+            "finish_reason": "error",
+            "session_id": "legacy-session",
+            "events": [failure],
+            "notifications": [],
+        }
+        (directory / "state.json").write_text(
+            json.dumps(
+                {
+                    "protocol_version": "2.0",
+                    "run_id": "legacy-pending-result",
+                    "task_id": "case",
+                    "session_id": "legacy-session",
+                    "instruction": "old task",
+                    "callback_url": "http://b.invalid/jobs/one/backend-result",
+                    "event_url": "http://a.invalid/v1/events",
+                    "request_id": "",
+                    "request_digest": "",
+                    "evaluation_id": "eval",
+                    "case_id": "case",
+                    "run_user": "",
+                    "cwd": "",
+                    "agent_preset": "",
+                    "model": "m",
+                    "benchmark": "b",
+                    "question_type": "unknown",
+                    "dataset_version": "",
+                    "dataset_sha256": "",
+                    "reported": 2,
+                    "undelivered": [],
+                    "reports_closed": True,
+                    "event_delivery": "delivered",
+                    "result_delivery": "failed",
+                    "result_report": {
+                        "protocol_version": "2.0",
+                        "run_id": "legacy-pending-result",
+                        "request_id": "",
+                        "evaluation_id": "eval",
+                        "case_id": "case",
+                        "model": "m",
+                        "status": "succeeded",
+                        "session_id": "legacy-session",
+                        "task_id": "case",
+                        "result": stored_result,
+                        "error": None,
+                    },
+                    "result": stored_result,
+                    "error": None,
+                    "cancel_state": "none",
+                    "terminal_status": "succeeded",
+                    "done": True,
+                }
+            )
+        )
+        delivered: list[dict[str, Any]] = []
+    
+        class _Sink:
+            def post(self, url, payload, timeout):
+                delivered.extend(payload if isinstance(payload, list) else [payload])
+    
+        def refuse_execution(_):
+            raise AssertionError("recovery must not start a harness")
+    
+        recovered = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(home)),
+            harness_factory=refuse_execution,
+            event_callback=_Sink(),
+            result_callback=_Sink(),
+        )
+        recovered._await_recovery(timeout=30.0)
+        try:
+            assert recovered.run_state("legacy-pending-result")["status"] == "failed"
+            _wait_for(lambda: bool(delivered), "the queued result report")
+            outcome = next(p for p in delivered if "status" in p)
+            assert outcome["status"] == "failed"
+            assert "AUTH" in outcome["error"] and "401" in outcome["error"]
+            assert outcome["result"]["finish_reason"] == "error"
+            record = json.loads((directory / "state.json").read_text())
+            assert record["terminal_status"] == "failed"
+>           assert record["result_report"]["status"] == "failed"
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           TypeError: 'NoneType' object is not subscriptable
+
+python/sdk/tests/test_service.py:3012: TypeError
+___________ test_a_delivered_legacy_result_report_is_never_rewritten ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1411/test_a_delivered_legacy_result0')
+
+    def test_a_delivered_legacy_result_report_is_never_rewritten(tmp_path) -> None:
+        """History stays history: a report the evaluator received is not resent or edited.
+    
+        Recovery still corrects the run's published status, because the run query
+        is a live view. The result report that already reached the evaluator is
+        the record of what it was told, so recovery leaves its bytes alone and
+        does not open another result delivery.
+        """
+        import json
+    
+        home = tmp_path / "home"
+        directory = home / "evaluation-runs" / "legacy-delivered-result"
+        directory.mkdir(parents=True)
+        delivered_report = {
+            "protocol_version": "2.0",
+            "run_id": "legacy-delivered-result",
+            "request_id": "",
+            "evaluation_id": "eval",
+            "case_id": "case",
+            "model": "m",
+            "status": "succeeded",
+            "session_id": "legacy-session",
+            "task_id": "case",
+            "result": {
+                "final_response": "",
+                "finish_reason": "error",
+                "session_id": "legacy-session",
+            },
+            "error": None,
+        }
+        (directory / "state.json").write_text(
+            json.dumps(
+                {
+                    "protocol_version": "2.0",
+                    "run_id": "legacy-delivered-result",
+                    "task_id": "case",
+                    "session_id": "legacy-session",
+                    "instruction": "old task",
+                    "callback_url": "http://b.invalid/jobs/one/backend-result",
+                    "event_url": "http://a.invalid/v1/events",
+                    "request_id": "",
+                    "request_digest": "",
+                    "evaluation_id": "eval",
+                    "case_id": "case",
+                    "run_user": "",
+                    "cwd": "",
+                    "agent_preset": "",
+                    "model": "m",
+                    "benchmark": "b",
+                    "question_type": "unknown",
+                    "dataset_version": "",
+                    "dataset_sha256": "",
+                    "reported": 2,
+                    "undelivered": [],
+                    "reports_closed": True,
+                    "event_delivery": "delivered",
+                    "result_delivery": "delivered",
+                    "result_report": delivered_report,
+                    "result": {
+                        "final_response": "",
+                        "finish_reason": "error",
+                        "session_id": "legacy-session",
+                        "events": [],
+                        "notifications": [],
+                    },
+                    "error": None,
+                    "cancel_state": "none",
+                    "terminal_status": "succeeded",
+                    "done": True,
+                }
+            )
+        )
+        calls: list[dict[str, Any]] = []
+    
+        class _Sink:
+            def post(self, url, payload, timeout):
+                calls.extend(payload if isinstance(payload, list) else [payload])
+    
+        def refuse_execution(_):
+            raise AssertionError("recovery must not start a harness")
+    
+        recovered = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(home)),
+            harness_factory=refuse_execution,
+            result_callback=_Sink(),
+        )
+        recovered._await_recovery(timeout=30.0)
+        try:
+            state = recovered.run_state("legacy-delivered-result")
+            assert state["status"] == "failed"
+            assert state["error"]
+            record = json.loads((directory / "state.json").read_text())
+            assert record["terminal_status"] == "failed"
+            assert record["result_delivery"] == "delivered"
+>           assert record["result_report"] == delivered_report
+E           AssertionError: assert None == {'protocol_version': '2.0', 'run_id': 'legacy-delivered-result', 'request_id': '', 'evaluation_id': 'eval', ...}
+
+python/sdk/tests/test_service.py:3278: AssertionError
+_ test_persisting_a_run_does_not_iterate_request_views_while_a_dispatch_writes _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1411/test_persisting_a_run_does_not0')
+
+    def test_persisting_a_run_does_not_iterate_request_views_while_a_dispatch_writes(
+        tmp_path,
+    ) -> None:
+        """Persisting a run and attaching a view must not use request_views together.
+    
+        The persistence thread iterates the mapping under ``delivery_condition``;
+        the event sender adds the dispatch decision on its own thread. The sender
+        must wait for that iteration to finish instead of writing into it.
+        """
+        rpc_started = threading.Event()
+        rpc_release = threading.Event()
+    
+        class _GatedViewClient:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, int]] = []
+    
+            def session_request_view(
+                self, session_id: str, dispatch_seq: int
+            ) -> dict[str, Any]:
+                self.calls.append((session_id, dispatch_seq))
+                rpc_started.set()
+                assert rpc_release.wait(timeout=5)
+                return {
+                    **_NATIVE_VIEW,
+                    "sessionId": session_id,
+                    "dispatchSeq": dispatch_seq,
+                }
+    
+        class _Harness(_FakeHarness):
+            def __init__(self) -> None:
+                super().__init__()
+                self.go = threading.Event()
+                self.turn_release = threading.Event()
+    
+            def run(
+                self,
+                instruction,
+                *,
+                session_id=None,
+                before_deliver=None,
+                on_notification=None,
+                cwd=None,
+                agent_preset=None,
+            ):
+                if before_deliver is not None:
+                    before_deliver()
+                self.prompts.append((instruction, session_id or ""))
+                assert self.go.wait(timeout=5)
+                if on_notification is not None:
+                    on_notification(_dispatch_notifications()[0])
+                self.turn_release.wait(timeout=5)
+                return _FakeResult("done", "completed", session_id or "", [], [])
+    
+        delivered: list[dict[str, Any]] = []
+    
+        class _Sink:
+            def post(self, url, payload, timeout):
+                delivered.extend(payload if isinstance(payload, list) else [payload])
+    
+        harness = _Harness()
+        harness.client = _GatedViewClient()
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+            event_callback=_Sink(),
+        )
+        try:
+            run_id = service.start_run(
+                {
+                    "instruction": "race",
+                    "session_id": "root-native",
+                    "event_url": "http://events.invalid/v1/events",
+                }
+            )
+            run = service._runs[run_id]
+            _wait_for(lambda: bool(harness.prompts), "the run to reach the harness")
+            # A wide mapping makes the persistence iteration long enough for the
+            # sender's write to land in it; the dispatch key itself is not present.
+            run.request_views = _IterationGuardDict(
+                {("prefill", index): None for index in range(64)}
+            )
+            harness.go.set()
+            _wait_for(rpc_started.is_set, "the sender to reach the request view RPC")
+    
+            run.request_views.block_after_first.set()
+            reader = threading.Thread(target=service._persist_run, args=(run,), daemon=True)
+            reader.start()
+            _wait_for(
+                run.request_views.reader_parked.is_set, "the persistence reader to park"
+            )
+            rpc_release.set()
+            # 写方要么已经越权写入，要么阻塞在锁上等待迭代结束。
+            time.sleep(0.05)
+            run.request_views.reader_resume.set()
+            reader.join(timeout=5)
+            assert not reader.is_alive()
+            assert run.request_views.violations == 0, (
+                "request_views was written during iteration"
+            )
+            _wait_for(
+                lambda: any(e["event"]["type"] == "llm/dispatch" for e in delivered),
+                "the dispatch report",
+            )
+            dispatch = next(e for e in delivered if e["event"]["type"] == "llm/dispatch")
+            assert dispatch["request_view"]["dispatchSeq"] == 9
+>           assert run.request_views[("root-native", 9)] is not None
+E           assert None is not None
+
+python/sdk/tests/test_service.py:4388: AssertionError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_service.py::test_pending_legacy_result_is_compacted_on_recovery_without_rerunning
+FAILED python/sdk/tests/test_service.py::test_a_pending_legacy_result_report_is_corrected_with_the_recovered_status
+FAILED python/sdk/tests/test_service.py::test_a_delivered_legacy_result_report_is_never_rewritten
+FAILED python/sdk/tests/test_service.py::test_persisting_a_run_does_not_iterate_request_views_while_a_dispatch_writes
+4 failed, 216 passed in 46.02s

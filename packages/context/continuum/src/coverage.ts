@@ -7,7 +7,7 @@ import type { ContinuumMemoryContextConfig, ContinuumMemorySelector, MemoryAnnot
 import type { MemoryId, MemoryRecord } from './records.ts'
 import { durationPeer, evidenceMatches, evidenceSpan, evidenceTerms, rankEvidence, searchSubject } from './evidence-recall.ts'
 import {
-  budgetMemoryWorkingSetWithDrops, rankedMemoryCandidate, type MemoryBudgetOutcome, type MemoryCandidate,
+  budgetMemoryWorkingSetWithDrops, rankedMemoryCandidate, renderMemoryWorkingSet, type MemoryBudgetOutcome, type MemoryCandidate,
 } from './retrieval.ts'
 
 type Assess = NonNullable<ContinuumMemorySelector['assessCoverage']>
@@ -555,12 +555,15 @@ export class EvidencePass {
    * Reassess exactly what fits, without letting commentary displace evidence.
    * @param candidates - Candidates selected for the final model request.
    * @param labels - Optional one-line presentation metadata keyed by record id.
-   * @param available - Bytes left after mandatory coverage warnings.
+   * @param available - Bytes after mandatory warnings, or 'all' for all qualified evidence.
    * @returns The byte-bounded recall and any candidates the budget excluded.
    */
   render(candidates: readonly MemoryCandidate[], labels?: ReadonlyMap<MemoryId, string>,
-    available = this.config.maxTotalBytes): MemoryBudgetOutcome {
-    const bounded = budgetMemoryWorkingSetWithDrops(this.query, candidates, available, labels)
+    available: number | 'all' = this.config.maxTotalBytes): MemoryBudgetOutcome {
+    const render = (items: readonly MemoryCandidate[], notes?: ReadonlyMap<MemoryId, string>): MemoryBudgetOutcome =>
+      available === 'all' ? { workingSet: renderMemoryWorkingSet(this.query, items, notes), dropped: [] }
+        : budgetMemoryWorkingSetWithDrops(this.query, items, available, notes)
+    const bounded = render(candidates, labels)
     const kept = bounded.workingSet.candidates
     const final = this.assess(this.query, kept.map(item => evidenceOf(item, this.active ? this.session : undefined)))
     this.missing = final.missing
@@ -572,7 +575,7 @@ export class EvidencePass {
       const warning = final.blocked?.includes(item.id) ? 'Attribution unconfirmed. Check the subject before using this value.' : undefined
       if (warning || note || advice) presentation.set(item.id, [labels?.get(item.id), warning, note, advice].filter(Boolean).join(' '))
     }
-    const { workingSet } = budgetMemoryWorkingSetWithDrops(this.query, kept, available, presentation)
+    const { workingSet } = render(kept, presentation)
     return { workingSet, dropped: bounded.dropped }
   }
 }
