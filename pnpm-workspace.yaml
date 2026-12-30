@@ -15,6 +15,7 @@ packages:
   - python/sdk-runtime
   # Private opt-in System3 Desktop deployment closure; not a default DSH app.
   - deploy/system3/runtime
+  - deploy/third-party/*
 
 overrides:
   'extract-zip>yauzl': '3.4.0'

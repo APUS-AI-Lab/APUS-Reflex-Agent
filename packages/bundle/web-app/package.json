@@ -50,6 +50,8 @@
     }
   },
   "dependencies": {
+    "dsh-code-ui": "workspace:*",
+    "dsh-remote": "workspace:*",
     "@deepseek-ai/dsh-agent-instructions": "workspace:*",
     "@deepseek-ai/dsh-agent-preset": "workspace:*",
     "@deepseek-ai/dsh-agent-preset-registry": "workspace:*",

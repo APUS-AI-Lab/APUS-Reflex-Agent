@@ -255,6 +255,12 @@
     - id: ui-sidebar
       name: '@deepseek-ai/dsh-client-ui-sidebar'
 
+    - id: dsh-code-ui
+      name: dsh-code-ui
+
+    - id: dsh-remote
+      name: dsh-remote
+
     # The right Sidebar: one docking surface per session over ui-dockkit.
     - id: ui-sidebar-right
       name: '@deepseek-ai/dsh-client-ui-sidebar-right'

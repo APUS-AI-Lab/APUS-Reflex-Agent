@@ -1729,6 +1729,45 @@ importers:
         specifier: ^0.1.6
         version: 0.1.6
 
+  deploy/third-party/dsh-code-ui:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-tools':
+        specifier: workspace:*
+        version: link:../../../packages/core/tools
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: workspace:*
+        version: link:../../../packages/typert/protocol
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+
+  deploy/third-party/dsh-remote:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-tools':
+        specifier: workspace:*
+        version: link:../../../packages/core/tools
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+      asn1:
+        specifier: 0.2.6
+        version: 0.2.6
+      bcrypt-pbkdf:
+        specifier: 1.0.2
+        version: 1.0.2
+      iconv-lite:
+        specifier: 0.7.3
+        version: 0.7.3
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
+
   native/system:
     devDependencies:
       '@deepseek-ai/node-addon-system':
@@ -3533,6 +3572,12 @@ importers:
       open:
         specifier: ^11.0.0
         version: 11.0.4
+      dsh-code-ui:
+        specifier: workspace:*
+        version: link:../../../deploy/third-party/dsh-code-ui
+      dsh-remote:
+        specifier: workspace:*
+        version: link:../../../deploy/third-party/dsh-remote
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~

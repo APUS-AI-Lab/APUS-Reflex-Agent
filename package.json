@@ -203,6 +203,7 @@
     "mock:llm": "node --import tsx packages/test-support/llm-mock-server/src/bin.ts",
     "start:web": "node --import tsx/esm apps/cli/src/bin.ts web",
     "dev:web": "tsx scripts/dev-web.ts --poll",
+    "preinstall": "node scripts/verify-preinstalled-web-plugins.mjs",
     "postinstall": "node scripts/install-lefthook.mjs",
     "dev:harness-desktop": "pnpm --filter @deepseek-ai/dsh-desktop run dev",
     "start:harness-desktop": "pnpm --filter @deepseek-ai/dsh-desktop run start",
