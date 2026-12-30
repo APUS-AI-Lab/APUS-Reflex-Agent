@@ -3442,13 +3442,17 @@ export interface Config {
 ## `@deepseek-ai/dsh-session-log-export`
 
 - `inject`: `commands` · `connection`
-- `source`: [`packages/session-query/session-log-export/src/index.ts:46`](../packages/session-query/session-log-export/src/index.ts)
+- `source`: [`packages/session-query/session-log-export/src/index.ts:47`](../packages/session-query/session-log-export/src/index.ts)
 
 ```ts config-catalog
-/** Session-log archive policy. */
+/** Session-log archive and read-only observation policy. */
 export interface Config {
   /** DEFLATE level for each ZIP entry. @default 6 */
   readonly compressionLevel?: SessionLogCompressionLevel
+  /** Maximum milliseconds for local authorization and the Hub read. @default 15000 */
+  readonly observationTimeoutMs?: number
+  /** Maximum decoded bytes for one observation page. @default 16777216 */
+  readonly observationMaxBytes?: number
 }
 
 /** Valid fflate DEFLATE levels accepted by session-log export. */

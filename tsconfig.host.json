@@ -19,6 +19,7 @@
     "apps/web/tests/shortcuts-fixed.e2e.ts",
     "apps/web/tests/default-product-isolation.e2e.ts",
     "apps/web/tests/preinstalled-plugins.e2e.ts",
+    "apps/web/tests/observation-tree.e2e.ts",
     "apps/web/tests/diff-context.e2e.ts",
     "apps/web/tests/code-card-layout.e2e.ts",
     "apps/web/tests/code-language.snapshot.ts",

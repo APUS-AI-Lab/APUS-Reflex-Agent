@@ -1311,7 +1311,9 @@ export function fixtureIdentity(
  * @param id - the session id the seed is realized for.
  * @returns the realized fixture text.
  */
-export function realizeSeedFixture(scaffold: WebScaffold, fixtureText: string, id: string): string {
+export function realizeSeedFixture(
+  scaffold: Pick<WebScaffold, 'workspaceCwd' | 'harnessHome'>, fixtureText: string, id: string,
+): string {
   const firstLine = fixtureText.split(/\r?\n/).find(line => line.trim().length > 0)
   const fixtureCwd = firstLine === undefined
     ? undefined
@@ -1441,7 +1443,7 @@ function seedStreamEnd(
  * @returns the seeded id.
  */
 export async function seedSession(
-  scaffold: WebScaffold,
+  scaffold: Pick<WebScaffold, 'workspaceCwd' | 'harnessHome' | 'persistenceRoot'>,
   fixtureText: string,
   id: string,
   agentPreset?: string,
@@ -1501,7 +1503,7 @@ export async function seedSession(
 
 /** Materialize one detached Session fixture through the shipped JSONL provider. */
 async function persistSeedSession(
-  scaffold: WebScaffold,
+  scaffold: Pick<WebScaffold, 'persistenceRoot'>,
   meta: SessionHeader,
   events: readonly SessionEvent[],
 ): Promise<void> {

@@ -278,3 +278,14 @@ export async function openSettings(page: Page, locale: 'en' | 'zh'): Promise<voi
     await page.getByRole('button', { name: label, exact: true }).click()
   }
 }
+
+/**
+ * A network-isolated browser can reach its loopback Host while reporting offline.
+ * @param page - Authenticated English Web page for a local recorded-session replay.
+ * @returns Whether this test explicitly requested a reconnect.
+ */
+export async function connectLoopbackReplay(page: Page): Promise<boolean> {
+  if (await page.evaluate(() => navigator.onLine)) return false
+  await page.getByRole('button', { name: 'Disconnected, reconnect now', exact: true }).click()
+  return true
+}

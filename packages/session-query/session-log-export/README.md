@@ -27,6 +27,8 @@ English | [中文](README.zh.md)
 
 Use this package when the Web bundle should let users export a session log. It requires Connection, the command registry, Session query and persistence, and attachments. Mount the plugin, then choose `Download session log` from the Session Header's more-actions menu or type `/export`; the browser downloads `dsh-session-<id>.zip`.
 
+To query observations from Trajectory, set `AUTOEVAL_HUB_URL` and `AUTOEVAL_OBSERVATION_READ_TOKEN` on the Host. The read credential must differ from event, pipeline and trajectory-export credentials. Without it, the local timeline and log downloads remain available.
+
 When `ui-message-feedback` is mounted, the same menu also offers `Feedback`, which opens its existing Session feedback dialog. Opening or dismissing that form does not export the Session or submit feedback. The feedback row follows the feedback plugin's availability; export remains available independently.
 
 ### When to choose it
@@ -47,6 +49,14 @@ The Web bundle mounts the package with Connection, `dsh-commands`, `dsh-client-u
 | Field | Default | Meaning |
 |---|---|---|
 | `compressionLevel` | `6` | DEFLATE level from 0 through 9 for each ZIP entry. |
+| `observationTimeoutMs` | `15000` | Milliseconds for local authorization and reading the Hub response. |
+| `observationMaxBytes` | `16777216` | Maximum decoded bytes per page. Oversized pages fail without truncation. |
+
+### Query Session observations
+
+The browser issues a document-relative GET to `api/observation-tree` with only `session_id` and paging parameters. Each page contains at most 200 nodes. Continuation requires both `offset` and the preceding `snapshot_id`. The Host neither forwards browser credentials nor follows redirects.
+
+The [reader](src/observation.ts) uses the local operator’s persisted `monitor/run-intent` records, excluding inherited events. A Web chain uses the first turn’s `traceUserId`; single runs add the run ID and evaluations add the evaluation and case IDs. Missing or conflicting registrations and sources outside the Session and its readable descendants deny the whole page. When the Hub reports delivery progress, the Host also checks that the run is registered in this Session. Registration identifies a trace, not a login. Separate operators still require isolated Hosts and Session stores.
 
 ### Command contract
 

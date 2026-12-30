@@ -7,6 +7,7 @@
   },
   "files": [
     "src/archive.ts",
+    "src/observation.ts",
     "src/index.ts",
     "src/routes.ts"
   ],

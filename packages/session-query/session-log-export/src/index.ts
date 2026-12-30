@@ -17,6 +17,7 @@ import {
   type SessionLogCompressionLevel,
   type SessionLogExportReady,
 } from './archive.ts'
+import { observationPage } from './observation.ts'
 import { SESSION_LOG_EXPORT_PATH } from './routes.ts'
 
 export {
@@ -42,14 +43,20 @@ export const inject = ['commands', 'connection']
 
 export { SESSION_LOG_EXPORT_PATH } from './routes.ts'
 
-/** Session-log archive policy. */
+/** Session-log archive and read-only observation policy. */
 export interface Config {
   /** DEFLATE level for each ZIP entry. @default 6 */
   readonly compressionLevel?: SessionLogCompressionLevel
+  /** Maximum milliseconds for local authorization and the Hub read. @default 15000 */
+  readonly observationTimeoutMs?: number
+  /** Maximum decoded bytes for one observation page. @default 16777216 */
+  readonly observationMaxBytes?: number
 }
 
 /** Validate Session-log archive configuration. */
 export const Config: Schema<Config> = Schema.object({
+  observationTimeoutMs: Schema.number().step(1).min(1).max(0x7fffffff),
+  observationMaxBytes: Schema.number().step(1).min(1).max(0x7fffffff),
   compressionLevel: Schema.number().step(1).min(0).max(9)
     .default(DEFAULT_SESSION_LOG_COMPRESSION_LEVEL) as Schema<SessionLogCompressionLevel>,
 })
@@ -84,6 +91,14 @@ export function apply(ctx: Context, config: Config = {}): void {
       ? REQUESTED
       : { kind: 'error', text: 'The Web /export command does not accept a path.' }),
   }), 'session-log-download: command')
+  const limits = {
+    timeoutMs: config.observationTimeoutMs ?? 15_000,
+    maxBytes: config.observationMaxBytes ?? 16 * 1024 * 1024,
+  }
+  connectionOf(ctx).fetch.register({
+    path: '/api/observation-tree', methods: ['GET'], requestBody: 'buffered',
+    fetch: request => observationPage(ctx, request, limits),
+  })
   connectionOf(ctx).fetch.register({
     path: SESSION_LOG_EXPORT_PATH,
     methods: ['GET', 'HEAD'],

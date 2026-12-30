@@ -1535,3 +1535,70 @@ describe('node half', () => {
     expect(() => { nodeApply() }).not.toThrow()
   })
 })
+
+it('opens shared observations on demand and returns to the original timeline', async () => {
+  const readPage = vi.fn(async () => Response.json({
+    version: 1, snapshot_id: 'a'.repeat(64), offset: 0, total: 1, limit: 50, has_more: false,
+    status: 'nodes_generated', unavailable: false, last_known_session_seq: 0,
+    nodes: [{ node_id: 'root', parent_node_id: null, session_seq: 0, name: 'run',
+      start_time_ns: '1700000000000000001', end_time_ns: '1700000000000000003',
+      usage_details: { input: 12, output: 0 }, cost_details: { total: 0 }, model_parameters: { stream: false },
+      completion_start_time: '2026-12-30T08:00:00+00:00', status_message: 'cancelled before first token',
+      input: 'exact input', output: false, metadata: {}, source_session_id: SID, source_session_seq: 3 }],
+  }))
+  vi.stubGlobal('fetch', readPage)
+  try {
+    const duration = createTrajectoryDurationStore()
+    render(<TrajectoryView {...standaloneProps(NODES)} {...standaloneHistory(historySnapshot(NODES))}
+      useDuration={bindSnapshotSelector(duration)} setActualDuration={value => duration.set(value)} />)
+    expect(readPage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Observation 树' }))
+    expect(await screen.findByText('exact input')).toBeTruthy()
+    const details = screen.getByRole('region', { name: 'Observation 树' }).textContent
+    for (const fact of ['1700000000000000001', '1700000000000000003', '2026-12-30T08:00:00+00:00',
+      'cancelled before first token', '"stream": false', '"output": 0', '"total": 0']) expect(details).toContain(fact)
+    expect(screen.getByText('false')).toBeTruthy()
+    expect(screen.getByText('已生成节点')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '查看来源' }))
+    expect(screen.getByRole('button', { name: '使用实际时长' })).toBeTruthy()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('follows the exact selected tool across pages and drops visible content when access is revoked', async () => {
+  const base = { version: 1, trace_id: 'test-trace', status: 'nodes_generated', limit: 50, total: 3, unavailable: false,
+    last_known_session_seq: 2, snapshot_id: 'a'.repeat(64) }
+  const tool = { node_id: 'child', name: 'tool_result', parent_node_id: 'root', session_seq: 1,
+    metadata: { tool_call_id: 'c1' }, source_session_seq: 3, source_session_id: 'other', output: 'other session' }
+  const readPage = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...base, offset: 0, has_more: true, nodes: [
+      { node_id: 'root', name: 'run', parent_node_id: null, session_seq: 0, metadata: {} }, tool,
+    ] }))
+    .mockResolvedValueOnce(Response.json({ ...base, offset: 2, has_more: false,
+      nodes: [{ ...tool, node_id: 'owned', session_seq: 2, source_session_id: SID, output: 'local error' }] }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+  vi.stubGlobal('fetch', readPage)
+  try {
+    const duration = createTrajectoryDurationStore()
+    const { container } = render(<TrajectoryView {...standaloneProps(NODES)} {...standaloneHistory(historySnapshot(NODES))}
+      useDuration={bindSnapshotSelector(duration)} setActualDuration={value => duration.set(value)} />)
+    const row = container.querySelector('tr[data-kind="tool"]')
+    if (!row) throw new Error('测试会话缺少工具记录')
+    fireEvent.click(row)
+    fireEvent.click(screen.getByRole('button', { name: 'Observation 树' }))
+    expect(await screen.findByText('local error')).toBeTruthy()
+    expect(readPage.mock.calls[1]?.[0]).toBe(`api/observation-tree?session_id=s1&offset=2&limit=50&snapshot_id=${base.snapshot_id}`)
+    expect(screen.queryByText('other session')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText(/暂时无法读取节点/u)).toBeTruthy()
+    expect(screen.getByText('local error')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('无权查看该轨迹')).toBeTruthy()
+    expect(screen.queryByText('local error')).toBeNull()
+    expect(container.querySelector('[data-matched]')).toBeNull()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
