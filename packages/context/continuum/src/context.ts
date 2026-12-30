@@ -1,3 +1,4 @@
+import { candidateOptionVotes } from './candidate-options.ts'
 import { bindEvidenceGroup, minimumWitnesses, TaskEvidence, type EvidenceCondition, type EvidenceGroup } from './evidence-group.ts'
 import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import { EvidencePass, answerChecks, arithmeticPremises, evidenceChecks, evidenceOf } from './coverage.ts'
@@ -263,7 +264,13 @@ export interface MemoryAnnotation {
 }
 
 interface SelectionResponse {
-  readonly answers: Readonly<Record<string, { type: string; noul?: number; choice?: string; confidence?: number }>>
+  readonly answers: Readonly<Record<string, {
+    type: string
+    noul?: number
+    choice?: string
+    confidence?: number
+    probabilities?: Readonly<Record<string, number>>
+  }>>
 }
 
 /** Minimal replayable outcome returned by a mounted Reflex selector. */
@@ -3024,7 +3031,11 @@ function settledSelections(selection: ContinuumMemorySelection, joints?: MemoryA
   const unscored = new Set(evidence.unscoredIds)
   const answers = new Map<string, SelectionResponse['answers'][string]>(selection.reusedAnswers)
   for (const { response } of [...evidence.batches ?? [], evidence]) {
-    for (const [key, answer] of Object.entries(response?.answers ?? {})) {
+    const raw = response?.answers ?? {}
+    const votes = Object.keys(raw).some(key => key.startsWith('columns_'))
+      ? candidateOptionVotes(raw, policy.minRelevance) : Object.entries(raw)
+    if (!votes) return ids
+    for (const [key, answer] of votes) {
       if (answers.has(key)) return ids
       answers.set(key, answer)
     }

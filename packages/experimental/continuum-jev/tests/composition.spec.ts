@@ -426,7 +426,9 @@ it.each([
   }
 })
 
-it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-empty-candidates'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
+it.each([['openjev', 'columns'], ['openjev', 'rows'], ['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-empty-candidates'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
+  const columns = scenario === 'columns'
+  const comparePages = columns || scenario === 'rows'
   const unbound = scenario === 'unbound'
   const lesson = scenario.startsWith('lesson')
   const work = scenario.startsWith('work')
@@ -443,7 +445,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
   const carry = scenario === 'carry-recall'
   const timedRank = scenario.startsWith('rank-')
   const reordered = scenario === 'rank-reordered'
-  const delivery = older || scenario === 'first-delivery' || scenario === 'reasoning-lookup' || carry || timedRank
+  const delivery = comparePages || older || scenario === 'first-delivery' || scenario === 'reasoning-lookup' || carry || timedRank
   const standalone = scenario === 'plan-only' || replayFirst
   const ratio = scenario === 'ratio' || correction || delivery || paging || standalone
   const purpose = scenario === 'purpose' || exhausted || partial || ratio
@@ -542,6 +544,30 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         response.end(JSON.stringify({ message: 'private upstream detail' }))
         return
       }
+      if (comparePages) {
+        type Answer = JevResponse['answers'][string]
+        const answers = Object.fromEntries(Object.entries(input.questions).map(([key, question]): [string, Answer] => {
+          if (question.type !== 'choice') return [key, { type: 'noul', noul: ['d0_fact', 'q0_direct0'].includes(key) ? 0.9 : 0.1 }]
+          if (!columns) {
+            const choice = key === 'm0' ? 'keep' : 'drop'
+            return [key, { type: 'choice', choice, confidence: 0.9,
+              probabilities: Object.fromEntries(Object.keys(question.criteria).map(k => [k, k === choice ? 0.9 : 0.05])) }]
+          }
+          const keys = Object.keys(question.criteria)
+          const weights: number[] = keys.map((option) => {
+            const row = option.split('_')[0]
+            const yes = key.endsWith('_keep') ? row === 'm0' : key.endsWith('_drop') ? row !== 'm0'
+              : option.startsWith('d0_fact_') || option.startsWith('q0_direct0_')
+            return yes === option.endsWith('_yes') ? 9 : 1
+          })
+          const total = weights.reduce<number>((sum, value) => sum + value, 0)
+          const choice = keys[weights.indexOf(Math.max(...weights))]!
+          const probabilities = Object.fromEntries(keys.map((option, i) => [option, weights[i]! / total]))
+          return [key, { type: 'choice', choice, confidence: probabilities[choice]!, probabilities }]
+        }))
+        response.end(JSON.stringify({ model: 'fixture-model', answers }))
+        return
+      }
       if (partial && input.questions.q0_premise1_0) {
         response.statusCode = 503
         response.end('{}')
@@ -595,11 +621,14 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       { id: 'tools', name: 'cordis:tools' }, { id: 'agents', name: 'cordis:agents' },
       { id: 'loop', name: 'cordis:loop', config: { agents: [] } },
       { id: 'jev', name: 'cordis:jev', config: {
+        ...(comparePages ? { questionsPerRequest: 4 } : {}),
         ...(reordered ? { maxConcurrentRequests: 2, maxConcurrentPerSession: 2 } : {}),
         endpoint: `http://127.0.0.1:${address.port}`, providerId: 'fixture-provider', model: 'fixture-model', protocol, effort: 'high',
       } },
       { id: 'continuum-jev', name: 'cordis:relevance', config: {
         mode: 'active', selection: scenario === 'evidence' || coverage || ratio ? 'rank' : 'threshold', evidenceSelection: scenario === 'evidence' || coverage || purpose,
+        ...(comparePages ? { maxRecallQuestions: 37 } : {}),
+        ...(columns ? { candidateOptionRows: 32, candidateOptionKinds: ['grouped', 'role'] } : {}),
         ...(work || older || replayFirst ? { workDecision: { mode: 'active', maxQuestions: older ? 16 : ten ? 12 : scenario === 'work-limited' ? 1 : 2,
           maxWaitMs: 4000, ruleVersion: 'work-test', logOdds: 2 } } : {}),
         ...(exhausted || scenario === 'page-limited' ? { maxRecallQuestions: 17 } : {}),
@@ -618,6 +647,7 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
         ...(standalone ? { evidencePlan: { mode: 'active', pointBudget: 12 } } : purpose ? { evidenceRecall: true, sharing: 'session' } : {}),
         ...(paging ? { evidencePlan: { mode: 'active', maxRetainedRefs: 4, pageRows: 1 } } : {}),
         ...(delivery ? { evidencePlan: { mode: 'active' }, historyRetainTokens: older ? 8192 : 1 } : {}),
+        ...(comparePages ? { evidencePlan: { mode: 'active', groupedEvidence: true } } : {}),
         ...(replayFirst ? { sharing: 'session' } : {}),
         ...(older || replayFirst ? { workContext: { mode: 'active', maxRefs: 128, maxBytes: 16384, maxAgeMs: 60000, advice: false } } : {}),
         enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'], maxCandidates: 8, maxExcerptBytes: 200, maxTotalBytes: 2048,
@@ -631,6 +661,42 @@ it.each([['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'l
       })
     })
     const recorder = work || scenario === 'purpose' || ratio ? installRequestDispatchRecorder(ctx) : undefined
+    if (comparePages) {
+      try {
+        const adapter = new BoundedAdapter([textResponse('Noted.'), textResponse('Done.')])
+        ctx.llm.registerAdapter(['recording'], adapter)
+        const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+        const ask = async (text: string) => {
+          agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+          await agent.whenIdle()
+        }
+        await ask('Inspection log')
+        const source = agent.session.snapshotEvents().find(event => event.type === 'user/message')
+        if (!source) throw new Error('Missing inspection source')
+        for (let i = 0; i < 24; i++) ctx.continuumMemory.create(agent, { id: MemoryId(`reading-${i}`), kind: 'fact', scope: 'workspace',
+          content: `Inspection reading ${i} recorded.`, sourceRefs: [{ sessionId, eventSeq: source.seq }] })
+        requests.length = 0
+        await ask('Which inspection readings were recorded?')
+        await recorder?.whenSettled(sessionId)
+        expect(failures).toEqual([])
+        if (columns) expect(requests.map(req => Object.keys(req.questions))).toEqual([
+          ['d0_quote', 'd0_fact', 'd0_time', 'd0_compare'], ['d0_collection', 'd0_preference', 'd0_interaction', 'd0_withdrawn'],
+          ['columns_m0_keep', 'columns_m0_drop', 'columns_m0_exclude'], ['pairs_q0_direct0'],
+        ])
+        else expect(requests.map(req => Object.keys(req.questions).length)).toEqual([4, 4, 4, 4, 4, 4, 4, 4, 4, 1])
+        const events = agent.session.snapshotEvents()
+        const settled = events.findLast(event => event.type === 'continuum/memory-decision' && event.data.evaluation?.phase === 'settled')
+        if (settled?.type !== 'continuum/memory-decision') throw new Error('Missing evidence receipt')
+        expect(settled.data.evaluation?.questionBindings).toHaveLength(24)
+        expect(settled.data.evaluation?.annotations).toContainEqual({ target: 0, ids: ['reading-0'], kind: 'direct' })
+        const messages = adapter.requests[1]!.messages
+        expect(messages.find(m => m.source?.kind === 'continuum-memory')?.source).toMatchObject({ recordIds: ['reading-0'] })
+        const dispatch = events.findLast(event => event.type === 'llm/dispatch')
+        if (!dispatch) throw new Error('Missing dispatch')
+        expect((await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })).messages).toEqual(messages)
+      } finally { recorder?.() }
+      return
+    }
     if (timedRank) {
       const keep = scenario !== 'rank-empty'
       const refill = Promise.withResolvers<undefined>()

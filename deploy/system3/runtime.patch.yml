@@ -72,6 +72,8 @@
         mode: !!js 'process.env.CONTINUUM_MEMORY_MODE || "active"'
         selection: rank
         evidenceSelection: true
+        candidateOptionRows: !!js 'Number(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_ROWS ?? 32)'
+        candidateOptionKinds: !!js '(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_KINDS ?? "").split(",").map(v => v.trim()).filter(Boolean)'
         protectLexicalRecall: true
         minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'
         privacyPolicy:

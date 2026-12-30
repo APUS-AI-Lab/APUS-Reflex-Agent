@@ -82,6 +82,10 @@ Session 事件使用现有 persistence backend；完成 `ctx.sessions.flush(sess
 
 回放覆层 `longmemeval-v7` 默认使用单行准入和成组选证。`evidencePlan.supplementalCues` 默认为 `false`，不添加旧版扩展提示。成组模式仍可为集合和补查问题提名关联原文区间。设 `CONTINUUM_SUPPLEMENTAL_CUES=1` 可单独打开这些扩展。其他配置未指定该字段时沿用原行为。
 
+启用[候选正反选项](../../experimental/continuum-jev/README.zh.md)时，选择器和召回方都用正向分数除以正反分数之和，得到每个标签的支持度。保留支持度须达到 `minRelevance`、超过一半且高于暂不保留。非组合精排的 `columns_v2` 回执还要求保留优势足够明显：当 `minRelevance` 为 0.7 时，保留的正反比至少是暂不保留正反比的 7/3 倍。旧回执仍按原规则读取。
+
+成组选证还要求排除支持度低于一半才能单独保留。明确排除要求排除支持度达到 `minRelevance` 且超过一半，另外两项均低于一半。其余候选不单独保留，仍可参与组合。会话保存原始分布和候选对应关系。只有整批输入仍一致时才可复用整批结果，不能把同批其他原文影响下的分数缓存成独立的单条判决。
+
 该覆层默认开启 `evidencePlan.groupedEvidence`，设 `CONTINUUM_GROUPED_EVIDENCE=0` 可退回原有的逐条选择。通过完整回放回执核验的导入历史也按轮选择：最近五轮保留，第六至五十轮可由 Jev 单独选择或共同选入。未交付的原文仍可通过长期记忆独立入选。同一段原文的时间、条件、变化、偏好和资源提示仅用于定位，不是改写后的事实。只有必要成员和尚需的替代依据都通过核权且在预算内完整可见时，才将组合交给主模型；缺失的成员不影响另有独立依据的原文。
 
 在 `evidencePlan.disabledEnhancements` 中列出要关闭的增强项。回放配置也接受 `CONTINUUM_DISABLED_ENHANCEMENTS`，多个名称用逗号分隔。`historyGroups` 和 `recallGroups` 分别停用近期和长期组票；`directory` 停用原文目录；`profiles`、`relations` 和 `calendar` 分别停用画像补召、目录关系扩展和交付时的日历与单位说明。`conditions` 停用分组模式下的逐项缺证检查，`reuse` 禁止跳过自动检索和复用精排票。目录同步失败时丢弃不完整目录，继续按原有授权检索。

@@ -208,3 +208,18 @@ test('an isolated replay can turn off specific enhancements without changing sco
   assert.deepEqual(selected('continuum-jev'), baseline('continuum-jev'))
   assert.deepEqual(selected('jev'), baseline('jev'))
 })
+
+test('both evaluation profiles require explicit option families even with a custom page size', () => {
+  for (const layers of [[patch('evaluation')], [patch('evaluation'), patch('longmemeval-v7')]]) {
+    const base = assemble(layers)
+    const enabled = assemble(layers, { CONTINUUM_JEV_CANDIDATE_OPTION_ROWS: '64' })
+    assert.equal(base('continuum-jev').candidateOptionRows, 32)
+    assert.deepEqual(base('continuum-jev').candidateOptionKinds, [])
+    assert.deepEqual(enabled('continuum-jev').candidateOptionKinds, [])
+    const selected = assemble(layers, { CONTINUUM_JEV_CANDIDATE_OPTION_KINDS: 'member,role' })
+    assert.deepEqual(selected('continuum-jev').candidateOptionKinds, ['member', 'role'])
+    assert.deepEqual(assemble(layers, { CONTINUUM_JEV_CANDIDATE_OPTION_KINDS: '' })('continuum-jev').candidateOptionKinds, [])
+    assert.equal(enabled('continuum-jev').candidateOptionRows, 64)
+    assert.deepEqual(enabled('jev'), base('jev'))
+  }
+})

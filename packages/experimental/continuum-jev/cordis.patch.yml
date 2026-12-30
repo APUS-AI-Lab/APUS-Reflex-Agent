@@ -9,6 +9,8 @@
         mode: active
         selection: rank
         evidenceSelection: true
+        candidateOptionRows: 32
+        candidateOptionKinds: []
         protectLexicalRecall: true
         minRelevance: 0.7
         routeAbove: 16

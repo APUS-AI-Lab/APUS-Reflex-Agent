@@ -18,7 +18,7 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SessionQueryEngine, { type SessionEventSearchPage, type SessionSearchHit, type SessionSearchPage } from '@deepseek-ai/dsh-session-query'
-import Jev from '../../apus-dsh-jev-plugin/src/index.ts'
+import Jev, { type JevChoiceQuestion, type JevChoiceAnswer } from '../../apus-dsh-jev-plugin/src/index.ts'
 import { ContinuumConfig } from '../../../context/continuum/src/service.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import ContinuumJevPlugin from '../src/index.ts'
@@ -39,6 +39,15 @@ class ReadOnlyQuery extends SessionQueryEngine {
 }
 const { editionPatch } = createRequire(import.meta.url)('../../../../frontend/scripts/product-edition.cjs') as { editionPatch: (edition: 'full' | 'lite') => string }
 const user = (text: string) => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+
+function pairedReply(question: JevChoiceQuestion, positive: (id: string) => boolean): JevChoiceAnswer {
+  const keys = Object.keys(question.criteria)
+  const weights = keys.map((key): number => key.endsWith('_yes') === positive(key.replace(/_(yes|no)$/u, '')) ? 9 : 1)
+  const total = weights.reduce((a, b) => a + b, 0)
+  const choice = keys[weights.indexOf(Math.max(...weights))]!
+  return { type: 'choice', choice, confidence: Math.max(...weights) / total,
+    probabilities: Object.fromEntries(keys.map((key, i) => [key, weights[i]! / total])) }
+}
 
 function effectiveConfig(entry: Entry | undefined): unknown {
   if (entry === undefined) throw new Error('Continuum Loader entry is missing')
@@ -161,6 +170,7 @@ it.each(['full', 'lite'] as const)('loads active Continuum defaults in the %s pr
     mode: 'active',
     selection: 'rank',
     evidenceSelection: true, protectLexicalRecall: true,
+    candidateOptionRows: 32, candidateOptionKinds: [],
     privacyPolicy: {
       mode: 'controlled',
       approvedRemoteIds: ['system-one'],
@@ -183,6 +193,7 @@ it('loads active Continuum defaults and the system-one Provider in the Web runti
   const entries = [...ctx.loader.entries()]
   expect(effectiveConfig(entries.find(entry => entry.options.id === 'continuum-jev'))).toMatchObject({
     evidenceSelection: true, protectLexicalRecall: true,
+    candidateOptionRows: 32, candidateOptionKinds: [],
   })
   expect(effectiveConfig(entries.find(entry => entry.options.id === 'continuum-memory'))).toMatchObject({
     enabled: true,
@@ -237,6 +248,25 @@ it.each([undefined, 'false', 'true'])('limits the Web Loader to the startup shar
   }
 })
 
+it('keeps direction, search centers and attachments as binary questions in the product profile', async () => {
+  const h = await fixture('lite')
+  const { ctx } = await h.open()
+  await ctx.settings.mutate('jev', [{ op: 'set', path: ['endpoint'], value: 'http://127.0.0.1:1' }, { op: 'set', path: ['model'], value: 'fixture' }])
+  const decide = vi.spyOn(ctx.jev, 'decide').mockImplementation(async (request) => {
+    const answers = Object.fromEntries(Object.keys(request.questions).map(key => [key,
+      { type: 'noul' as const, noul: ['d0_fact', 'n0_1'].includes(key) ? 1 : 0 }]))
+    return { kind: 'ok', spec: ctx.jev.resolve(request), response: { model: 'fixture', answers } }
+  })
+  const agent = await ctx.agentLoop.create(SessionId('point-options'), { provider: 'recording', model: 'recording' })
+  const goals = await ctx.get('continuumMemorySelector')!.direct!(agent, '青禾订单 云杉订单 星河订单', 'check',
+    () => true, new AbortController().signal, undefined, 16)
+  expect(decide).toHaveBeenCalledTimes(1)
+  const questions = decide.mock.calls[0]![0].questions
+  expect(Object.keys(questions)).toEqual(expect.arrayContaining(['d0_fact', 'n0_1', 'a0_1_0']))
+  expect(Object.values(questions).every(q => q.type === 'noul')).toBe(true)
+  expect(goals?.map(goal => goal.text)).toEqual(['青禾订单 云杉订单 星河订单', '云杉订单'])
+})
+
 it('hands off unfinished user tagging across real Loader turns without losing its settled receipt', async () => {
   const h = await fixture('lite')
   const { ctx, adapter } = await h.open()
@@ -250,6 +280,10 @@ it('hands off unfinished user tagging across real Loader turns without losing it
     }
     const answers: Record<string, import('@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin').JevAnswer> = {}
     for (const [key, question] of Object.entries(request.questions)) {
+      if (question.type === 'choice' && key.startsWith('pairs_')) {
+        answers[key] = pairedReply(question, () => false)
+        continue
+      }
       answers[key] = question.type === 'choice'
         ? { type: 'choice', choice: 'keep', confidence: 0.9, probabilities: { keep: 0.9, drop: 0.1 } }
         : { type: 'noul', noul: key === 'm0t0' || key === 'd0_fact' ? 0.9 : 0.1 }
@@ -296,6 +330,11 @@ it('lets a late keep beyond the first 512 questions enter the product request', 
         answers[key] = { type: 'noul', noul: 0 }
         continue
       }
+      if (key.startsWith('columns_') || key.startsWith('pairs_')) {
+        if (key.endsWith('_keep')) offered.push(...Object.keys(value.criteria).filter(k => k.endsWith('_yes')).map(k => k.slice(0, -4)))
+        answers[key] = pairedReply(value, id => key.endsWith('_keep') ? id === 'm519' : key.endsWith('_drop') && id !== 'm519')
+        continue
+      }
       offered.push(key)
       const keep = key === 'm519'
       answers[key] = { type: 'choice', choice: keep ? 'keep' : 'drop', confidence: 0.8,
@@ -312,7 +351,7 @@ it('lets a late keep beyond the first 512 questions enter the product request', 
     candidates: Array.from({ length: 520 }, (_, i) => ({ id: `r${i}`, label: 'fact', score: 1, excerpt: `release ${i}`, tags: [] })),
     limits: { maxCandidates: 128, maxPool: 200, maxRerankCandidates: 128, maxExcerptBytes: 2048,
       maxTotalBytes: 262144, candidatePool: 'lexical', admission: 'user-message' }, recallId: 'test' }, signal)
-  expect(offered).toHaveLength(520)
+  expect(offered).toEqual(Array.from({ length: 520 }, (_, i) => `m${i}`))
   expect(result.selectedIds).toEqual(['r519'])
   expect(result.evaluation?.unscoredIds).toEqual([])
 })
@@ -325,6 +364,11 @@ it('reuses an identical scoped decision within the turn but never under a differ
   vi.spyOn(ctx.jev, 'decide').mockImplementation(async (request) => {
     const keys = Object.keys(request.questions)
     calls.push(...keys)
+    const paired = request.questions[keys[0] ?? '']
+    if (paired?.type === 'choice' && keys[0]?.startsWith('pairs_')) {
+      return { kind: 'ok', spec: ctx.jev.resolve(request), response: { model: 'fixture',
+        answers: { [keys[0]]: pairedReply(paired, id => id === 'q0_direct0') } } }
+    }
     const answers = Object.fromEntries(keys.map(key => [key, key.startsWith('m')
       ? { type: 'choice' as const, choice: 'keep', confidence: 0.8, probabilities: { keep: 0.8, drop: 0.2 } }
       : { type: 'noul' as const, noul: key === 'd0_fact' || key === 'q0_direct0' ? 1 : 0 }]))
@@ -372,13 +416,29 @@ it('reuses an identical scoped decision within the turn but never under a differ
   expect(await run({}, 2)).toEqual(original)
 })
 
-it('isolates an oversized excerpt and judges only its corrected revision on follow-up', async () => {
+it.each([false, true])('isolates an oversized excerpt and reuses only independent votes (paired: %s)', async (paired) => {
   const h = await fixture('lite')
+  if (paired) writeFileSync(join(h.home, 'profiles', 'test', 'cordis.patch.yml'), [
+    '- id: continuum-jev', '  config:', '    mode: active', '    selection: rank', '    evidenceSelection: true',
+    '    candidateOptionRows: 32', '    candidateOptionKinds: [rank]', '    sessionDataClasses: [workspace]',
+    '    privacyPolicy: { mode: controlled, approvedRemoteIds: [system-one], approvedRemoteDataClasses: [workspace] }',
+  ].join('\n'))
   const { ctx } = await h.open()
   await ctx.settings.mutate('jev', [{ op: 'set', path: ['endpoint'], value: 'http://127.0.0.1:1' }, { op: 'set', path: ['model'], value: 'fixture' }])
   const pages: string[][] = []
   vi.spyOn(ctx.jev, 'decide').mockImplementation(async (request) => {
     const keys = Object.keys(request.questions)
+    if (keys[0]?.startsWith('columns_')) {
+      const answers: Record<string, JevChoiceAnswer> = {}
+      const page: string[] = []
+      for (const [key, q] of Object.entries(request.questions)) {
+        if (q.type !== 'choice') throw new Error('Expected paired choices')
+        if (key.endsWith('_keep')) page.push(...Object.keys(q.criteria).filter(k => k.endsWith('_yes')).map(k => k.slice(0, -4)))
+        answers[key] = pairedReply(q, () => key.endsWith('_drop'))
+      }
+      pages.push(page)
+      return { kind: 'ok', spec: ctx.jev.resolve(request), response: { model: 'fixture', answers } }
+    }
     if (keys[0]?.startsWith('m')) pages.push(keys)
     const answers = Object.fromEntries(keys.map(key => [key, key.startsWith('m')
       ? { type: 'choice' as const, choice: 'drop', confidence: 0.9, probabilities: { keep: 0.1, drop: 0.9 } }
@@ -400,11 +460,12 @@ it('isolates an oversized excerpt and judges only its corrected revision on foll
   const partial = await run(1)
   expect(partial.evaluation?.unscoredIds).toEqual(['r0'])
   expect(partial.evaluation?.annotations?.map(item => item.kind)).toContain('range-incomplete')
-  expect(pages.map(page => page.length)).toEqual([16, 16])
+  expect(pages.map(page => page.length)).toEqual(paired ? [32] : [16, 16])
   expect(pages.flat()).toEqual(Array.from({ length: 32 }, (_, i) => `m${i + 1}`))
   const complete = await run(2)
   expect(complete.evaluation?.unscoredIds).toEqual([])
-  expect(pages.slice(2)).toEqual([['m0']])
+  if (paired) expect(pages.slice(1).flat()).toEqual(Array.from({ length: 33 }, (_, i) => `m${i}`))
+  else expect(pages.slice(2)).toEqual([['m0']])
 })
 
 it('honors an explicit Web Continuum disable', async () => {
@@ -485,7 +546,9 @@ it('recalls a lexical hit through the product rank defaults without requesting t
     spec: ctx.jev.resolve(request),
     response: {
       model: 'product-fixture',
-      answers: Object.fromEntries(Object.keys(request.questions).map(key => [key, { type: 'noul', noul: key.startsWith('r') ? 0 : 0.9 }])),
+      answers: Object.fromEntries(Object.entries(request.questions).map(([key, question]) => [key,
+        question.type === 'choice' && key.startsWith('pairs_') ? pairedReply(question, () => true)
+          : { type: 'noul' as const, noul: key.startsWith('r') ? 0 : 0.9 }])),
     },
   }))
   const agent = await ctx.agentLoop.create(SessionId('product-rank-recall'), { provider: 'recording', model: 'recording' })

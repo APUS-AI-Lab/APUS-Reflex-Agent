@@ -98,6 +98,8 @@
     compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
     tagsPath: !!js 'process.env.CONTINUUM_MEMORY_TAGS_PATH || "/workspace/packages/experimental/continuum-jev/config/l1-memory-tags-interface-children.json"'
     evidenceSelection: true
+    candidateOptionRows: !!js 'Number(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_ROWS ?? 32)'
+    candidateOptionKinds: !!js '(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_KINDS ?? "").split(",").map(v => v.trim()).filter(Boolean)'
     protectLexicalRecall: true
     minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'
     recallTimeoutMs: 450000
