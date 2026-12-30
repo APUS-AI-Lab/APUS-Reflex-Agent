@@ -359,6 +359,7 @@ export default class System3 extends Service implements System3Service {
       maxRefusals: z.number().step(1).min(1).required(),
       evidenceCalls: z.number().step(1).min(1).required(),
       resultChars: z.number().step(1).min(1).required(),
+      matchRequirements: z.boolean().default(false),
     })]).default(false),
     frontLoadedDecisions: z.boolean().default(true).volatile(),
     prefetch: z.union([z.const(false), z.object({

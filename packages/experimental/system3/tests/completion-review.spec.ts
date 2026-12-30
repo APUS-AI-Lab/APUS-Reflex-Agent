@@ -117,6 +117,7 @@ function reviewBarrier(honorAbort = true) {
 
 /** Review settings, Jev's answer, and the tool calls the model makes after `bash`. */
 interface Options {
+  readonly output?: string
   readonly config?: Partial<System3CompletionReviewConfig>
   readonly answer?: Decide | JevResponse
   readonly calls?: readonly (readonly [string, object])[]
@@ -145,7 +146,7 @@ async function setup(options: Options = {}) {
   ctx.effect(() => ctx.llm.registerAdapter(['mock'], adapter))
   const output = { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] } as const
   ctx.tools.register(defineTool({ name: 'bash', description: 'Run a command.', parameters: { command: { type: 'string', required: true } }, output,
-    execute: () => Promise.resolve('Ran 14 tests\n\nOK') }))
+    execute: () => Promise.resolve(options.output ?? 'Ran 14 tests\n\nOK') }))
   const completed = vi.fn(() => Promise.resolve('Goal complete'))
   if (options.nativeGoal) {
     await ctx.plugin(GoalService)
@@ -170,6 +171,18 @@ async function setup(options: Options = {}) {
   const seen = (index: number) => JSON.stringify(adapter.requests[index]?.messages ?? [])
   return { ctx, agent, script, decide, completed, state, reviews, run, seen, reviewFiber }
 }
+
+it('preserves a middle requirement failure instead of relying on a successful tail', async () => {
+  const output = `start\n${'preparing\n'.repeat(60)}README.md: failed, file changed unexpectedly\n${'done\n'.repeat(90)}end`
+  const h = await setup({ config: { matchRequirements: true, resultChars: 60 }, output })
+  await h.run()
+  expect(h.decide).toHaveBeenCalledTimes(1)
+  const body = JSON.stringify(h.decide.mock.calls[0]?.[0].state)
+  expect(body).toContain('README.md: failed, file changed unexpectedly')
+  expect(body).toContain('end')
+  expect(body).not.toContain(CLAIM)
+  expect(body).not.toContain('preparing')
+})
 
 /** A native goal completion keeps the real revision and domain mutation behind the reviewed tool call. */
 async function nativeReview(answer: Decide) {

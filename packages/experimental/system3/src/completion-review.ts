@@ -3,6 +3,7 @@
  * against a digest of what the Agent actually did. A confident "not met" or a response to an obsolete task frame refuses
  * completion up to a per-Session, per-goal limit; provider failure and an unsure response to the current frame let it through.
  */
+import { selectSystem3Evidence } from '@deepseek-ai/dsh-experimental-system3-evidence'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
@@ -26,6 +27,8 @@ export interface System3CompletionReviewConfig extends System3DecisionSettings {
   readonly evidenceCalls: number
   /** Characters kept from the start and from the end of each tool result. */
   readonly resultChars: number
+  /** Reserve part of the existing result budget for complete lines matching the current requirements. */
+  readonly matchRequirements?: boolean
 }
 
 /** One review, recorded in the Session of the Agent whose goal it concerns. */
@@ -113,6 +116,27 @@ function clip(text: string, chars: number): string {
   return trimmed.length <= chars * 2 ? trimmed : `${trimmed.slice(0, chars)}\n…\n${trimmed.slice(-chars)}`
 }
 
+/** Keep the original result ending and fit a matching middle line without expanding the existing excerpt. */
+function scopedResult(text: string, chars: number, terms: readonly string[], ref: string): string {
+  const source = text.trim()
+  if (!terms.length || source.length <= chars * 2) return clip(source, chars)
+  const selection = selectSystem3Evidence({ artifactRef: ref, text: source, requiredTerms: terms,
+    maxChars: chars, headChars: 0, tailChars: 0, contextChars: 0 })
+  for (const span of selection.retainedSpans) {
+    const start = source.lastIndexOf('\n', span.start - 1) + 1
+    const end = source.indexOf('\n', span.end)
+    const room = source.length - chars
+    if (start <= 0 || end < 0 || end >= room) continue
+    const line = source.slice(start, end)
+    if (!span.matchedTerms?.some(term => line.toLowerCase().includes(term.toLowerCase()))) continue
+    const prefix = `…\n${line}\n…\n`
+    if (prefix.length > chars + 3) continue
+    const tail = source.slice(-chars).replace(/^[\uDC00-\uDFFF]/u, '')
+    return prefix + tail
+  }
+  return clip(source, chars)
+}
+
 function textOf(message: Message): string {
   return message.content.map(block => block.type === 'text' ? block.text : '').join('\n')
 }
@@ -123,23 +147,31 @@ function textOf(message: Message): string {
  * @param messages - The Agent's model-visible history.
  * @param calls - Most recent tool calls to include.
  * @param chars - Characters kept from the start and from the end of each result.
+ * @param requirements - Optional task-frame anchors, not assistant claims.
  * @returns Plain text for Jev.
  */
-export function completionEvidence(messages: readonly Message[], calls: number, chars: number): string {
+export function completionEvidence(messages: readonly Message[], calls: number, chars: number,
+  requirements: readonly string[] = []): string {
+  const terms = [...new Set(requirements.flatMap(text => text.match(/[\p{L}\p{N}][\p{L}\p{N}_./-]+/gu) ?? []))]
+    .sort((a, b) => b.length - a.length).slice(0, calls)
   const results = new Map<string, string>()
   for (const message of messages) if (message.role === 'tool') results.set(message.toolCallId, textOf(message))
-  const lines: string[] = []
+  const lines: { name: string; args: string; id: string }[] = []
   for (const message of messages) {
     if (message.role !== 'assistant') continue
     for (const block of message.content) {
       // A goal update is the model's own claim, and a refused one carries this review's earlier refusal.
       if (block.type === 'tool-call' && block.name !== 'update_goal') {
-        const result = results.get(block.id)
-        lines.push(`- ${callSummary(block.name, block.arguments)}${result === undefined ? '' : `\n  结果：${clip(result, chars).replace(/\n/gu, '\n  ')}`}`)
+        lines.push({ name: block.name, args: block.arguments, id: block.id })
       }
     }
   }
-  return [`执行记录（最近 ${String(Math.min(calls, lines.length))} 次工具调用，按时间顺序）：`, ...lines.slice(-calls)].join('\n')
+  const recent = lines.slice(-calls).map(({ name, args, id }) => {
+    const result = results.get(id)
+    const output = result === undefined ? '' : `\n  结果：${scopedResult(result, chars, terms, id).replace(/\n/gu, '\n  ')}`
+    return `- ${callSummary(name, args)}${output}`
+  })
+  return [`执行记录（最近 ${String(recent.length)} 次工具调用，按时间顺序）：`, ...recent].join('\n')
 }
 
 /**
@@ -216,8 +248,10 @@ export function installSystem3CompletionReview(ctx: Context, settings: System3Co
     // Only a goal the task frame follows has requirements to check against.
     const frame = settings.frameOf(agent)
     if (frame?.goal.goalId !== goalId) return next()
-    const input = { objective: frame.goal.text, requirements: frame.items.map(item => item.text),
-      evidence: completionEvidence(agent.session.deriveMessages(), config.evidenceCalls, config.resultChars) }
+    const requirements = frame.items.map(item => item.text)
+    const input = { objective: frame.goal.text, requirements,
+      evidence: completionEvidence(agent.session.deriveMessages(), config.evidenceCalls, config.resultChars,
+        config.matchRequirements ? [...requirements, frame.goal.text] : []) }
     let result: System3DecisionResult<ReviewOutcome>
     try {
       result = await runSystem3Decision(ctx, shared, system3CompletionReviewDecision, config, agent, input,
