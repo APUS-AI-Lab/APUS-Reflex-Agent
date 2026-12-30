@@ -1,0 +1,20 @@
+[Unit]
+Description=APUS personal space gateway (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ares
+WorkingDirectory=/home/ares/apus-spaces
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ares/apus-spaces/runtime
+ExecStart=/home/ares/apus-spaces/start.sh %i
+Restart=always
+RestartSec=20
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

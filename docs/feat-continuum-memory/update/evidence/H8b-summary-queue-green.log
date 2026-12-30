@@ -1,0 +1,52 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:48:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-aFc9OM/#monitor
+    at file:///tmp/dsh-monitor-loader-aFc9OM/#include
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:48:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-7i8MsB/#monitor
+    at file:///tmp/dsh-monitor-loader-7i8MsB/#include
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:48:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-r7D3e5/#monitor
+    at file:///tmp/dsh-monitor-loader-r7D3e5/#include
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:48:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-cF2BDo/#monitor
+    at file:///tmp/dsh-monitor-loader-cF2BDo/#include
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:48:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-5cQ2yf/#monitor
+    at file:///tmp/dsh-monitor-loader-5cQ2yf/#include
+
+ Test Files  8 passed (8)
+      Tests  36 passed (36)
+   Start at  02:41:28
+   Duration  3.19s (transform 5.67s, setup 1.90s, import 7.05s, tests 3.32s, environment 1ms)
+

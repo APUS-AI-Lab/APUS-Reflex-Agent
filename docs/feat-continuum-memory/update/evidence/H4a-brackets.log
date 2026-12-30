@@ -1,0 +1,72 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/sdk/server/tests/history-native-recovery-compaction.spec.ts (11 tests | 2 failed) 820ms
+   × recovers a replay interrupted at wrong-range without repeating durable work 101ms
+   × recovers a replay interrupted at wrong-turn without repeating durable work 28ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/history-native-recovery-compaction.spec.ts > recovers a replay interrupted at wrong-range without repeating durable work
+AssertionError: expected { …(14) } to match object { canPrompt: false }
+(16 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "canPrompt": false,
++   "canPrompt": true,
+  }
+
+ ❯ packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:202:79
+    200|     if (!valid) {
+    201|       await withRuntime(root, async (sdk, ctx, adapter) => {
+    202|         await expect(sdk.handleRequest('debug/session/replay-history',…
+       |                                                                               ^
+    203|         await expect(sdk.handleRequest('session/prompt', {
+    204|           sessionId: String(sessionId), contentBlocks: [{ type: 'text'…
+ ❯ withRuntime packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:59:18
+ ❯ packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:201:7
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/history-native-recovery-compaction.spec.ts > recovers a replay interrupted at wrong-turn without repeating durable work
+SessionPersistenceCorruptionError: session "native-recovery-replay": stored log is corrupt: SessionFormatError: compaction/end changes its owner turn (raw log: /tmp/dsh-sdk-native-recovery-NYFasn/sessions/--tmp-dsh-sdk-native-recovery-NYFasn--/native-recovery-replay/session.v5.jsonl)
+ ❯ Proxy.decodeStoredLog packages/session/session-persistence-jsonl/src/index.ts:800:13
+    798|         throw new SessionFormatUnsupportedError(`${error.message} (raw…
+    799|       }
+    800|       throw new SessionPersistenceCorruptionError(`session "${expected…
+       |             ^
+    801|     }
+    802|     signal?.throwIfAborted()
+ ❯ Object.apply vendor/cordis/src/utils.ts:160:40
+ ❯ Proxy.requireStoredLog packages/session/session-persistence-jsonl/src/index.ts:570:17
+ ❯ Proxy.open packages/session/session-persistence-jsonl/src/index.ts:353:18
+ ❯ packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:177:28
+ ❯ withRuntime packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:59:12
+ ❯ packages/sdk/server/tests/history-native-recovery-compaction.spec.ts:144:25
+
+Caused by: SessionFormatError: compaction/end changes its owner turn
+ ❯ Relationships.compact packages/session/session-format-v3-to-v4/src/relationships.ts:242:48
+ ❯ Relationships.accept packages/session/session-format-v3-to-v4/src/relationships.ts:321:112
+ ❯ assertV4LifecycleRelationships packages/session/session-format-v3-to-v4/src/relationships.ts:384:46
+ ❯ assertV5Relationships packages/session/session-format-v4-to-v5/src/validation.ts:120:3
+ ❯ SessionLogScanner.finish packages/session/session-persistence-jsonl/src/format.ts:469:5
+ ❯ scanLog packages/session/session-persistence-jsonl/src/format.ts:538:18
+ ❯ Proxy.decodeStoredLog packages/session/session-persistence-jsonl/src/index.ts:779:71
+ ❯ Object.apply vendor/cordis/src/utils.ts:160:40
+ ❯ Proxy.requireStoredLog packages/session/session-persistence-jsonl/src/index.ts:570:17
+ ❯ Proxy.open packages/session/session-persistence-jsonl/src/index.ts:353:18
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 9 passed (11)
+   Start at  15:09:29
+   Duration  3.09s (transform 1.60s, setup 277ms, import 1.85s, tests 820ms, environment 0ms)
+

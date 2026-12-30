@@ -1,0 +1,3 @@
+{"request_bytes": 262419, "history_records": 4, "replay_file_bytes": 262281, "running_state_bytes": 1802, "final_state_bytes": 1970, "baseline_rss_kib": 52640, "peak_rss_kib": 52640, "rss_increase_kib": 0}
+{"request_bytes": 1049271, "history_records": 16, "replay_file_bytes": 1049133, "running_state_bytes": 1803, "final_state_bytes": 1971, "baseline_rss_kib": 52704, "peak_rss_kib": 53904, "rss_increase_kib": 1200}
+{"request_bytes": 3147575, "history_records": 48, "replay_file_bytes": 3147437, "running_state_bytes": 1803, "final_state_bytes": 1971, "baseline_rss_kib": 52436, "peak_rss_kib": 60136, "rss_increase_kib": 7700}

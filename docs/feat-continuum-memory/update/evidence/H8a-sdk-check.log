@@ -1,0 +1,20 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:43:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-1ygdXq/#monitor
+    at file:///tmp/dsh-monitor-loader-1ygdXq/#include
+
+ Test Files  28 passed (28)
+      Tests  167 passed (167)
+   Start at  17:01:26
+   Duration  14.59s (transform 35.60s, setup 8.18s, import 48.57s, tests 12.21s, environment 4ms)
+

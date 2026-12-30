@@ -1,0 +1,121 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:45:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-RNLtuS/#monitor
+    at file:///tmp/dsh-monitor-loader-RNLtuS/#include
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts (4 tests | 1 failed | 3 skipped) 208ms
+   × mounts only an explicitly approved native monitor through the real Loader 206ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts > mounts only an explicitly approved native monitor through the real Loader
+AssertionError: expected [ …(3) ] to match object [ { delivery_seq: 1, …(1) }, …(3) ]
+
+- Expected
++ Received
+
+@@ -3,32 +3,73 @@
+      "delivery_seq": 1,
+      "event": {
+        "data": {
+          "deployment": {
+            "artifactDigest": "unverified",
++           "historyMode": "native",
+            "instanceId": "fixture-runtime",
+            "sourceCommit": "unverified",
+            "worktreeState": "unknown",
+          },
++         "triggerKind": "manual",
+        },
++       "seq": 0,
++       "time": 1797100009120,
+        "type": "run/start",
+      },
++     "final": false,
++     "first_seq": 0,
++     "protocol_version": "2.0",
++     "root_session_id": "root",
++     "run_id": "fixture-run",
++     "seq": 0,
++     "source_session_id": "root:service",
++     "trace_kind": "run",
++     "trace_user_id": "qa-group",
++     "trigger_kind": "manual",
+    },
+    {
+      "delivery_seq": 2,
+      "event": {
+-       "type": "turn/start",
++       "data": {
++         "reason": {
++           "kind": "completed",
+          },
++         "turn": 1,
+        },
+-   {
+-     "delivery_seq": 3,
+-     "event": {
++       "seq": 2,
++       "time": 1797100009124,
+        "type": "turn/end",
+      },
++     "final": false,
++     "first_seq": 2,
++     "protocol_version": "2.0",
++     "root_session_id": "root",
++     "run_id": "fixture-run",
++     "seq": 2,
++     "source_session_id": "root",
++     "trace_kind": "run",
++     "trace_user_id": "qa-group",
++     "trigger_kind": "manual",
+    },
+    {
+-     "delivery_seq": 4,
++     "delivery_seq": 3,
+      "event": {
++       "data": {
++         "status": "succeeded",
++       },
++       "seq": 1,
++       "time": 1797100009156,
+        "type": "run/end",
+      },
++     "final": true,
++     "first_seq": 0,
++     "protocol_version": "2.0",
++     "root_session_id": "root",
++     "run_id": "fixture-run",
++     "seq": 1,
++     "source_session_id": "root:service",
++     "trace_kind": "run",
++     "trace_user_id": "qa-group",
++     "trigger_kind": "manual",
+    },
+  ]
+
+ ❯ packages/session/session-telemetry-autoeval/tests/loader.spec.ts:106:21
+    104|     await backend.finish('fixture-run', 'succeeded')
+    105|     await vi.waitFor(() => { expect(backend.status('fixture-run')?.pha…
+    106|     expect(reports).toMatchObject([
+       |                     ^
+    107|       { delivery_seq: 1, event: { type: 'run/start', data: { deploymen…
+    108|         instanceId: 'fixture-runtime', sourceCommit: 'unverified', wor…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 skipped (4)
+   Start at  18:26:47
+   Duration  2.00s (transform 1.22s, setup 270ms, import 1.38s, tests 208ms, environment 0ms)
+

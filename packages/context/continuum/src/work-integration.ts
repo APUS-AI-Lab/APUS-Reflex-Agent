@@ -73,6 +73,15 @@ export interface TaskOverview {
   pending: string[]
   blockers: string[]
   nextActions: string[]
+  /** Per-turn summary coverage, not a judgement that the task has enough evidence. */
+  coverage: {
+    turn: number
+    attempts: number
+    reviewed: number[]
+    pending: number[]
+    repeats: number[]
+    readings: NonNullable<TurnMemory['readingSources']>
+  }[]
   earlierTurns: number[]
   integrated: IntegratedItem[]
   fusions: Fusion[]
@@ -123,6 +132,9 @@ export function integrateWork(sessionId: SessionId, turns: readonly TurnMemory[]
       constraints: scope.taskConstraints ?? [], acceptance: scope.acceptance ?? [],
       achievements: rows.flatMap(row => row.summary.achievements), conclusions: rows.flatMap(row => row.summary.conclusions),
       pending: last.summary.pending, blockers: last.summary.blockers, nextActions: last.summary.nextActions,
+      coverage: rows.filter(row => row.notePolicy === 2).map(row => ({ turn: row.turn, attempts: row.summaryAttempts ?? 0,
+        reviewed: row.reviewedObservations ?? [], pending: row.pendingObservations ?? [],
+        repeats: row.repeatedObservations ?? [], readings: row.readingSources ?? [] })),
       earlierTurns, integrated: [...grouped.values()],
       fusions: fusions.filter(row => row.taskId === taskId && row.sources.every(s => earlierTurns.includes(s.turn))) })
   }

@@ -13,6 +13,7 @@ export function apply(ctx) {
     }
   })
   ctx.on('llm/stream', (options, next) => {
+    assert.ok(!options.messages.some(message => message.source?.summary === 'Work update'))
     const latest = options.messages.findLast(message => message.source?.kind === 'user')
     if (latest?.content.some(block => block.type === 'text' && block.text === 'Quartzlaunch')) {
       assert.equal(typeof originalId, 'string')

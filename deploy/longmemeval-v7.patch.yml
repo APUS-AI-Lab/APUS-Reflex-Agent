@@ -53,7 +53,9 @@
       pointBudget: 16
       maxRetainedRefs: 200
       pageRows: !!js 'process.env.CONTINUUM_GROUPED_EVIDENCE === "0" ? 128 : 200'
+    evidenceUse: !!js 'process.env.CONTINUUM_TURN_MEMORY === "1" || undefined'
     workContext:
+      turnMemory: !!js 'process.env.CONTINUUM_TURN_MEMORY === "1" ? ({ mode: "active", root: process.env.CONTINUUM_TURN_MEMORY_ROOT || "/web-state/work-journal", recentTurnCount: 5, matchTasks: true, summary: { maxCalls: 2, maxTokens: 1024, timeoutMs: 60000 } }) : undefined'
       mode: active
       maxRefs: 128
       maxBytes: 16384
@@ -98,6 +100,13 @@
     compactBatchRows: !!js 'Number(process.env.CONTINUUM_JEV_COMPACT_BATCH_ROWS ?? 1)'
     tagsPath: !!js 'process.env.CONTINUUM_MEMORY_TAGS_PATH || "/workspace/packages/experimental/continuum-jev/config/l1-memory-tags-interface-children.json"'
     evidenceSelection: true
+    evidenceRanking: !!js 'process.env.CONTINUUM_JEV_EVIDENCE_RANKING ?? "legacy"'
+    rankConcurrency: !!js 'Number(process.env.CONTINUUM_JEV_RANK_CONCURRENCY ?? 8)'
+    nativeEvidenceClassification: !!js 'process.env.CONTINUUM_JEV_NATIVE_EVIDENCE_CLASSIFICATION === "1"'
+    rankCoarseChars: !!js 'Number(process.env.CONTINUUM_JEV_RANK_COARSE_CHARS ?? 256)'
+    rankPageBytes: !!js 'Number(process.env.CONTINUUM_JEV_RANK_PAGE_BYTES ?? 32768)'
+    candidateOptionRows: !!js 'Number(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_ROWS ?? 32)'
+    candidateOptionKinds: !!js '(process.env.CONTINUUM_JEV_CANDIDATE_OPTION_KINDS ?? "").split(",").map(v => v.trim()).filter(Boolean)'
     protectLexicalRecall: true
     minRelevance: !!js 'Number(process.env.CONTINUUM_MIN_RELEVANCE ?? 0.7)'
     recallTimeoutMs: 450000

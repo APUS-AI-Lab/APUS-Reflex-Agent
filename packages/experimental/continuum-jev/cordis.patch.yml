@@ -9,6 +9,12 @@
         mode: active
         selection: rank
         evidenceSelection: true
+        evidenceRanking: legacy
+        rankConcurrency: 8
+        nativeEvidenceClassification: false
+        rankCoarseChars: 256
+        candidateOptionRows: 32
+        candidateOptionKinds: []
         protectLexicalRecall: true
         minRelevance: 0.7
         routeAbove: 16

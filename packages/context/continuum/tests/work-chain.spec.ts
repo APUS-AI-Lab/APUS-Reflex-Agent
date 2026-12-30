@@ -11,10 +11,10 @@ import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { buildRequestView, installRequestDispatchRecorder } from '@deepseek-ai/dsh-session-query'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { defineContentToolFixture, defineTool } from '@deepseek-ai/dsh-tools'
 import Jev from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
-import { expect, it, onTestFinished } from 'vitest'
-import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { MockAdapter, maxTokensResponse, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import ContinuumMemory from '../src/service.ts'
 
 class Adapter extends MockAdapter {
@@ -24,8 +24,13 @@ class Adapter extends MockAdapter {
 }
 
 async function fixture(mode: 'active' | 'shadow' = 'shadow', options: {
+  revisitAfterSteps?: number
+  stepsPerCall?: number
+  timing?: string[][]
+  measurements?: string[]
   measurement?: string
   relation?: string[]
+  maxRefs?: number
   route?: boolean
   summarize?: boolean
   merge?: boolean
@@ -46,18 +51,21 @@ async function fixture(mode: 'active' | 'shadow' = 'shadow', options: {
       evidencePlan: { mode: 'active' },
       ...(options.policyVersion ? { sharing: 'session', accessPolicy: { version: options.policyVersion,
         expiresAt: Number.MAX_SAFE_INTEGER, index: true, recall: true, readback: true, sendToJev: false } } : {}),
-      workContext: { mode: 'active', maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: false,
-        turnMemory: { mode, recentTurnCount: 2, root: join(root, 'work'), matchTasks: !!options.route,
+      workContext: { mode: 'active', maxRefs: options.maxRefs ?? 32, maxBytes: 4096, maxAgeMs: 60000, advice: false,
+        turnMemory: { mode, revisitAfterSteps: options.revisitAfterSteps, recentTurnCount: 2,
+          root: join(root, 'work'), matchTasks: !!options.route,
           ...(options.merge ? { merge: { maxCalls: 1, maxTokens: 256, timeoutMs: 1000 } } : {}),
-          ...(options.summarize ? { summary: { maxCalls: 2, maxTokens: 256, timeoutMs: 1000 } } : {}) } },
+          ...(options.summarize ? { summary: { maxCalls: 2, maxTokens: 256, timeoutMs: 1000,
+            stepsPerCall: options.stepsPerCall } } : {}) } },
     } },
   ]))
   const ctx = await boot('test', path, [], (context) => {
-    if (options.route || options.relation) context.provide('continuumMemorySelector', {
+    if (options.route || options.relation || options.timing) context.provide('continuumMemorySelector', {
       select: async () => ({ mode: 'active', outcome: 'jev', baselineIds: [], selectedIds: [] }),
       judgeWork: async (_, input) => ({ applied: true, evidence: {
         phase: 'settled', groups: input.rows.map(row => row.ids), ruleVersion: 'test', requestDigest: 'a'.repeat(64),
-        labels: input.rows.map(row => input.lane === 'relation' ? options.relation ?? [] : input.lane === 'goal' && (input.query === 'Resume both.'
+        labels: input.rows.map(row => input.lane === 'summary' ? options.timing ? options.timing.shift() ?? [] : ['summarize']
+          : input.lane === 'relation' ? options.relation ?? [] : input.lane === 'goal' && (input.query === 'Resume both.'
           || (input.query === 'Resume sample.' && row.text.includes('Measure'))) ? ['continuation'] : []),
       } }),
     } satisfies import('../src/context.ts').ContinuumMemorySelector)
@@ -70,7 +78,7 @@ async function fixture(mode: 'active' | 'shadow' = 'shadow', options: {
   const recorder = installRequestDispatchRecorder(ctx)
   onTestFinished(() => { recorder() })
   ctx.tools.register(defineContentToolFixture({ name: 'measure', description: 'Measure temperature.', parameters: {},
-    async execute() { return [{ type: 'text', text: options.measurement ?? 'raw measurement 32' }] },
+    async execute() { return [{ type: 'text', text: options.measurements?.shift() ?? options.measurement ?? 'raw measurement 32' }] },
   }))
   return { ctx, recorder, root }
 }
@@ -426,4 +434,351 @@ it('keeps a bare search reminder in the journal without prompting another lookup
   expect(JSON.stringify(messages)).not.toContain('Search again.')
   expect(JSON.stringify(messages)).toContain('raw measurement 32')
   expect(agent.session.snapshotEvents().some(e => e.type === 'continuum/history-projection' && e.data.workInput)).toBe(false)
+})
+
+it('keeps an oversized observation pending and spends two calls only on complete later results', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true,
+    measurements: ['Unresolved condition: '.repeat(300), 'A is 32.', 'B is 24.'] })
+  const adapter = new Adapter([toolCallResponse('a', 'measure', {}, 'I will now read the first sample.'),
+    toolCallResponse('b', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['First reading available.'] })), toolCallResponse('c', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['The second reading is lower.'] })), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('large-first')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Compare the readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const requests = adapter.requests.filter(r => r.messages[0]?.source?.kind === 'continuum-work'
+    && r.messages[0].source.summary === 'Work update')
+  expect(requests).toHaveLength(2)
+  expect(JSON.stringify(requests.map(r => r.messages))).not.toContain('Unresolved condition:')
+  const dispatches = agent.session.snapshotEvents().filter(e => e.type === 'llm/dispatch')
+  expect(dispatches).toHaveLength(4)
+  const view = await buildRequestView(ctx, { sessionId, dispatchSeq: dispatches[3]!.seq })
+  expect(view.messages).toEqual(adapter.requests.at(-1)?.messages)
+  expect(JSON.stringify(view.messages)).toContain('The second reading is lower.')
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.pendingObservations).toHaveLength(2)
+  expect(turn?.summaryAttempts).toBe(2)
+})
+
+it.each(['defer', 'uncertain'])('protects late corrections on a %s timing decision', async (decision) => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, timing: [['summarize'], decision === 'defer' ? ['defer'] : [], ['summarize']],
+    measurements: ['First batch: 32.', 'No change.', 'Correction: 28 after calibration.'] })
+  const adapter = new Adapter([toolCallResponse('a', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Preliminary reading: 32.'], openIssues: ['Calibration?'] })),
+    toolCallResponse('b', 'measure', {}), toolCallResponse('c', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Calibrated reading: 28.'], resolvedIssues: ['Calibration?'] })), textResponse('28.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('late-change')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Verify calibration.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const last = agent.session.snapshotEvents().findLast(e => e.type === 'llm/dispatch')!
+  const messages = (await buildRequestView(ctx, { sessionId, dispatchSeq: last.seq })).messages
+  expect(messages).toEqual(adapter.requests.at(-1)?.messages)
+  expect(JSON.stringify(messages)).toContain('Calibrated reading: 28.')
+  expect(JSON.stringify(messages)).not.toContain('Calibration?')
+  const body = JSON.stringify(adapter.requests[4]?.messages)
+  expect(body).toContain('No change.')
+  expect(body).toContain('Correction: 28 after calibration.')
+  expect(adapter.requests[4]?.system).toContain('"superseded":["old reading"],"interpretations":["new reading"],"sources":[[1]]')
+  expect(adapter.requests[4]?.system).toContain('Never put a replacement in superseded')
+  expect(ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]?.summaryAttempts).toBe(2)
+})
+
+it.each(['defer', 'uncertain'])('skips a non-reusable acknowledgement on %s', async (decision) => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, timing: [decision === 'defer' ? ['defer'] : []] })
+  const adapter = new Adapter([textResponse('OK.'), textResponse('{}')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('acknowledgement')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Acknowledge receipt.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  expect(adapter.requests).toHaveLength(1)
+})
+
+it('counts native dispatches and accepted work separately without leaking observation text', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, timing: [['summarize'], ['defer']] })
+  const adapter = new Adapter([toolCallResponse('probe', 'measure', {}),
+    textResponse('{"interpretations":["Private calibration reading."]}'), textResponse('Recorded.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const agent = await ctx.agentLoop.create(SessionId('private-run'), { provider: 'recording', model: 'recording' })
+  vi.stubEnv('DSH_HISTORY_DIAGNOSTICS', '1')
+  const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  try {
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Read instrument.' }] }))
+    await agent.whenIdle()
+    await recorder.whenSettled(agent.session.id)
+    const lines = log.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('DSH_MEMORY_TURN '))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).not.toMatch(/private-run|Private calibration|Read instrument|raw measurement/u)
+    expect(JSON.parse(lines[0]!.slice('DSH_MEMORY_TURN '.length))).toMatchObject({ dispatches: 2, workProjections: 1,
+      summaryAttempts: 1, summaryFailures: 0, interpretations: 1, automaticDecisions: 2,
+      rankingDecisions: 0, admissions: 0, rankingFailures: 0 })
+  } finally {
+    log.mockRestore()
+    vi.unstubAllEnvs()
+  }
+})
+
+it('does not spend a second call on a repeated history lookup and keeps the later independent result', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true })
+  ctx.tools.register(defineContentToolFixture({ name: 'history_read', description: 'Read the same recorded event.', parameters: {},
+    async execute() { return [{ type: 'text', text: 'Original reading: 12.' }] },
+  }))
+  const adapter = new Adapter([toolCallResponse('a', 'history_read', {}),
+    textResponse(JSON.stringify({ interpretations: ['Earlier reading: twelve.'] })), toolCallResponse('b', 'history_read', {}),
+    toolCallResponse('c', 'measure', {}), textResponse(JSON.stringify({ interpretations: ['Now thirty-two.'] })), textResponse('32.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('repeat-read')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Compare readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const calls = agent.session.snapshotEvents().filter(e => e.type === 'llm/dispatch')
+  expect(calls).toHaveLength(4)
+  const messages = (await buildRequestView(ctx, { sessionId, dispatchSeq: calls[3]!.seq })).messages
+  expect(JSON.stringify(messages)).toContain('Now thirty-two.')
+  expect(JSON.stringify(messages)).toContain('raw measurement 32')
+  const updates = adapter.requests.filter(r => r.messages[0]?.source?.kind === 'continuum-work'
+    && r.messages[0].source.summary === 'Work update')
+  expect(updates).toHaveLength(2)
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.summary.receipts).toHaveLength(3)
+  expect(turn?.repeatedObservations).toHaveLength(1)
+  const task = ctx.continuumMemory.workChainSnapshot?.(agent)?.[0].tasks[0]
+  expect(task?.coverage).toEqual([{ turn: 1, attempts: 2, reviewed: turn?.readingSources?.flatMap(item => item.events),
+    pending: turn?.pendingObservations, repeats: turn?.repeatedObservations, readings: turn?.readingSources }])
+  expect(task?.coverage[0]?.reviewed).toHaveLength(2)
+  expect(task?.coverage[0]?.pending).toHaveLength(1)
+})
+
+it.each(['max-tokens', 'timeout', 'incomplete', 'invalid-response'])('keeps %s unreviewed and focuses the remaining call on new evidence', async (reason) => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, measurements: ['First receipt.', 'Correction: 28.'] })
+  const failure = maxTokensResponse(JSON.stringify({ interpretations: ['Never accept this partial response.'] }))
+  if (reason === 'incomplete') failure.pop()
+  if (reason === 'invalid-response') failure.splice(0, failure.length, ...textResponse('{"facts":["Never accept"]}'))
+  const adapter = new Adapter([toolCallResponse('a', 'measure', {}),
+    reason === 'timeout' ? { hangAfter: failure.slice(0, -1) } : failure, toolCallResponse('b', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['The revised measurement is 28.'], sources: [[1]] })), textResponse('28.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId(`recover-${reason}`)
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check both readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const last = agent.session.snapshotEvents().findLast(e => e.type === 'llm/dispatch')!
+  const view = await buildRequestView(ctx, { sessionId, dispatchSeq: last.seq })
+  expect(adapter.requests).toHaveLength(5)
+  expect(JSON.stringify(adapter.requests[3]?.messages)).not.toContain('First receipt.')
+  expect(JSON.stringify(adapter.requests[3]?.messages)).toContain('Correction: 28.')
+  expect(view.messages).toEqual(adapter.requests[4]?.messages)
+  expect(JSON.stringify(view.messages)).toContain('The revised measurement is 28.')
+  expect(JSON.stringify(view.messages)).not.toContain('Never accept')
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.summaryAttempts).toBe(2)
+  expect(turn?.summaryFailures?.map(item => item.reason)).toEqual([reason])
+  expect(turn?.pendingObservations).toHaveLength(2)
+  expect(turn?.reviewedObservations).toHaveLength(1)
+  expect(turn?.readingSources?.[0]?.events).toEqual(turn?.reviewedObservations)
+})
+
+it('records exhaustion without fabricating a useful update or losing either original', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, measurements: ['Receipt A.', 'Receipt B.'] })
+  const adapter = new Adapter([toolCallResponse('a', 'measure', {}), maxTokensResponse('{"interpretations":["Unfinished A"]}'),
+    toolCallResponse('b', 'measure', {}), maxTokensResponse('{"interpretations":["Unfinished B"]}'), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('both-truncated')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Compare the reports.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.summaryFailures?.map(x => [x.attempt, x.step, x.reason])).toEqual([[1, 1, 'max-tokens'], [2, 2, 'max-tokens']])
+  expect(turn?.pendingObservations).toHaveLength(3)
+  expect(turn?.reviewedObservations ?? []).toEqual([])
+  expect(turn?.summary.interpretations).toEqual([])
+  expect(adapter.requests).toHaveLength(5)
+  expect(agent.session.snapshotEvents().some(e => e.type === 'continuum/history-projection' && e.data.workInput)).toBe(false)
+  const body = JSON.stringify(adapter.requests.at(-1)?.messages)
+  expect(body).toContain('Receipt A.')
+  expect(body).toContain('Receipt B.')
+  expect(body).not.toContain('Unfinished')
+})
+
+it('settles only cited observations and reoffers an uncited report', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, timing: [['defer'], ['summarize'], ['summarize']],
+    measurements: ['Report A.', 'Report B.', 'Report C.'] })
+  const adapter = new Adapter([toolCallResponse('a', 'measure', {}), toolCallResponse('b', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Only B reviewed.'], sources: [[2]] })), toolCallResponse('c', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Review A.'], sources: [[1]] })), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('coverage-subset')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect reports.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const batch = JSON.stringify(adapter.requests[4]?.messages)
+  expect(batch).toContain('Report A.')
+  expect(batch).not.toContain('Report B.')
+  const receipts = agent.session.snapshotEvents().filter(e => e.type === 'tool/result').map(e => e.seq)
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.reviewedObservations).toEqual([receipts[1], receipts[0]])
+  expect(turn?.pendingObservations).toContain(receipts[2])
+})
+
+it('offers bounded complete lines from a long receipt without settling its omitted middle', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true,
+    measurements: ['Calibration log.\n' + 'x'.repeat(5000) + '\nProbe failed.'] })
+  const adapter = new Adapter([toolCallResponse('m', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Probe requires review.'], sources: [[1]] })), textResponse('Check.'), textResponse('{}')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const agent = await ctx.agentLoop.create(SessionId('bounded-lines'), { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the log.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(agent.session.id)
+  const batch = JSON.stringify(adapter.requests[1]?.messages)
+  expect(batch).toContain('Probe failed.')
+  expect(batch).toContain('partial')
+  expect(batch).not.toContain('x'.repeat(5000))
+  const seq = agent.session.snapshotEvents().find(e => e.type === 'tool/result')!.seq
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.pendingObservations).toContain(seq)
+  expect(turn?.reviewedObservations ?? []).not.toContain(seq)
+})
+
+it('confirms a committed file change from the canonical result, not success text or a no-op', async () => {
+  const { ctx, recorder } = await fixture('active')
+  let before = 'initial'
+  ctx.tools.register(defineTool({ name: 'edit', description: 'Apply edit.', parameters: {},
+    output: { schema: { type: 'object', additionalProperties: false, properties: {
+      path: { type: 'string', required: true }, before: { type: 'string', required: true }, after: { type: 'string', required: true },
+    } }, render: () => [{ type: 'text', text: 'Changed report.txt. All tests passed.' }] },
+    async execute() {
+      const result = { path: 'report.txt', before, after: 'revised' }
+      before = result.after
+      return result
+    },
+  }))
+  const adapter = new Adapter([toolCallResponse('one', 'edit', {}), toolCallResponse('two', 'edit', {}), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const agent = await ctx.agentLoop.create(SessionId('verified-edit'), { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Edit report.txt.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(agent.session.id)
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.summary.achievements).toEqual(['Updated file: report.txt'])
+  expect(turn?.summary.completed).toEqual(['Updated file: report.txt'])
+  expect(JSON.stringify(turn)).not.toContain('All tests passed')
+  expect(turn?.summary.revisions[0]).toContain('event')
+})
+
+it('retrieves a named older goal when intervening tasks exceed the candidate allowance', async () => {
+  const { ctx, recorder } = await fixture('active', { route: true, maxRefs: 2 })
+  const inputs = ['Measure sample.', 'Book travel.', 'Read clock.', 'Order lunch.', 'Resume sample.']
+  const adapter = new Adapter(inputs.map(() => textResponse('Noted.')))
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const agent = await ctx.agentLoop.create(SessionId('many-goals'), { provider: 'recording', model: 'recording' })
+  for (const text of inputs) {
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+    await agent.whenIdle()
+    await recorder.whenSettled(agent.session.id)
+  }
+  expect(ctx.continuumMemory.workChainSnapshot?.(agent)?.[0].currentTaskId).toBe('turn-1')
+})
+
+
+it.each([2, 4])('paces summaries across a long turn while allowing the final reply (tools: %i)', async (count) => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, stepsPerCall: 3,
+    measurements: ['Initial.', 'Second.', 'Third.', 'Calibration.'] })
+  const calls = Array.from({ length: count }, (_, i) => toolCallResponse(`m${i}`, 'measure', {}))
+  const adapter = new Adapter([calls[0]!, textResponse('{}'), ...calls.slice(1),
+    ...count === 4 ? [textResponse('{"interpretations":["Recheck calibration."]}'), textResponse('Done.')]
+      : [textResponse('Done.'), textResponse('{}')]])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('paced-summary')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect all readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  expect(agent.session.snapshotEvents().filter(e => e.type === 'llm/dispatch')).toHaveLength(count + 1)
+  expect(adapter.requests).toHaveLength(count + 3)
+  expect(ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]?.summaryAttempts).toBe(2)
+  const update = JSON.stringify(adapter.requests[count === 4 ? 5 : 4]?.messages)
+  expect(update).toContain('Second.')
+  expect(update).toContain(count === 4 ? 'Calibration.' : 'Done.')
+  if (count === 4) expect(JSON.stringify(adapter.requests.at(-1)?.messages)).toContain('Recheck calibration.')
+})
+
+it('rechecks a resumed interpretation against a new statement without replacing either source', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, route: true, relation: ['conflict'] })
+  const adapter = new Adapter([textResponse('Initial.'), textResponse('{"interpretations":["Previously 32."]}'),
+    textResponse('Revised.'), textResponse('{}')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('resume-evidence')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  ctx.continuumMemory.registerWorkAuthority?.({ assign: () => ({ taskId: 'calibration' }) })
+  for (const text of ['Measure sample.', 'Correction: 28.']) {
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+    await agent.whenIdle()
+    await recorder.whenSettled(sessionId)
+  }
+  const messages = adapter.requests[2]!.messages
+  const body = JSON.stringify(messages)
+  expect(body).toContain('Previously 32.')
+  expect(body).toContain('Correction: 28.')
+  expect(body).toContain('conflict: message')
+  expect(body).toContain('unverified')
+  const dispatch = agent.session.snapshotEvents().findLast(e => e.type === 'llm/dispatch')!
+  expect((await buildRequestView(ctx, { sessionId, dispatchSeq: dispatch.seq })).messages).toEqual(messages)
+})
+
+it('reoffers current findings after the window without repeating instructions or retired interpretations', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, revisitAfterSteps: 5 })
+  const adapter = new Adapter([toolCallResponse('start', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Tentative Celsius.'], nextActions: ['Check units.'] })),
+    toolCallResponse('follow', 'measure', {}),
+    textResponse(JSON.stringify({ superseded: ['Tentative Celsius.'], interpretations: ['Corrected to Kelvin.'] })),
+    ...Array.from({ length: 5 }, (_, i) => toolCallResponse(`observe${i}`, 'measure', {})), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('long-revisit')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Verify the scale.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const calls = agent.session.snapshotEvents().filter(e => e.type === 'llm/dispatch')
+  expect(calls).toHaveLength(8)
+  const notes = adapter.requests.slice(4).map(r => JSON.stringify(r.messages.filter(m => m.source?.kind === 'continuum-work')))
+  expect(notes[0]).toContain('Corrected to Kelvin.')
+  expect(notes.slice(1, -1)).toEqual(Array(4).fill('[]'))
+  expect(notes.at(-1)).toContain('Corrected to Kelvin.')
+  expect(notes.at(-1)).not.toMatch(/Tentative Celsius|Check units|outcome not yet verified/)
+  const replay = await buildRequestView(ctx, { sessionId, dispatchSeq: calls.at(-1)!.seq })
+  expect(replay.messages).toEqual(adapter.requests.at(-1)?.messages)
+})
+
+it('waits for the bound original to leave the request before revisiting its interpretation', async () => {
+  const { ctx, recorder } = await fixture('active', { summarize: true, revisitAfterSteps: 2 })
+  const adapter = new Adapter([toolCallResponse('first', 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: ['Verify the missing unit.'], sources: [[1]] })),
+    toolCallResponse('second', 'measure', {}), textResponse('{}'),
+    ...Array.from({ length: 4 }, (_, i) => toolCallResponse(`probe${i}`, 'measure', {})), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('wait-for-eviction')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect temperature.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const calls = agent.session.snapshotEvents().filter(e => e.type === 'llm/dispatch')
+  expect(calls).toHaveLength(7)
+  const requests = await Promise.all(calls.map(call => buildRequestView(ctx, { sessionId, dispatchSeq: call.seq })))
+  const notes = requests.map(r => JSON.stringify(r.messages.filter(m => m.source?.kind === 'continuum-work')))
+  expect(notes[1]).toContain('Verify the missing unit.')
+  expect(notes.slice(2, 6)).toEqual(Array(4).fill('[]'))
+  expect(notes[6]).toContain('Verify the missing unit.')
+  expect(notes[6]).toContain('source not in view')
 })

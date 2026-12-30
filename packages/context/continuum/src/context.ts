@@ -1,3 +1,5 @@
+import { objectVotes } from './object-votes.ts'
+import { candidateOptionVotes, rankPageVotes } from './candidate-options.ts'
 import { bindEvidenceGroup, minimumWitnesses, TaskEvidence, type EvidenceCondition, type EvidenceGroup } from './evidence-group.ts'
 import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import { EvidencePass, answerChecks, arithmeticPremises, evidenceChecks, evidenceOf } from './coverage.ts'
@@ -265,7 +267,13 @@ export interface MemoryAnnotation {
 }
 
 interface SelectionResponse {
-  readonly answers: Readonly<Record<string, { type: string; noul?: number; choice?: string; confidence?: number }>>
+  readonly answers: Readonly<Record<string, {
+    type: string
+    noul?: number
+    choice?: string
+    confidence?: number
+    probabilities?: Readonly<Record<string, number>>
+  }>>
 }
 
 /** Minimal replayable outcome returned by a mounted Reflex selector. */
@@ -292,7 +300,12 @@ export interface ContinuumMemorySelection {
     readonly classification?: { readonly kind: string; readonly reason?: string }
     readonly strategy: string
     readonly phase: string
-    readonly policy?: { readonly selection: string; readonly minRelevance: number; readonly evidenceSelection?: boolean }
+    readonly policy?: {
+      readonly evidenceRanking?: 'adaptive-v1' | 'tiered-v1'
+      readonly selection: string
+      readonly minRelevance: number
+      readonly evidenceSelection?: boolean
+    }
     readonly l1Route?: L1RouteEvidence
     readonly routing?: { readonly taxonomy?: MemoryTaxonomyIdentity; readonly tags: readonly string[] }
     readonly rankedIds?: readonly string[]
@@ -318,6 +331,10 @@ export type ExpandContinuumL1 = (categories: L1QueryCategories) => Promise<{
 
 /** Optional Jev-backed selector installed by the profile's Reflex plugin. */
 export interface ContinuumMemorySelector {
+  /** @param agent - Current owner of the recall window.
+   * @returns Whether this step paused without closing the turn or revoking past evidence.
+   */
+  recallPaused?(agent: Agent): boolean
   /** Start an authorized retrieval, not a model step.
    * @param agent - Session owner.
    * @param turn - Current turn, never reset by a lookup.
@@ -332,7 +349,7 @@ export interface ContinuumMemorySelector {
    */
   judgeWork?(agent: Agent, input: {
     /** Separate per-turn judgements. The recall budget sees the query and usage, never the other lanes' rows. */
-    readonly lane?: 'recent' | 'task' | 'recall' | 'goal' | 'relation'
+    readonly lane?: 'recent' | 'task' | 'recall' | 'goal' | 'relation' | 'summary'
     readonly query: string
     readonly rows: readonly {
       readonly ids: readonly string[]
@@ -785,6 +802,7 @@ export function installContinuumMemoryControllerContext(
     usage: { searches: number }
     settings: StepSettings
     stopped: boolean
+    interruptedAutomatic?: boolean
     exhausted?: boolean
   }>()
   const maximum = config.memorySearchLimit
@@ -819,7 +837,7 @@ export function installContinuumMemoryControllerContext(
         const selector = selectorOf()
         const controller = agent && controllerOf(agent)
         const page = args.cursor !== undefined ? window?.pages.get(args.cursor) : undefined
-        if (!agent || !controller || !selector || !window || window.stopped || window.exhausted || !active
+        if (!agent || !controller || !selector || !window || window.stopped || window.exhausted || selector.recallPaused?.(agent) || !active
           || (!page?.returned && window.usage.searches >= (window.settings.memorySearchLimit ?? 0))
           || controller.state().mode !== 'active' || selector.runtimeConfiguration?.().mode !== 'active') {
           throw new Error('Memory search is unavailable for this turn.')
@@ -879,7 +897,7 @@ export function installContinuumMemoryControllerContext(
         window.seen.add(fingerprint)
         window.usage.searches++
         const result = await memorySearch(window.settings, query, agent, window.turn, window.step, signal, {
-          kind: 'lookup', limit: Math.min(limit, window.settings.lookupLimit ?? limit), window, callId, fingerprint,
+          kind: 'lookup', limit: Math.min(limit, window.settings.lookupLimit ?? limit), explicitLimit: args.limit, window, callId, fingerprint,
           accepts: (row) => {
             const source = evidenceOf(row, agent.session)
             const day = source.date?.slice(0, 10)
@@ -887,6 +905,9 @@ export function installContinuumMemoryControllerContext(
           },
         })
         const after = lookups.get(agent.session)
+        if (selector.recallPaused?.(agent) && result?.kind !== 'recall') {
+          throw new Error('No settled result for this step. An interrupted search does not establish absence.')
+        }
         if (result?.kind === 'reject' || after?.stopped || after !== window) {
           window.stopped = true
           throw new Error('Memory search did not complete. Do not infer absence.')
@@ -1197,6 +1218,7 @@ export function installContinuumMemoryControllerContext(
     callId: ToolCallId
     fingerprint: string
     limit: number
+    explicitLimit: number | undefined
     window: NonNullable<ReturnType<typeof lookups.get>>
     accepts: (row: MemoryCandidate) => boolean
   }
@@ -1289,6 +1311,8 @@ export function installContinuumMemoryControllerContext(
         if (previous?.turn === turn && previous.target === auto.target) {
           previous.step = step
           previous.settings = config
+          // A new explicit search can proceed next step. Never replay an interrupted automatic query just because a step ended.
+          if (previous.interruptedAutomatic) { note?.decide('unavailable'); return undefined }
         } else {
           const usage = usageFor(agent.session, turn)
           const source = auto.composition.facts.selectedSource
@@ -1419,6 +1443,10 @@ export function installContinuumMemoryControllerContext(
       if (hybrid && !hybridStage && lookup && !delta.length) return { kind: 'reject', reason: 'No current memory snapshot is available.' }
       const stopSearches = () => {
         const window = lookups.get(agent.session)
+        if (selector?.recallPaused?.(agent)) {
+          if (auto && window?.turn === turn && window.step === step) window.interruptedAutomatic = true
+          return
+        }
         if (window?.turn === turn && (!lookup || lookup.window === window)) window.stopped = true
       }
       if (direct && !targets) { stopSearches(); note?.decide('unavailable'); return undefined }
@@ -1466,6 +1494,7 @@ export function installContinuumMemoryControllerContext(
       const guardedHistory = config.evidencePlan?.mode === 'active'
       const lateMerge = auto && (guardedHistory || config.workContext?.mode === 'active')
       const remainders = new Map<string, { row: MemoryCandidate; required: string[] }>()
+      const witnesses = new Map<string, string[]>()
       const deliverySources = () => {
         const view = auto && history?.preview?.(agent.session, agent.session.deriveMessages(), { turn, step },
           auto.decision.kind === 'enter' ? auto.decision.messages : [])
@@ -1496,7 +1525,10 @@ export function installContinuumMemoryControllerContext(
           const overlap = recallOverlap(row, text, read && prior?.role === 'tool' && !prior.isError
             ? [...intervals, { id: read.messageId, row: { ...row, excerptStart: read.start, excerptEnd: read.end,
               excerpt: text.slice(read.start, read.end) } }] : intervals)
-          if (!overlap?.remainder) return overlap?.id
+          if (!overlap?.remainder) {
+            if (overlap?.required) witnesses.set(row.id, overlap.required)
+            return overlap?.id
+          }
           remainders.set(row.id, { row: overlap.remainder, required: overlap.required ?? [overlap.id] })
         }
       }
@@ -2127,10 +2159,10 @@ export function installContinuumMemoryControllerContext(
         recallId,
       }, signal)
       // A locally oversized request cannot revoke the remaining allowance for a narrower query.
-      if (selection.failure && !['request-budget', 'question-budget', 'retention-limit'].includes(selection.failure)) stopSearches()
+      if (selection.failure && !['request-budget', 'question-budget', 'retention-limit', 'deadline', 'expired-input'].includes(selection.failure)) stopSearches()
       const classification = selection.evaluation?.classification
       // A locally bounded set of completed groups is not a failed provider call. Its other groups remain unknown.
-      if (classification?.reason !== 'request-budget' && !(guardedHistory && classification?.kind === 'answered')
+      if (!selector.recallPaused?.(agent) && classification?.reason !== 'request-budget' && !(guardedHistory && classification?.kind === 'answered')
         && selection.evaluation?.annotations?.some(row => row.kind === 'classification-incomplete')) {
         const window = lookups.get(agent.session)
         if (window) window.exhausted = true
@@ -2163,6 +2195,8 @@ export function installContinuumMemoryControllerContext(
           if (!row) continue
           const original = presented(row)
           if (!original) continue
+          // A multi-message cover must not masquerade as a single joint witness.
+          if (witnesses.has(id) && joints.some(group => group.ids.includes(id))) continue
           covered.set(id, original)
           contextIds.set(id, original)
           contextRows.push(row)
@@ -2170,10 +2204,16 @@ export function installContinuumMemoryControllerContext(
         }
         uniqueIds = uniqueIds.filter(id => !covered.has(id))
       }
-      const boundSelection = retentionLimit !== undefined || lookup !== undefined || config.candidatePool === 'hybrid'
+      const allQualified = configuredMode === 'active' && selection.mode === 'active' && selection.outcome === 'jev'
+        && selection.evaluation?.phase === 'settled'
+        && (selection.evaluation.policy?.evidenceRanking === 'adaptive-v1' || selection.evaluation.policy?.evidenceRanking === 'tiered-v1')
+      // A caller-supplied tool limit is an explicit request, not the deployment's default delivery quota.
+      const boundSelection = allQualified ? lookup?.explicitLimit !== undefined
+        : retentionLimit !== undefined || lookup !== undefined || config.candidatePool === 'hybrid'
+      const deliveryRows = allQualified ? lookup?.explicitLimit ?? uniqueIds.length : pageRows
       // A new group must not evict an independent answer or break its transitive dependencies on the first page.
       const protectedIds = new Set<string>()
-      if (joints.length) {
+      if (joints.length && (!allQualified || boundSelection)) {
         const facts = selection.evaluation?.annotations ?? []
         const owned = new Set(joints.flatMap(joint => joint.group?.goals ?? [joint.target]))
         for (const item of facts) {
@@ -2196,23 +2236,23 @@ export function installContinuumMemoryControllerContext(
             pending.delete(joint)
             const missing = joint.ids.filter(key => !packed.has(key) && !contextIds.has(key) && !previousPositions.has(key))
             if (!missing.every(key => eligible.has(key) && byId.has(key))
-              || (boundSelection && packed.size + missing.length > pageRows)) continue
+              || (boundSelection && packed.size + missing.length > deliveryRows)) continue
             const trial = [...packed, ...missing].flatMap(key => byId.get(key) ?? [])
-            if (budgetMemoryWorkingSetWithDrops(query.text, trial, config.maxTotalBytes).dropped.length) continue
+            if (!allQualified && budgetMemoryWorkingSetWithDrops(query.text, trial, config.maxTotalBytes).dropped.length) continue
             for (const key of missing) packed.add(key)
           }
           if (independent.has(id)) packed.add(id)
         }
         uniqueIds.splice(0, uniqueIds.length, ...new Set([...packed, ...uniqueIds]))
       }
-      const limitedIds = boundSelection ? uniqueIds.slice(0, pageRows) : uniqueIds
+      const limitedIds = boundSelection ? uniqueIds.slice(0, deliveryRows) : uniqueIds
       const missingEvidence = proposedIds.filter(id => byId.has(id) && qualifiedIds !== undefined && !qualifiedIds.has(id))
       const candidates = limitedIds.flatMap((id) => {
         const candidate = byId.get(id)
         return candidate === undefined ? [] : [deliveryRow(candidate)]
       })
       const k2Drops = boundSelection && retentionLimit === undefined
-        ? uniqueIds.slice(pageRows).map(id => ({ id: MemoryId(id), reason: 'jev-k2' as const }))
+        ? uniqueIds.slice(deliveryRows).map(id => ({ id: MemoryId(id), reason: 'jev-k2' as const }))
         : []
       // Membership belongs to a goal and candidate, not its current rank. A retained quote may be only a premise.
       const verify = plan?.verifyPremises && selection.mode === 'active' && config.evidenceCoverageMode !== 'shadow'
@@ -2241,9 +2281,12 @@ export function installContinuumMemoryControllerContext(
       for (const row of candidates) if (membership.has(row.id) || links?.has(row.record.id) || remainders.has(row.id)) distinct.add(row.id)
       const page = (rows: MemoryCandidate[], room: number) => lateMerge && !survey
         ? mergeRecallPage(agent.session, freshSet.query, rows, room, distinct) : rows
-      let currentPage = page(candidates, config.maxTotalBytes)
-      let bounded = coverage?.render(currentPage, presentation)
-        ?? budgetMemoryWorkingSetWithDrops(freshSet.query, currentPage, config.maxTotalBytes, presentation)
+      const delivery = (items: readonly MemoryCandidate[], room: number, labels?: ReadonlyMap<MemoryId, string>) => allQualified
+        ? { workingSet: renderMemoryWorkingSet(freshSet.query, items, labels), dropped: [] }
+        : budgetMemoryWorkingSetWithDrops(freshSet.query, items, room, labels)
+      let currentPage = page(candidates, allQualified ? Infinity : config.maxTotalBytes)
+      let bounded = coverage?.render(currentPage, presentation, allQualified ? 'all' : config.maxTotalBytes)
+        ?? delivery(currentPage, config.maxTotalBytes, presentation)
       let requiredIds: readonly string[] = []
       if (!targets && prefix === undefined && compareQuery !== undefined && bounded.workingSet.candidates.length > 0
         && bounded.workingSet.candidates.length + recent.size > 1
@@ -2275,7 +2318,7 @@ export function installContinuumMemoryControllerContext(
       }
       const window = lookups.get(agent.session)
       const resumable = !selection.failure || selection.failure === 'retention-limit'
-      const cursor = retentionLimit !== undefined && window && !prefix && qualifiedIds && resumable && history?.delivered
+      const cursor = !allQualified && retentionLimit !== undefined && window && !prefix && qualifiedIds && resumable && history?.delivered
         && uniqueIds.length > 1 && uniqueIds.length <= retentionLimit ? randomUUID() : undefined
       const continuation = cursor ? `\nMore evidence: cursor=${cursor}` : ''
       const annotations = (selection.evaluation?.annotations ?? []).filter(({ target, kind, ids }) => {
@@ -2314,7 +2357,8 @@ export function installContinuumMemoryControllerContext(
         const primary = candidates.filter(row => protectedIds.has(row.id) || independent.has(row.id))
         const cursorDisplacesEvidence = protectedIds.size && reserve && budgetMemoryWorkingSetWithDrops(query.text, primary,
           config.maxTotalBytes - reserve - Buffer.byteLength('delivery-incomplete\n')).dropped.length
-        const size = Math.max(0, config.maxTotalBytes - (cursorDisplacesEvidence ? 0 : reserve))
+        // Adaptive evidence is constrained by the actual request window, not the legacy memory allowance.
+        const size = allQualified ? Infinity : Math.max(0, config.maxTotalBytes - (cursorDisplacesEvidence ? 0 : reserve))
         let notice = ''
         let available = size
         // Range warnings are part of the result, even when no quote fits. Optional labels use spare bytes only.
@@ -2325,7 +2369,7 @@ export function installContinuumMemoryControllerContext(
           if (Buffer.byteLength(notice) > size) notice = size >= 11 ? 'Incomplete\n' : ''
           available = size - Buffer.byteLength(notice)
           currentPage = page(candidates.filter(row => !excluded.has(row.id)), available)
-          bounded = budgetMemoryWorkingSetWithDrops(query.text, currentPage, available)
+          bounded = delivery(currentPage, available)
           const kept = new Set<string>(bounded.workingSet.candidates.map(row => row.id))
           const supported = new Set(joints.flatMap(group => group.ids.every(id => kept.has(id) || previousPositions.has(id)
             || contextIds.has(id)) ? group.ids : []))
@@ -2344,7 +2388,7 @@ export function installContinuumMemoryControllerContext(
         const presentIds = new Set<string>(shown.map(row => row.id))
         for (const row of shown) for (const id of required.get(row.id) ?? []) {
           const source = covered.get(id)
-          if (source && !requiredIds.includes(source)) requiredIds = [...requiredIds, source]
+          if (source) requiredIds = [...new Set([...requiredIds, ...witnesses.get(id) ?? [source]])]
         }
         for (const { ids } of joints) {
           if (!ids.every(id => presentIds.has(id) || previousPositions.has(id) || contextIds.has(id))) continue
@@ -2406,8 +2450,8 @@ export function installContinuumMemoryControllerContext(
           if (anchor?.note) notes.push(anchor.note)
           if (notes.length) labels.set(row.id, [labels.get(row.id), ...notes].filter(Boolean).join('; '))
         }
-        const annotated = coverage?.render(shown, labels, available)
-          ?? budgetMemoryWorkingSetWithDrops(query.text, shown, available, labels)
+        const annotated = coverage?.render(shown, labels, allQualified ? 'all' : available)
+          ?? delivery(shown, available, labels)
         let text = notice + annotated.workingSet.text
         const canCheck = resumable && !auto?.blocked && !window?.stopped && !window?.exhausted
           && !disabled.has(agent) && config.workAllowed?.(agent) !== false
@@ -2585,7 +2629,7 @@ export function installContinuumMemoryControllerContext(
           const retained: MemoryCandidate[] = []
           for (const row of [...additions.values()].reverse()) {
             bytes += Buffer.byteLength(row.excerpt)
-            if (bytes > config.maxTotalBytes || retained.length >= config.maxCandidates) break
+            if (!allQualified && (bytes > config.maxTotalBytes || retained.length >= config.maxCandidates)) break
             retained.push(row)
           }
           const owners = new Map(earlier.additionCalls)
@@ -3203,11 +3247,63 @@ function settledSelections(selection: ContinuumMemorySelection, joints?: MemoryA
   }
   const unscored = new Set(evidence.unscoredIds)
   const answers = new Map<string, SelectionResponse['answers'][string]>(selection.reusedAnswers)
+  const reviewable = new Set<string>()
+  const tiered = policy.evidenceRanking === 'tiered-v1'
+  const adaptive = tiered || policy.evidenceRanking === 'adaptive-v1'
+  const provisional = new Map<string, SelectionResponse['answers'][string]>()
   for (const { response } of [...evidence.batches ?? [], evidence]) {
-    for (const [key, answer] of Object.entries(response?.answers ?? {})) {
+    const raw = response?.answers ?? {}
+    if (Object.keys(raw).some(key => key.startsWith('rank3_'))) {
+      const page = adaptive && rankPageVotes(raw)
+      if (!page) return ids
+      for (const [key, answer] of page) {
+        if (answers.has(key) || provisional.has(key)) return ids
+        if (tiered) provisional.set(key, answer)
+        else {
+          answers.set(key, answer)
+          if (answer.review) reviewable.add(key)
+        }
+      }
+      continue
+    }
+    if (Object.keys(raw).some(key => key.startsWith('fine_') || key.startsWith('groups_'))) {
+      const local = tiered && objectVotes(raw)
+      if (!local) return ids
+      for (const [key, answer] of local) {
+        if (answers.has(key)) return ids
+        answers.set(key, answer)
+        if (key.startsWith('m') && answer.choice === 'drop') reviewable.add(key)
+      }
+      continue
+    }
+    const votes = Object.keys(raw).some(key => key.startsWith('columns_'))
+      ? candidateOptionVotes(raw, policy.minRelevance) : Object.entries(raw)
+    if (!votes) return ids
+    for (const [key, answer] of votes) {
       if (answers.has(key)) return ids
+      if (key.startsWith('rescue_')) {
+        const original = key.slice('rescue_'.length)
+        if (!reviewable.delete(original) || answer.type !== 'choice') return ids
+        if (answer.choice === 'keep') answers.set(original, answer)
+        continue
+      }
       answers.set(key, answer)
     }
+  }
+  if (adaptive) {
+    const bound = new Set<string>()
+    const sources = new Set<string>()
+    for (const { key, candidateId, stage } of evidence.questionBindings ?? []) {
+      if (stage !== 'relevance') continue
+      const screened = provisional.get(key)
+      if (!answers.has(key) && screened && screened.choice !== 'drop' && (screened.confidence ?? 0) >= policy.minRelevance) {
+        answers.set(key, screened)
+      }
+      if (!/^m\d+$/u.test(key) || bound.has(key) || sources.has(candidateId) || !answers.has(key)) return ids
+      bound.add(key)
+      sources.add(candidateId)
+    }
+    for (const key of answers.keys()) if (/^m\d+$/u.test(key) && !bound.has(key)) return ids
   }
   for (const binding of evidence.questionBindings ?? []) {
     if (binding.stage !== 'relevance' || unscored.has(binding.candidateId)) continue
@@ -3221,6 +3317,28 @@ function settledSelections(selection: ContinuumMemorySelection, joints?: MemoryA
     if (answer?.type === 'noul' && answer.noul !== undefined && Number.isFinite(answer.noul)
       && answer.noul >= 0 && answer.noul <= 1 && (!threshold || answer.noul >= policy.minRelevance)) {
       ids.add(binding.candidateId)
+    }
+  }
+  // A review needs two different, unambiguous bindings. Only the original witness may support it.
+  if (joints && policy.selection === 'rank' && policy.evidenceSelection) {
+    const reviews = [...answers].filter(([key]) => key.startsWith('gap_'))
+    if (reviews.length === 1) for (const [key, vote] of reviews) {
+      const match = /^gap_(m\d+)_(m\d+)$/u.exec(key)
+      if (!match?.[1] || !match[2] || vote.type !== 'choice' || vote.choice !== 'keep' || vote.confidence === undefined
+        || !(vote.confidence > 0.5 && vote.confidence >= policy.minRelevance && vote.confidence <= 1)) continue
+      const find = (name: string) => {
+        const rows = evidence.questionBindings?.filter(b => b.stage === 'relevance' && b.key === name)
+        return rows?.length === 1 ? rows[0]?.candidateId : undefined
+      }
+      const candidate = find(match[1])
+      const witness = find(match[2])
+      const original = answers.get(match[1])
+      const support = answers.get(match[2])
+      if (!candidate || !witness || candidate === witness || unscored.has(candidate) || !ids.has(witness)
+        || !selection.selectedIds.includes(candidate) || !selection.selectedIds.includes(witness)
+        || original?.type !== 'choice' || (original.choice !== 'drop' && original.choice !== 'exclude')
+        || support?.type !== 'choice' || support.choice !== 'keep') continue
+      ids.add(candidate)
     }
   }
   if (joints && policy.selection === 'rank' && policy.evidenceSelection) {
@@ -3248,7 +3366,9 @@ function settledSelections(selection: ContinuumMemorySelection, joints?: MemoryA
       if (receipt && (answers.has(group.kind) || /^reuse:\d+:(joint_.+)$/u.exec(receipt)?.[1] !== group.kind)) continue
       const vote = receipt ? selection.reusedAnswers?.get(receipt) : answers.get(group.kind)
       const keys = group.kind.split('_').slice(1)
-      const members = group.group?.members ?? group.ids
+      // A durable annotation stores the chosen witnesses, not the unused alternatives.
+      const members = group.group?.members ?? (tiered ? keys.flatMap(key =>
+        (key.startsWith('v') ? extras[Number(key.slice(1))] : bindings.get(key)) ?? []) : group.ids)
       if (vote?.type !== 'choice' || !vote.choice || !vote.confidence || keys.length !== members.length) continue
       const form = bindEvidenceGroup(members, group.kind, [group.target], vote.choice, vote.confidence)
       if (!form || (group.group && (form.ballot !== group.group.ballot || !group.group.goals.includes(group.target)))) continue

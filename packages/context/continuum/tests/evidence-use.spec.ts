@@ -183,6 +183,7 @@ it('keeps relation direction across authorized carriers, without joining a stale
       undefined, undefined, grants)?.note.content ?? [])
   }
   expect.soft(revision()).toContain('possible correction: 1.1 → 2.1')
+  expect(revision()).toContain('latest applicable value')
   expect(revision(91)).not.toContain('possible correction')
   expect(notice?.matches(view)).toBe(true)
   allowed = false
@@ -194,7 +195,7 @@ it('reviews only supported combinations and checks exact, compatible operands wi
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const session = new SessionStore(ctx).create(SessionId('checked-combination'))
-  function review(left: string, right: string, kind: string, pending: string[] = [], assistant = false) {
+  function review(left: string, right: string, kind: string, pending: string[] = [], assistant = false, incomplete = false) {
     const rows = [left, right].map((content, i) => {
       const source = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: content }] })
       const event = assistant && i === 1
@@ -208,7 +209,8 @@ it('reviews only supported combinations and checks exact, compatible operands wi
     const ids = rows.map(r => r.id)
     const message = createUserMessage({ source: { kind: 'continuum-memory', form: 'recall', version: 1, recordIds: ids },
       content: [{ type: 'text', text: renderMemoryWorkingSet('', rows).text }] })
-    const selection = { message, rows, links: [{ target: 0, kind, ids }], targets: [{ text: 'Check', purposes: ['collection'] }],
+    const links = [{ target: 0, kind, ids }, ...incomplete ? [{ target: 0, kind: 'range-incomplete', ids: [] }] : []]
+    const selection = { message, rows, links, targets: [{ text: 'Check', purposes: ['collection'] }],
       collections: [{ target: 0, matched: ids, pending }],
       conditions: [{ target: 0, name: 'completed events and scope', state: 'supported' as const, ids, supplied: false },
         { target: 0, name: 'paired basis', state: 'supported' as const, ids, bases: [ids], supplied: false }] }
@@ -219,6 +221,7 @@ it('reviews only supported combinations and checks exact, compatible operands wi
   expect.soft(review('0.1 kg', '0.2 kg', 'add')).toContain('0.3 kg')
   expect.soft(review('1.2 kg', '0.2 kg', 'split')).toContain('1 kg')
   expect.soft(review('2028-02-28', '2028-03-01', 'interval')).toContain('2 calendar days')
+  expect(review('0.1 kg', '0.2 kg', 'add', [], false, true)).toContain('search range incomplete')
   const partial = review('0.1 kg', '0.2 kg', 'add', ['unit1'])
   expect.soft(partial).toContain('membership unconfirmed')
   expect.soft(partial).not.toContain('add:')
@@ -347,6 +350,9 @@ it('keeps missing conditions distinct from denials and checks complementary inpu
   expect.soft(note).toContain('unverified here: target amount')
   expect.soft(note).toContain('Lead with the best-supported conclusion')
   expect.soft(note).not.toContain('explicit denial')
+  const assumed = amount([current, { ...target, supplied: true, ids: [] }])
+  expect(assumed).toContain('unverified here: target amount')
+  expect(assumed).not.toContain('shortfall')
   expect.soft(amount([gap, target, current])).not.toContain('unverified here: target amount')
   const denied = paired('No deliveries.', 'Another topic.', 'Were there any deliveries?', '', ['fact'],
     [{ ...current, name: 'reported activity', state: 'negative' }])
@@ -482,7 +488,7 @@ class Adapter extends MockAdapter {
   }
 }
 
-async function load(mode: 'active' | 'off' | 'no-space' | 'failed' | 'review') {
+async function load(mode: 'active' | 'off' | 'no-space' | 'failed' | 'review' | 'shared') {
   const enabled = mode !== 'off'
   const root = await mkdtemp(join(tmpdir(), 'evidence-use-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -495,8 +501,9 @@ async function load(mode: 'active' | 'off' | 'no-space' | 'failed' | 'review') {
     { id: 'jev', name: 'cordis:jev', config: { endpoint: 'http://127.0.0.1:1', model: 'fixture' } },
     { id: 'memory', name: 'cordis:memory', config: {
       enabled: true, mode: 'active', admission: mode === 'review' ? 'user-message' : 'explicit', scopes: ['workspace'], evidenceUse: enabled,
-      evidencePlan: { mode: 'active', groupedEvidence: mode === 'review' }, historyRetainTokens: mode === 'no-space' ? 1 : 2048,
-      workContext: { mode: 'active', maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: false },
+      evidencePlan: { mode: 'active', groupedEvidence: mode === 'review' }, historyRetainTokens: mode === 'no-space' ? 1 : mode === 'shared' ? 100 : 2048,
+      workContext: { mode: 'active', maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: false,
+        ...(mode === 'shared' ? { turnMemory: { mode: 'active', root: join(root, 'journal') } } : {}) },
     } },
   ]))
   const ctx = await boot('test', path, [], (context) => {
@@ -605,4 +612,21 @@ it.each(['active', 'off', 'no-space', 'failed'] as const)('keeps call results an
     expect(projection?.type).toBe('continuum/history-projection')
     if (projection?.type === 'continuum/history-projection') expect(projection.data.omittedCount).toBeGreaterThanOrEqual(0)
   }
+})
+
+it('charges the evidence notice before adding a task note to the same allowance', async () => {
+  const { ctx, recorder } = await load('shared')
+  ctx.tools.register(defineContentToolFixture({ name: 'sample', description: 'Read.', parameters: {},
+    async execute() { return [{ type: 'text', text: '32' }] },
+  }))
+  const adapter = new Adapter([toolCallResponse('a', 'sample', {}), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('shared-allowance')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  ctx.continuumMemory.registerWorkAuthority?.({ verify: () => ({ facts: ['Calibrated.'], basis: 'Report' }) })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const notes = adapter.requests[1]!.messages.filter(m => m.source?.kind === 'continuum-work')
+  expect(notes.map(m => m.source?.kind === 'continuum-work' && m.source.summary)).toEqual(['Evidence references'])
 })

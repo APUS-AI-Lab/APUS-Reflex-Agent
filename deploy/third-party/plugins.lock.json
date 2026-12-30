@@ -1,0 +1,16 @@
+{
+  "dsh-code-ui": {
+    "repository": "https://github.com/Hades-Z/dsh-code-ui",
+    "version": "1.6.7-folder.1",
+    "revision": "c7fa244a145aaecc3feb3145562dc38ac5c108a6",
+    "archiveSha256": "9203fa59f7b07613ac265c6e45a2f45b85976b463ccfb39dde0dcc3cbf1ca307",
+    "sha256": "7bfe6765e0328d8e0c7fc0a656313504f6e61442315f5b7130743ce5fa333c82"
+  },
+  "dsh-remote": {
+    "repository": "https://github.com/flymysql/dsh-remote",
+    "version": "2.6.0",
+    "revision": "f397fc687b4fb70d1312a01df397ba339fefe7b5",
+    "archiveSha256": "b105d6653f6e62179236db0dba23199fefcd2597a72730a60546596b55c84715",
+    "sha256": "321f96601e4c3c6274b8ade360cf5ae2f8953bf9a142550386fe8fdc65db2710"
+  }
+}

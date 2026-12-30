@@ -292,3 +292,12 @@ it.each([
     }
   }
 })
+
+it('redirects a stalled search without granting another lookup or denying a new lead', async () => {
+  const h = await answer([search(1), search(2), textResponse('Done.')], 'granted', [grant(2, 2), grant(2, 2)], [], 'history_search', true)
+  expect(JSON.stringify(h.requests[0])).not.toContain('Change the search direction')
+  expect(JSON.stringify(h.requests[1])).toContain('Change the search direction')
+  expect(h.calls).toBe(2)
+  expect(h.requests[2]?.tools ?? []).toHaveLength(0)
+  expect(JSON.stringify(h.requests[2])).not.toContain('Change the search direction')
+})

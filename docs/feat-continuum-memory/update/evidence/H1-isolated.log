@@ -1,0 +1,28 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+test: warning: 1 entry did not activate
+continuum-jev (cordis:relevance): TypeError: active Continuum recall requires selection: 'threshold'
+    at assertStrictActiveSelection (/home/Project/Harness/APUS-Reflex-Agent/packages/experimental/continuum-jev/src/index.ts:939:11)
+    at new ContinuumJevPlugin (/home/Project/Harness/APUS-Reflex-Agent/packages/experimental/continuum-jev/src/index.ts:395:5)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:253:30)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/continuum-active-config-YQ7A52/#continuum-jev
+    at file:///tmp/continuum-active-config-YQ7A52/#include
+test: warning: 1 entry did not activate
+continuum-jev (cordis:relevance): TypeError: active Continuum recall requires selection: 'threshold'
+    at assertStrictActiveSelection (/home/Project/Harness/APUS-Reflex-Agent/packages/experimental/continuum-jev/src/index.ts:939:11)
+    at new ContinuumJevPlugin (/home/Project/Harness/APUS-Reflex-Agent/packages/experimental/continuum-jev/src/index.ts:395:5)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:253:30)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/continuum-active-config-mp5qcP/#continuum-jev
+    at file:///tmp/continuum-active-config-mp5qcP/#include
+
+ Test Files  31 passed | 1 skipped (32)
+      Tests  496 passed | 1 skipped (497)
+   Start at  15:36:50
+   Duration  12.14s (transform 47.47s, setup 8.51s, import 55.45s, tests 11.69s, environment 4ms)
+

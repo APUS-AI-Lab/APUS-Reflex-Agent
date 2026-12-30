@@ -9,6 +9,7 @@ import { integrateWork, type Fusion, type TaskOverview } from './work-integratio
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ScopedDirective } from './work-memory.ts'
 import type { TurnMemory } from './work-chain.ts'
+import { evidenceTerms } from './evidence-recall.ts'
 import { messageText } from './memory-sources.ts'
 
 /** A missing, partial, stale or ambiguous ballot is never permission to join a task.
@@ -20,7 +21,7 @@ export async function matchTask(input: {
   turn: number
   message: UserMessage
   signal: AbortSignal
-  tasks: readonly TaskOverview[]
+  tasks: readonly Pick<TaskOverview, 'taskId' | 'currentObjectives' | 'status' | 'latestTurn'>[]
   selector: ContinuumMemorySelector
   history: ContinuumRequestHistory
   current: () => boolean
@@ -29,9 +30,28 @@ export async function matchTask(input: {
 }): Promise<string | undefined> {
   const { agent, turn, message, signal, selector, history, current } = input
   const query = messageText(message.content)
-  if (!query.trim() || !input.tasks.length || input.tasks.length > input.maxRefs || !current()) return
-  const rows = input.tasks.map(t => ({ ids: [t.taskId], text: t.currentObjectives.join('\n') }))
-  if (rows.some(row => !row.text) || Buffer.byteLength(JSON.stringify({ query, rows })) > input.maxBytes) return
+  if (!query.trim() || !input.tasks.length || !current()) return
+  const terms = new Set(evidenceTerms(query))
+  const ranked = input.tasks.flatMap((task) => {
+    const text = task.currentObjectives.join('\n')
+    if (!text.trim()) return []
+    const score = evidenceTerms(text).filter(term => terms.has(term)).length
+    if (!score && (task.status === 'archived' || task.status === 'cancelled' || task.status === 'completed')) return []
+    return [{ task, text, score }]
+  }).sort((a, b) => b.score - a.score || b.task.latestTurn - a.task.latestTurn)
+  const rows: { ids: string[]; text: string }[] = []
+  let room = input.maxBytes - Buffer.byteLength(JSON.stringify({ query, rows }))
+  for (const { task, text, score } of ranked) {
+    const row = { ids: [task.taskId], text }
+    const cost = Buffer.byteLength(JSON.stringify(row)) + Number(rows.length > 0)
+    if (rows.length >= input.maxRefs || cost > room) {
+      if (score && score === ranked[0]?.score) return
+      continue
+    }
+    rows.push(row)
+    room -= cost
+  }
+  if (!rows.length) return
   const plan = { turn, step: 1, current, groups: rows.map(row => ({ ids: row.ids, priority: 1 })) }
   const answer = await selector.judgeWork?.(agent, {
     lane: 'goal', rows, query, owner: selector, revision: String(turn), current,
@@ -137,7 +157,14 @@ export async function relateWork(input: {
  */
 export function selectWork(turns: readonly TurnMemory[], maxBytes: number, recent: number, fusions: readonly Fusion[],
   owner: SessionId, directives: readonly ScopedDirective[],
-  delivery?: { prior: TurnMemory['summary'] | undefined; visible: readonly Message[]; originals: ReadonlyMap<number, string> }): string | undefined {
+  delivery?: {
+    prior: TurnMemory['summary'] | undefined
+    previousStep?: TurnMemory['summary'] | undefined
+    revisit?: boolean
+    visible: readonly Message[]
+    originals: ReadonlyMap<number, string>
+    sources: ReadonlyMap<number, string>
+  }): string | undefined {
   const current = turns.at(-1)
   if (!current?.summary.requirements.length) return
   const rows: string[] = []
@@ -160,18 +187,20 @@ export function selectWork(turns: readonly TurnMemory[], maxBytes: number, recen
     acceptance: task.acceptance, decisions: task.decisions,
     currentObjectives: task.firstTurn < current.turn || task.changes.length ? task.currentObjectives : [] }
   if (delivery) {
+    const retired = new Set(turns.flatMap(t => t.corrections?.map(c => `${t.taskId}:${c.turn}:${c.index}`) ?? []))
     const transient = new Set(['nextActions', 'ongoing', 'pending', 'openIssues', 'blockers', 'approach'])
     turns = turns.map((turn) => {
       const summary = { ...turn.summary, receipts: new Array<string>() }
-      const prior = delivery.prior
       for (const field of Object.keys(summary) as (keyof typeof summary)[]) {
-        if (field === 'resolvedIssues' || (turn !== current && transient.has(field))) summary[field] = []
+        if (field === 'superseded' || field === 'resolvedIssues' || (turn !== current && transient.has(field))) summary[field] = []
+        const prior = transient.has(field) ? delivery.previousStep ?? delivery.prior : delivery.prior
+        if (delivery.revisit && field === 'interpretations') continue
         if (turn === current && prior && field !== 'requirements') {
           const previous = prior[field]
           summary[field] = summary[field].filter((text, i) => i >= previous.length && !transient.has(field) || !previous.includes(text))
         }
       }
-      if (turn === current && summary.interpretations.length) {
+      if ((turn === current || current.notePolicy === 2) && summary.interpretations.length) {
         const visible = new Map<string, string>()
         for (const m of delivery.visible) {
           if (m.role === 'tool' && !m.isError || m.source.kind === 'user' || m.source.kind === 'continuum-memory') {
@@ -180,21 +209,40 @@ export function selectWork(turns: readonly TurnMemory[], maxBytes: number, recen
         }
         const offset = turn.summary.interpretations.length - summary.interpretations.length
         summary.interpretations = summary.interpretations.flatMap((text, index) => {
-          const original = delivery.originals.get(offset + index)
+          const slot = offset + index
+          if (retired.has(`${turn.taskId}:${turn.turn}:${slot}`)) return []
+          if (turn.summary.superseded.includes(text) && slot === turn.summary.interpretations.indexOf(text)) return []
+          const original = turn === current ? delivery.originals.get(slot) : undefined
           const body = original && visible.get(original)
           const reading = identity(text)
-          const links = turn.relations?.filter(row => row.reading === reading && visible.has(row.source)
+          const rechecked = turn === current ? [] : current.relations?.filter(r => r.priorTurn === turn.turn) ?? []
+          const applicable = [...turn.relations ?? [], ...rechecked]
+          const links = applicable.filter(row => (row.priorTurn === undefined || row.priorTurn === turn.turn)
+            && row.reading === reading && visible.has(row.source)
             && identity(visible.get(row.source) ?? '') === row.digest)
-          const rest = body && !links?.some(row => row.kind === 'conflict' || row.kind === 'distinct')
+          const rest = body && !links.some(row => row.kind === 'conflict' || row.kind === 'distinct')
             ? uncoveredReading(text, body) : text
           if (!rest) return []
-          if (links?.length && rest === text) {
-            const insert = Math.max(0, delivery.visible.findLastIndex(m => m.source.kind === 'user'))
-            const refs = links.map((row) => {
-              const i = delivery.visible.findIndex(m => m.id === row.source)
-              return `${row.kind}: message ${i + (i >= insert ? 2 : 1)}`
-            })
+          const binding = turn.readingSources?.find(row => row.index === slot)
+          const sourceIds = binding?.events.map(seq => delivery.sources.get(seq)) ?? []
+          if (delivery.revisit && turn === current && slot < (delivery.prior?.interpretations.length ?? 0)
+            && (!sourceIds.length || sourceIds.every(Boolean))) return []
+          const insert = Math.max(0, delivery.visible.findLastIndex(m => m.source.kind === 'user'))
+          const numberOf = (id: string) => {
+            const i = delivery.visible.findIndex(m => m.id === id)
+            return i + (i >= insert ? 2 : 1)
+          }
+          if (current.notePolicy === 2 && (!sourceIds.length || sourceIds.some(id => !id))) {
+            const conflicts = links.filter(row => row.kind === 'conflict').map(row => `conflict: message ${numberOf(row.source)}`)
+            return [`${rest} [source not in view; unverified]${conflicts.length ? ` [${conflicts.join('; ')}]` : ''}`]
+          }
+          if (links.length && rest === text) {
+            const refs = links.map(row => `${row.kind}: message ${numberOf(row.source)}`)
             return [`${text} [relations: ${refs.join('; ')}]`]
+          }
+          if (current.notePolicy === 2 && sourceIds.length) {
+            const positions = sourceIds.flatMap(id => id ? [numberOf(id)] : [])
+            return [`${rest} [observations: ${positions.join(', ')}]`]
           }
           return [rest]
         })

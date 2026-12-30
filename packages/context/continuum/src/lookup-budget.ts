@@ -303,6 +303,11 @@ export function installLookupBudget(
       name: 'continuum:count-check', text: window.countCheck, interpolate: false as const,
     }] : result.sections
     if (!window.recovery && !window.final && !exhausted(agent.session, window)) {
+      if (planned && window.canRecover && canRead() && window.misses > 0) {
+        return { ...result, sections: [...sections, { name: 'continuum:lookup-gap', interpolate: false,
+          text: 'Change the search direction only if a missing fact matters. Try the other endpoint, an earlier name or a related action. '
+            + 'Read a matching original instead of repeating the same search. If no new lead exists, answer with the remaining uncertainty.' }] }
+      }
       return sections === result.sections ? result : { ...result, sections }
     }
     window.final = true

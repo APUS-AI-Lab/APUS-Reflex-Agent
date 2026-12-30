@@ -29,13 +29,20 @@ export interface EvidenceBatch {
   readonly related?: readonly { row: MemoryCandidate; receipt: string }[]
 }
 
+const coverageHints = new Map([
+  ['range-incomplete', 'search range incomplete; verify scope before claiming a total or absence'],
+  ['delivery-incomplete', 'some selected sources are missing from this view'],
+  ['classification-incomplete', 'source roles partly unverified; check the original evidence'],
+  ['context-incomplete', 'some surrounding context was omitted; check attribution'],
+])
+
 /** Normalize only the groups already accepted by the selector, including receipts predating optional group metadata.
  * @param facts - Per-goal evidence at the handoff, not the candidate pool.
  * @param joints - Confirmed, complete witness sets from the original decision.
  * @returns The advisory inputs shared by the initial page and its continuation grants.
  */
 export function evidenceJudgement(facts: Omit<EvidenceBatch, 'rows'>, joints: readonly MemoryAnnotation[]) {
-  const links = facts.links.filter(item => relations.has(item.kind) && !item.group)
+  const links = facts.links.filter(item => !item.group && (relations.has(item.kind) || (!item.ids.length && coverageHints.has(item.kind))))
   for (const { group, ids, target } of joints) {
     if (ids.length < 2 || new Set(ids).size !== ids.length) continue
     for (const point of group?.goals ?? [target]) {
@@ -519,6 +526,8 @@ function goalReferences(deliveries: Delivery[], input: Message | undefined, limi
       return goals.get(key)
     }
     for (const { target, kind, ids } of batch.links) {
+      const warning = !ids.length && coverageHints.get(kind)
+      if (warning) { targetOf(target)?.hints.add(warning); continue }
       const group = kind === 'joint'
       if (!relations.has(kind) && !group) continue
       const item = targetOf(target)
@@ -574,7 +583,10 @@ function goalReferences(deliveries: Delivery[], input: Message | undefined, limi
     for (const { condition, bases } of conditions) {
       for (const base of bases) base.forEach(noteRole)
       const complete = bases.filter(base => base.every(eligible))
-      if (condition.state === 'unknown' || condition.state === 'incomplete' || (!complete.length && !condition.supplied)) {
+      if (condition.supplied && !complete.length) {
+        hints.add(`${condition.name}: request premise only; check the exact actor, role, place and event before treating it as history`)
+      }
+      if (condition.state === 'unknown' || condition.state === 'incomplete' || !complete.length) {
         gaps.set(condition.name, condition)
         continue
       }
@@ -908,6 +920,10 @@ export function evidenceNotice(session: Session, view: readonly Message[], event
     if (deliveries.some(d => d.batch.targets.some(t => t.purposes.includes('collection')))) {
       guide.push('Check distinct members and scope, not just the expected count. A subtotal is not a complete result.')
     }
+  }
+  if (order.size || deliveries.some(d => d.batch.links.some(link => link.kind === 'effective'))) {
+    guide.push('For current state use the latest applicable value for the same subject and attribute, including indirect updates. '
+      + 'For a past date use the value then in force. A later report alone does not establish a new event or correction.')
   }
   if (reviewAction || timeline.resources.size || deliveries.some(d => d.batch.targets.some(t => t.purposes.includes('preference')))) {
     guide.push('Use applicable prior resources or preferences; verify access and applicability before acting.'

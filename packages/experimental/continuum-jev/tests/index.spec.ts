@@ -130,6 +130,15 @@ describe('bounded recall decisions', () => {
     expect(h.provider.calls).toHaveLength(2)
   })
 
+  it('judges summary timing without classifying evidence as a task instruction', async () => {
+    const h = await budgetFixture(1)
+    const answer = await h.selector.judgeWork?.(h.agent, { ...h.auth, lane: 'summary', revision: 'sample',
+      rows: [{ ids: ['reading'], text: 'Correction after calibration.' }] }, h.signal)
+    expect(answer?.evidence.labels).toEqual([['summarize']])
+    expect(h.provider.calls[0]?.questions.work?.instructions).toContain('summary')
+    expect(h.provider.calls).toHaveLength(1)
+  })
+
   it('compares each interpretation only with its paired evidence, including distinct events', async () => {
     const h = await budgetFixture(1)
     h.responses.g1_complement = 'yes'
@@ -388,6 +397,26 @@ describe('bounded recall decisions', () => {
     h.agent.session.append('turn/start', { turn: 2 })
     expect((await h.ask({ maxRefs: range }))?.recallChoices).toEqual({ maxRefs: 'default' })
     expect(h.provider.calls).toHaveLength(2)
+  })
+
+  it('isolates a ranking timeout to its step and requires a fresh request without refunding the question', async () => {
+    const h = await budgetFixture(12, 'active', 32768, false, { maxRecallQuestions: 10, selection: 'rank', evidenceSelection: true })
+    const session = h.agent.session
+    session.append('turn/start', { turn: 1 })
+    const provider = h.ctx.get('jev')!
+    const decide = vi.spyOn(provider, 'decide').mockImplementation(async request => ({
+      kind: 'unknown', spec: h.provider.resolve(request), failure: { code: 'timeout', message: 'Deadline exceeded' },
+    }))
+    const ask = (query: string) => h.selector.select(h.agent, { ...input, query, evidencePlan: true }, h.signal)
+    expect((await ask('First observation')).failure).toBe('timeout')
+    expect(h.selector.recallPaused?.(h.agent)).toBe(true)
+    await ask('Another observation')
+    expect(decide).toHaveBeenCalledTimes(1)
+    session.append('step/end', { turn: 1, step: 1 })
+    await ask('First observation')
+    expect(decide).toHaveBeenCalledTimes(1)
+    await ask('Another observation')
+    expect(decide).toHaveBeenCalledTimes(2)
   })
 
   it.each(['budget', 'work', 'recall'])('does not dispatch another batch after a %s service failure', async (stage) => {
@@ -1138,6 +1167,45 @@ describe('Continuum coverage-preserving relevance', () => {
       }
       if (scenario === 'failure') expect(result.failure).toBeDefined()
       if (scenario === 'keep') expect(result.evaluation.questionBindings).toContainEqual({ key: 'review_m0', stage: 'relevance', candidateId: 'a' })
+    })
+
+  it.each(['first-pass', 'exclude', 'drop', 'unrelated', 'resolved', 'budget', 'denied', 'weak', 'timeout'])(
+    'checks a missing premise against an independently kept observation without displacing it (%s)', async (scenario) => {
+      const provider = fake()
+      const query = 'Compare the calibrated position with the original position.'
+      const candidates = [
+        { ...first, sourceIdentity: 'left', revision: 1, role: 'user' as const, excerpt: 'Fixture N was calibrated to 8 mm.',
+          origin: { group: 'run', position: 1 } },
+        { ...second, sourceIdentity: 'right', revision: 1, role: 'user' as const, excerpt: 'Fixture N initially measured 6 mm.',
+          origin: { group: scenario === 'unrelated' ? 'other' : 'run', position: 2 } },
+      ]
+      provider.decide = async (request) => {
+        provider.calls.push(request)
+        const answers: Record<string, JevResponse['answers'][string]> = {}
+        for (const [key, question] of Object.entries(request.questions)) {
+          if (key.startsWith('gap_') && scenario === 'timeout') {
+            return { kind: 'unknown', spec: provider.resolve(request), failure: { code: 'timeout', message: 'Timeout' } }
+          }
+          if (question.type !== 'choice') { answers[key] = { type: 'noul', noul: 0.01 }; continue }
+          const choice = key === 'm0' ? 'keep' : key === 'm1' ? (scenario === 'drop' ? 'drop' : 'exclude')
+            : key.startsWith('gap_') && scenario !== 'denied' ? 'keep' : 'drop'
+          const options = Object.keys(question.criteria)
+          const confidence = scenario === 'weak' && key.startsWith('gap_') ? 0.55 : 0.95
+          answers[key] = { type: 'choice', choice, confidence,
+            probabilities: Object.fromEntries(options.map(k => [k, k === choice ? confidence : (1 - confidence) / (options.length - 1)])) }
+        }
+        return { kind: 'ok', spec: provider.resolve(request), response: { model: 'fake-model', answers } }
+      }
+      const result = await selectContinuumMemory(provider, { ...activeConfig, selection: 'rank', evidenceSelection: true,
+        minRelevance: 0.7, maxRecallQuestions: scenario === 'budget' ? 2 : 32 }, {
+        query, targets: [{ text: query, purposes: ['compare'] }], candidates, evidencePlan: true, groupedEvidence: true,
+        groupLimit: 0, retentionLimit: 4, needs: scenario === 'first-pass' ? [] : [{ target: 0, name: 'initial position', ids: [], supplied: false,
+          state: scenario === 'resolved' ? 'supported' : 'unknown' }],
+      })
+      const checks = provider.calls.filter(r => r.questions.gap_m1_m0)
+      expect(checks).toHaveLength(['budget', 'resolved', 'unrelated'].includes(scenario) ? 0 : 1)
+      expect(result.selectedIds).toEqual(['first-pass', 'exclude', 'drop'].includes(scenario) ? ['a', 'b'] : ['a'])
+      if (scenario === 'timeout') expect(result.failure).toBe('timeout')
     })
 
   it('does not attach an unrelated neighbor to a fact-only keep/drop question', async () => {

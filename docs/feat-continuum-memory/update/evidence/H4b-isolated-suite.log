@@ -1,0 +1,58 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/context/continuum/tests/live-compaction-admission.spec.ts (2 tests | 2 failed) 42ms
+     × has a Reflex endpoint and key configured 10ms
+     × writes, indexes and recalls a compacted fact 30ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/context/continuum/tests/live-compaction-admission.spec.ts > live compaction admission through the Reflex endpoint > has a Reflex endpoint and key configured
+AssertionError: 缺少 JEV_ENDPOINT, JEV_API_KEY：这份验证必须接真实端点运行: expected [ 'JEV_ENDPOINT', 'JEV_API_KEY' ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   "JEV_ENDPOINT",
++   "JEV_API_KEY",
++ ]
+
+ ❯ packages/context/continuum/tests/live-compaction-admission.spec.ts:81:63
+     79| describe('live compaction admission through the Reflex endpoint', () =…
+     80|   it('has a Reflex endpoint and key configured', () => {
+     81|     expect(missing, `缺少 ${missing.join(', ')}：这份验证必须接真实端点运行`).toEqual(…
+       |                                                               ^
+     82|   })
+     83|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |thread-safe| packages/context/continuum/tests/live-compaction-admission.spec.ts > live compaction admission through the Reflex endpoint > writes, indexes and recalls a compacted fact
+Error: Jev requires both an endpoint and a model
+ ❯ providerIdentity packages/experimental/apus-dsh-jev-plugin/src/index.ts:112:34
+    110|   const model = config.model.get().trim()
+    111|   if (!endpoint && !model) return undefined
+    112|   if (!endpoint || !model) throw new Error('Jev requires both an endpo…
+       |                                  ^
+    113|   return { endpoint: normalizeJevEndpoint(endpoint), model }
+    114| }
+ ❯ Jev.configuredProvider packages/experimental/apus-dsh-jev-plugin/src/index.ts:163:24
+ ❯ new Jev packages/experimental/apus-dsh-jev-plugin/src/index.ts:177:10
+ ❯ Fiber.execute vendor/cordis/src/fiber.ts:253:30
+ ❯ vendor/cordis/src/fiber.ts:366:45
+ ❯ Proxy.RegistryService.plugin scripts/test-invariants.ts:82:32
+ ❯ packages/context/continuum/tests/live-compaction-admission.spec.ts:108:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed | 47 passed | 1 skipped (49)
+      Tests  2 failed | 532 passed | 1 skipped (535)
+   Start at  15:26:49
+   Duration  13.65s (transform 89.53s, setup 15.69s, import 115.54s, tests 19.30s, environment 6ms)
+

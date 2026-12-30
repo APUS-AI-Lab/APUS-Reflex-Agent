@@ -26,6 +26,35 @@ function fact(event: DispatchFact | undefined, type: string, sessionId: SessionI
     ? { ...data } : undefined
 }
 
+/** Find the most recent settled work delivery in this turn. A preview is not delivery.
+ * @param session - Exact owner of the dispatch and response.
+ * @param events - Committed prefix available for this request.
+ * @param turn - Active user turn.
+ * @param step - Exclusive upper bound, also used during reconstruction.
+ * @returns The last confirmed work revision, if any.
+ */
+export function deliveredWorkRevision(session: Session, events: readonly SessionEvent[], turn: number, step: number) {
+  for (let i = events.length - 1; i >= session.inheritedEventCount; i--) {
+    const event = events[i]
+    if (event?.type === 'turn/start' && event.data.turn === turn) break
+    const settled = fact(event, 'llm/dispatch-settled', session.id)
+    if (!settled || !offset(settled.dispatchSeq) || !offset(settled.settlementSeq)
+      || settled.dispatchSeq >= settled.settlementSeq || settled.settlementSeq >= i) continue
+    const call = fact(events[settled.dispatchSeq], 'llm/dispatch', session.id)
+    const reply = events[settled.settlementSeq]
+    if (!call || !offset(call.prefixEnd) || call.prefixEnd >= settled.dispatchSeq || call.turn !== turn
+      || reply?.type !== 'assistant/message' || reply.data.interrupted || !reply.data.message.content.length
+      || reply.data.prefixEnd !== call.prefixEnd || reply.data.turn !== turn || reply.data.step !== call.step
+      || reply.data.step >= step) continue
+    const projection = events[call.prefixEnd]
+    if (projection?.type !== 'continuum/history-projection') continue
+    const { workInput, retainedMessageIds, retainedCount, work } = projection.data
+    if (workInput && projection.data.turn === turn && projection.data.step === call.step && work?.phase !== 'prepared'
+      && retainedCount === retainedMessageIds.length && new Set(retainedMessageIds).size === retainedCount
+      && retainedMessageIds.includes(`work-${workInput.digest}`)) return workInput.revision
+  }
+}
+
 function snapshotReceipt(event: DispatchFact | undefined) {
   if (event?.type !== 'debug/history-replay') return
   const { receipt } = event.data as { receipt?: { sessionId?: SessionId; snapshotId?: string; canPrompt?: boolean } }

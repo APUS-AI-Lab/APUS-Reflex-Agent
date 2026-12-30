@@ -51,7 +51,12 @@ function uniqueInputs(messages: readonly Message[]): readonly Message[] {
     if (!first) throw new Error('Missing request message')
     const ids = first.role === 'assistant' ? toolCallIds(first) : []
     const unit = messages.slice(i, i + 1 + ids.length)
-    if (ids.length && !isCompleteToolGroup(unit)) return messages
+    if (ids.length && !isCompleteToolGroup(unit)) {
+      // Do not join receipts across a gap or abandon unrelated identity checks.
+      i++
+      while (messages[i]?.role === 'tool') i++
+      continue
+    }
     i += unit.length
     const prior = seen.get(first.id)
     if (prior && isDeepStrictEqual(prior, unit)) continue
@@ -145,13 +150,16 @@ function lookupEvidence(group: readonly Message[]): boolean {
       && result.content.some(block => block.type === 'text' && block.text.trim()))
 }
 
-/** Only identical, successful, read-only history calls can replace one another as an entire pair. */
-function historyPairKey(group: readonly Message[]): string | undefined {
+/** Only identical, successful, read-only history calls can replace one another as an entire pair.
+ * @param group - One native assistant call followed by its paired result.
+ * @returns A stable content key, or nothing for incomplete or non-lookup operations.
+ */
+export function historyPairKey(group: readonly Message[]): string | undefined {
   const [assistant, result] = group
   if (group.length !== 2 || assistant?.role !== 'assistant' || assistant.content.length !== 1
     || result?.role !== 'tool' || result.isError || !result.content.every(block => block.type === 'text')) return undefined
   const call = assistant.content[0]
-  if (call?.type !== 'tool-call' || !isLookup(call.name)) return undefined
+  if (call?.type !== 'tool-call' || call.id !== result.toolCallId || !isLookup(call.name)) return undefined
   return JSON.stringify([call.name, call.arguments, result.content])
 }
 
@@ -1429,7 +1437,7 @@ export class ContinuumRequestHistory extends RequestHistory {
         // Reuse the native work selector for eligibility only. It cannot replace a history or recall decision.
         const offered = this.select(session, nativeSurface, position, false, undefined, pending, 'work')
         view = this.addWork(session, nativeSurface, view, offered, active, additions, remaining)
-        if (record && this.config.evidenceUse) for (const m of view) {
+        if (record) for (const m of view) {
           if (!present.has(m.id)) remaining -= this.meter?.estimateMessage(m) ?? estimateMessage(m)
         }
       }
@@ -1441,6 +1449,8 @@ export class ContinuumRequestHistory extends RequestHistory {
     const retained = view.length
     if (this.config.evidenceUse && independent && recentPlan && historyAllowed && !capture && pass === 'delivery') {
       view = this.withEvidence(session, nativeSurface, view, recentPlan, remaining)
+      const added = view[retained]
+      if (added) remaining -= this.meter?.estimateMessage(added) ?? estimateMessage(added)
     }
     // The route's window is the one this dispatch just recorded; absent means the fit check cannot run.
     const capacityStatus = session.requestContext()?.contextWindow === undefined ? 'unknown' as const : undefined

@@ -1,0 +1,55 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:45:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-bESpRm/#monitor
+    at file:///tmp/dsh-monitor-loader-bESpRm/#include
+native-monitor-test: warning: 1 entry did not activate
+monitor (cordis:monitor): Error: AutoEval events endpoint is not approved
+    at new AutoEvalHttpSink (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/http.ts:33:13)
+    at Object.apply [as callback] (/home/Project/Harness/APUS-Reflex-Agent/packages/session/session-telemetry-autoeval/src/mount.ts:45:16)
+    at Fiber.execute (/home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:259:28)
+    at /home/Project/Harness/APUS-Reflex-Agent/vendor/cordis/src/fiber.ts:366:45
+    at file:///tmp/dsh-monitor-loader-s5dOP5/#monitor
+    at file:///tmp/dsh-monitor-loader-s5dOP5/#include
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts (5 tests | 1 failed) 1602ms
+   × mounts an approved native monitor and recovers delivery (terminal enqueue interrupted: true) 1160ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts > mounts an approved native monitor and recovers delivery (terminal enqueue interrupted: true)
+AssertionError: expected undefined to match object { phase: 'closed', acceptedThrough: 4 }
+
+- Expected:
+{
+  "acceptedThrough": 4,
+  "phase": "closed",
+}
+
++ Received:
+undefined
+
+ ❯ packages/session/session-telemetry-autoeval/tests/loader.spec.ts:147:71
+    145|     ctx = await load(true)
+    146|     const recovered = ctx.get('sessionNativeMonitor') as AutoEvalMonit…
+    147|     await vi.waitFor(() => { expect(recovered?.status('restart-run')).…
+       |                                                                       ^
+    148|     expect(ctx.sessions.list()).toEqual([])
+    149|     const restartedReports = reports.filter(item => typeof item === 'o…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 4 passed (5)
+   Start at  00:49:41
+   Duration  3.37s (transform 1.24s, setup 261ms, import 1.36s, tests 1.60s, environment 0ms)
+

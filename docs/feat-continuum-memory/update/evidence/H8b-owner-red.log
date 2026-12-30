@@ -1,0 +1,33 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts (4 tests | 3 failed | 1 skipped) 35ms
+   × declares one opt-in native monitor in deploy/evaluation.patch.yml 24ms
+   × declares one opt-in native monitor in deploy/evaluation-cjoff.patch.yml 4ms
+   × declares one opt-in native monitor in deploy/system3/runtime.patch.yml 4ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts > declares one opt-in native monitor in deploy/evaluation.patch.yml
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts > declares one opt-in native monitor in deploy/evaluation-cjoff.patch.yml
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/loader.spec.ts > declares one opt-in native monitor in deploy/system3/runtime.patch.yml
+AssertionError: the given combination of arguments (undefined and string) is invalid for this assertion. You can use an array, a map, an object, a set, a string, or a weakset instead of a string
+ ❯ packages/session/session-telemetry-autoeval/tests/loader.spec.ts:24:38
+     22|     expect(JSON.stringify(monitors[0])).not.toContain('AUTOEVAL_CALLBA…
+     23|     const previous = patches.find(patch => 'id' in patch && patch.id =…
+     24|     expect(JSON.stringify(previous)).toContain('DSH_MONITOR_EVENT_URL')
+       |                                      ^
+     25|   },
+     26| )
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 1 skipped (4)
+   Start at  18:11:00
+   Duration  2.17s (transform 1.53s, setup 319ms, import 1.67s, tests 35ms, environment 0ms)
+

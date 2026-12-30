@@ -509,6 +509,23 @@ describe('authorized evidence across steps', () => {
       .some(message => message.source.kind === 'continuum-memory')).toBe(false)
   })
 
+  it.each(['keep', 'other', 'weak', 'unjudged', 'missing-anchor'])('delivers only a bound gap review (%s)', async (kind) => {
+    const h = harness({ grouped: true, secondary: 'I paid municipal taxes in March.' })
+    if (!h.other) throw new Error('Missing second source')
+    h.add('other', 'I paid municipal taxes in March.', h.other.seq)
+    h.selector.select = async () => {
+      const ids = ['rent', 'other']
+      const key = kind === 'other' ? 'gap_m1_m7' : 'gap_m1_m0'
+      return { mode: 'active', outcome: 'jev', baselineIds: ids, selectedIds: kind === 'missing-anchor' ? ['other'] : ids,
+        evaluation: { ...thresholdEvidence(ids), policy: { selection: 'rank', minRelevance: 0.7, evidenceSelection: true },
+          unscoredIds: kind === 'unjudged' ? ['other'] : [], batches: [{ response: { answers: {
+            m0: { type: 'choice', choice: 'keep', confidence: 0.95 }, m1: { type: 'choice', choice: 'exclude', confidence: 0.91 },
+          } } }], response: { answers: { [key]: { type: 'choice', choice: 'keep', confidence: kind === 'weak' ? 0.52 : 0.91 } } } } }
+    }
+    h.session.append('step/start', { turn: 1, step: 1 })
+    expect(await h.step(1)).toEqual(kind === 'keep' ? ['rent', 'other'] : kind === 'missing-anchor' ? [] : ['rent'])
+  })
+
   it.each(['overlap', 'inside', 'independent', 'ambiguous', 'condition'])('retains the exact uncovered tax statements: %s', async (kind) => {
     const march = 'March taxes: $21.'
     const april = 'April taxes: $34.'
@@ -540,6 +557,16 @@ describe('authorized evidence across steps', () => {
     expect(body).toContain(`record-content-utf16:[${april.length + 1},${next.length})`)
     const missing = h.session.deriveMessages().filter(m => m.id !== rows[0]?.id)
     expect(h.projection.preview(h.session, missing, { turn: 1, step: 2 }).some(m => m.id === rows[1]?.id)).toBe(false)
+  })
+
+  it('does not repeat a bridge covered by two independently retained quotes', async () => {
+    const lines = ['March property taxes including levy: $21.', 'April taxes: $34.', 'May taxes: $55.', 'June property taxes: $89.']
+    const h = harness({ grouped: true, selected: 3, source: lines.join('\n'), firstQuote: lines.slice(0, 2).join('\n') })
+    h.add('right', lines.slice(2).join('\n'), h.original.seq)
+    h.add('bridge', lines.slice(1, 3).join('\n'), h.original.seq)
+    h.session.append('step/start', { turn: 1, step: 1 })
+    const ids = await h.step(1)
+    expect(ids.sort()).toEqual(['rent', 'right'])
   })
 
   it('combines coverage from both edges without losing the middle tax statement', async () => {
@@ -828,6 +855,21 @@ describe('authorized evidence across steps', () => {
     expect(visible()).toEqual([h.input, h.call, h.answer, call, response])
     h.changeReader()
     expect(visible()).toEqual([h.input])
+  })
+
+  it('keeps a temporary pause from closing the next step or revoking a verified tool result', async () => {
+    const h = await lookupFixture()
+    const direct = h.selector.direct?.bind(h.selector)
+    let paused = true
+    h.selector.recallPaused = () => paused
+    h.selector.direct = async () => undefined
+    await h.step(2)
+    expect((await h.searchAgain()).isError).toBe(true)
+    expect(h.projected()).toEqual([h.input.id, h.call.id, h.answer.id])
+    paused = false
+    h.selector.direct = direct!
+    await h.step(3)
+    expect((await h.search(3)).isError).toBeFalsy()
   })
 
   it('stops new searches on a failed direction without revoking the settled evidence', async () => {

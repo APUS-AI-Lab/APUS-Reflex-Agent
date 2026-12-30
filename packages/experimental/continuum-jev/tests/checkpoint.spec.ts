@@ -343,6 +343,47 @@ describe('prepared-receipt durability checkpoint', () => {
     expect(result.failure).toBe('persistence-unavailable')
   })
 
+  it.each([false, true])('charges native threshold labels by question and checks their readback (corrupt: %s)', async (corrupt) => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('native-classification'))
+    const pages: string[][] = []
+    const jev: ContinuumJev = {
+      ...provider(), sessionScheduling: true, nativeNoulBatch: true, nativeNoulParity: true,
+      providerInfo: () => ({ id: 'fake', model: 'fake-model', endpoint: 'http://localhost' }),
+      fitsNoulBatch: () => true,
+      async scoreNoulBatch(request) {
+        const keys = Object.keys(request.questions)
+        pages.push(keys)
+        const scores = keys.map(id => ({ id, yes: id === 'q0_direct0' ? 0.9 : 0.1, no: id === 'q0_direct0' ? 0.1 : 0.9 }))
+        return { model: request.model, scores, usage: { inputTokens: 28, outputTokens: 0 } }
+      },
+    }
+    ctx.provide('jev', jev as never)
+    ctx.provide('sessionPersistence', { open: async () => ({
+      read: async (offset: number, length: number) => ({
+        events: session.snapshotEvents().slice(offset, offset + length).map(event => corrupt
+          && event.type === 'continuum/memory-decision' && event.data.evaluation?.stage === 'classification'
+          ? { ...event, data: { ...event.data, evaluation: { ...event.data.evaluation, request: null } } } : event),
+      }),
+      [Symbol.asyncDispose]: async () => {},
+    }) } as never)
+    await ctx.plugin(ContinuumJevPlugin, { ...config, evidenceSelection: true, nativeEvidenceClassification: true, maxRecallQuestions: 7 })
+    const select = () => ctx.get('continuumMemorySelector')!.select({ session } as Agent,
+      { ...input, targets: [{ text: input.query, purposes: ['fact'] }] }, new AbortController().signal)
+    const result = await select()
+    expect(result.selectedIds).toEqual(['b'])
+    if (corrupt) {
+      expect(result.evaluation?.classification).toMatchObject({ kind: 'fallback', failure: 'persistence-unavailable' })
+      expect(pages).toEqual([])
+    } else {
+      expect(pages).toEqual([['q0_direct0', 'q0_supplement0', 'q0_condition0', 'q0_counter0', 'q0_background0']])
+      expect(result.evaluation?.annotations).toContainEqual({ target: 0, kind: 'direct', ids: ['b'] })
+      expect((await select()).failure).toBe('question-budget')
+    }
+  })
+
   it('keeps the remaining turn allowance for a smaller search after a local refusal', async () => {
     const ctx = new Context()
     contexts.push(ctx)

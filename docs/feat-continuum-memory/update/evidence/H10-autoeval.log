@@ -1,0 +1,246 @@
+........................................................................ [  5%]
+........................................................................ [ 10%]
+........................................................................ [ 15%]
+........................................................................ [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 31%]
+...................FFFF.F............................................... [ 36%]
+........................................................................ [ 42%]
+........................................................................ [ 47%]
+........................................................................ [ 52%]
+........................................................................ [ 58%]
+........................................................................ [ 63%]
+........................................................................ [ 68%]
+........................................................................ [ 73%]
+........................................................................ [ 79%]
+........................................................................ [ 84%]
+........ss.............................................................. [ 89%]
+........................................................................ [ 95%]
+...................................................................      [100%]
+=================================== FAILURES ===================================
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-events-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f57e00dd400>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1497/test_membench_real_http_chain_0')
+result_first = False, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:287: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-result-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f57e00df590>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1497/test_membench_real_http_chain_1')
+result_first = True, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:287: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-events-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f57e00dfa10>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1497/test_membench_real_http_chain_2')
+result_first = False, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:287: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-result-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f57e00ac4d0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1497/test_membench_real_http_chain_3')
+result_first = True, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+>       pipeline = _load_membench_pipeline()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/benchmarks/test_response_integration.py:287: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/benchmarks/test_response_integration.py:42: in _load_membench_pipeline
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:999: in exec_module
+    ???
+<frozen importlib._bootstrap>:488: in _call_with_frames_removed
+    ???
+../Benchamark/MemBench/pipeline_service.py:21: in <module>
+    from benchmark.env.Membenenv import MemBenchEnv
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from .BaseEnv import BaseEnv
+>   import tiktoken
+E   ModuleNotFoundError: No module named 'tiktoken'
+
+../Benchamark/MemBench/benchmark/env/Membenenv.py:2: ModuleNotFoundError
+_______ test_harbor_callback_waits_for_the_trace_and_confirms_zero_once ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f57e00df4d0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1497/test_harbor_callback_waits_for0')
+
+    def test_harbor_callback_waits_for_the_trace_and_confirms_zero_once(monkeypatch, tmp_path):
+        monkeypatch.syspath_prepend(str(BENCHAMARK))
+        from TerminalBench.pipeline_service import PipelineService  # type: ignore[import-not-found]
+    
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="terminalbench", harness="APUS", model="fixture")
+        results = EvaluationResults(events=sink, state_dir=tmp_path / "hub-state")
+        app = create_app(None, sink=sink, results_store=results, callback_token="hub-token")
+        pending = threading.Event()
+        confirmed = threading.Event()
+        statuses: list[int] = []
+    
+        @app.after_request
+        def capture_receipt(response):
+            if request.path == "/v1/evaluations/harbor-case/results":
+                statuses.append(response.status_code)
+                if response.status_code == 202:
+                    pending.set()
+                elif response.status_code == 200:
+                    confirmed.set()
+            return response
+    
+        data = tmp_path / "fixture"
+        (data / "c1").mkdir(parents=True)
+        (data / "c1" / "task.toml").write_text("[agent]\ntimeout_sec = 60\n", encoding="utf-8")
+        with make_wsgi_server("127.0.0.1", 0, app) as hub_server:
+            hub = f"http://127.0.0.1:{hub_server.server_port}"
+            worker = threading.Thread(target=hub_server.serve_forever)
+            worker.start()
+            try:
+                token = "hub-token"
+                manifest = {
+                    "benchmark": "terminalbench", "evaluation_id": "harbor-case",
+                    "expected_case_ids": ["c1"], "run_user": "offline", "target": "APUS",
+                    "dataset_version": "fixture-v1", "dataset_sha256": "a" * 64,
+                }
+                assert _post(f"{hub}/v1/evaluations", manifest, token)[0] == 202
+                service = PipelineService(
+                    datasets={"fixture": data}, jobs_root=tmp_path / "jobs", api_token="job-token",
+                    backend_urls={"APUS": "http://harness.invalid"}, callback_endpoint=hub,
+                    event_url=f"{hub}/v1/events", results_url=hub,
+                )
+                try:
+                    job = service.register_job({
+                        **manifest, "case_id": "c1", "request_id": "req-c1", "session_id": "sess-c1",
+                    })
+                    official = {"verifier_result": {"rewards": {"reward": 0}}}
+                    service._report_case(
+                        job, completed_result=official, **service.build_result_case(official),
+                        scorer=service.scorer_identity(),
+                    )
+                    assert pending.wait(3)
+                    assert not confirmed.is_set() and langfuse.submitted == []
+                    event = {
+                        **manifest, "protocol_version": "2.0", "case_id": "c1", "model": "fixture",
+                        "harness": "APUS", "source_session_id": "sess-c1:service",
+                        "root_session_id": "sess-c1", "seq": 1, "first_seq": 1, "final": True,
+                        "question": "Fixture task", "event": {
+                            "type": "run/end", "seq": 1, "time": 1_700_000_000_000,
+                            "data": {"status": "succeeded", "final_response": "done"},
+                        },
+                    }
+                    event_status, result = _post(f"{hub}/v1/events", event, token)
+                    assert event_status == 202, result
+>                   assert confirmed.wait(5), statuses
+E                   AssertionError: [202, 202, 202, 202, 202, 202, ...]
+E                   assert False
+E                    +  where False = wait(5)
+E                    +    where wait = <threading.Event at 0x7f56e3978ef0: unset>.wait
+
+tests/benchmarks/test_response_integration.py:562: AssertionError
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/events HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:42] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:43] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [12/Dec/2026 18:32:44] "[35m[1mPOST /v1/evaluations/harbor-case/results HTTP/1.1[0m" 202 -
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-result-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-result-first]
+FAILED tests/benchmarks/test_response_integration.py::test_harbor_callback_waits_for_the_trace_and_confirms_zero_once
+5 failed, 1356 passed, 2 skipped in 31.19s

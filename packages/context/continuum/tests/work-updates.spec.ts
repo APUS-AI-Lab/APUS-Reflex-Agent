@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { WorkChain } from '../src/work-chain.ts'
 import { WorkJournal } from '../src/work-persistence.ts'
 
@@ -108,6 +108,7 @@ it('keeps a changed overall goal out of local turns and remembers authorization 
   const view = chain.snapshot()
   expect(view[0].tasks[0]).toMatchObject({ originalObjectives: ['Inspect temperature.'],
     currentObjectives: ['Review both sensors.'], decisions: ['Include humidity.'] })
+  expect(chain.goals().find(task => task.taskId === 'A')?.currentObjectives).toEqual(['Review both sensors.'])
   expect(view[0].sessionConstraints).toEqual(['Use metric units.'])
   expect(JSON.stringify(view[0].tasks[1])).not.toContain('humidity')
   expect(view[2]?.summary.objectives).toEqual(['Add humidity.'])
@@ -177,4 +178,113 @@ it('retains two identical trip descriptions in the same batch without doubling a
   expect(latest.summary.interpretations).toEqual([trip, trip])
   expect(latest.readingSources).toEqual([{ index: 0, events: [10, 11] }, { index: 1, events: [10, 11] }])
   expect(latest.summary.facts).toEqual([])
+})
+
+it('retires only a unique prior interpretation with a replacement and preserves the recorded view', async () => {
+  const { chain, journal, start, finish } = await openWork()
+  start(1, 'A', 'Check the scale.')
+  const pos = () => ({ turn: 1, step: 1, version: chain.snapshot()[1]!.version })
+  const earlier = 'The scale appears to be Celsius.'
+  const later = 'A calibration label indicates Kelvin.'
+  chain.propose(pos(), { interpretations: [earlier] }, [14])
+  const old = journal.input(1, 1, 4096, 2)!
+  expect(JSON.stringify(old.message)).toContain(earlier)
+  expect(() => chain.propose(pos(), { superseded: [earlier] })).toThrow()
+  expect(() => chain.propose(pos(), { superseded: [earlier, later], sources: [[1]] }, [16])).toThrow()
+  expect(journal.read()[0]?.summary.superseded).toEqual([])
+  expect(() => chain.propose(pos(), { superseded: ['Unknown'], interpretations: [later] }, [16])).toThrow()
+  chain.propose(pos(), { superseded: [earlier], interpretations: [later] }, [16])
+  finish(1)
+  start(2, 'A', 'Resume calibration.')
+  const resumed = JSON.stringify(journal.input(2, 1, 4096, 2)?.message)
+  expect(resumed).toContain(later)
+  expect(resumed).not.toContain(earlier)
+  expect(resumed).toContain('source not in view')
+  expect(journal.read()[0]?.summary.interpretations).toEqual([earlier, later])
+  expect(journal.input(1, 1, 4096, 2, old.ref)).toEqual(old)
+})
+
+it('binds each interpretation to its own observations and rejects missing or foreign references atomically', async () => {
+  const { chain, start, journal } = await openWork()
+  start(1, 'A', 'Check two reports.')
+  const pos = () => ({ turn: 1, step: 1, version: chain.snapshot()[1]!.version })
+  const readings = { interpretations: ['The early report is provisional.', 'The later report confirms the date.'] }
+  const before = journal.read()
+  for (const sources of [[[1]], [[0], [1]], [[1], [3]], [[1], []]]) {
+    expect(() => chain.propose(pos(), { ...readings, sources }, [11, 27])).toThrow()
+    expect(journal.read()).toEqual(before)
+  }
+  chain.propose(pos(), { ...readings, sources: [[1], [2]] }, [11, 27])
+  expect(journal.read()[0]?.readingSources).toEqual([{ index: 0, events: [11] }, { index: 1, events: [27] }])
+  expect(journal.read()[0]?.summary.facts).toEqual([])
+})
+
+it('offers an undelivered finding again without reviving the previous step plan', async () => {
+  const { chain, start, journal, session } = await openWork()
+  start(1, 'A', 'Inspect a sample.')
+  chain.confirm({ turn: 1, step: 1, version: chain.snapshot()[1]!.version }, { facts: ['The scale is Kelvin.'], basis: 'Calibration' })
+  chain.propose({ turn: 1, step: 1, version: chain.snapshot()[1]!.version }, { nextActions: ['Check the old scale.'] })
+  chain.observe(session.append('step/start', { turn: 1, step: 2 }))
+  expect(journal.input(1, 2, 4096, 2)).toBeDefined()
+  chain.observe(session.append('step/start', { turn: 1, step: 3 }))
+  const next = JSON.stringify(journal.input(1, 3, 4096, 2)?.message ?? null)
+  expect(next).toContain('The scale is Kelvin.')
+  expect(next).not.toContain('Check the old scale.')
+})
+
+it('retires an earlier tentative reading only within its originating task and keeps the old request', async () => {
+  const { chain, start, finish, journal } = await openWork()
+  const old = 'The fault appears to be in storage.'
+  const replacement = 'A cache entry is inconsistent.'
+  start(1, 'A', 'Inspect the fault.')
+  chain.propose({ turn: 1, step: 1, version: chain.snapshot()[1]!.version }, { interpretations: [old] }, [4])
+  const saved = journal.input(1, 1, 4096, 2)!
+  finish(1)
+  start(2, 'B', 'Inspect the other service.')
+  const correction = { superseded: [old], interpretations: [replacement] }
+  expect(() => chain.propose({ turn: 2, step: 1, version: journal.read()[1]!.version }, correction, [9])).toThrow()
+  finish(2)
+  start(3, 'A', 'Revise diagnosis.')
+  chain.propose({ turn: 3, step: 1, version: journal.read()[2]!.version }, correction, [14])
+  finish(3)
+  start(4, 'A', 'Resume.')
+  const current = JSON.stringify(journal.input(4, 1, 4096, 2)?.message)
+  expect(current).not.toContain(old)
+  expect(current).toContain(replacement)
+  expect(journal.read()[0]?.summary.interpretations).toEqual([old])
+  expect(journal.input(1, 1, 4096, 2, saved.ref)).toEqual(saved)
+})
+
+it('reads only the active turn on later steps without losing task directives or old revisions', async () => {
+  const { chain, start, finish, journal, session } = await openWork()
+  for (let i = 1; i <= 12; i++) { start(i, 'A', `Inspect ${i}.`); finish(i) }
+  start(13, 'A', 'Check scale.')
+  chain.confirm({ turn: 13, step: 1, version: journal.read().at(-1)!.version }, { facts: ['Kelvin'], basis: 'Label' })
+  chain.observe(session.append('step/start', { turn: 13, step: 2 }))
+  const reads = vi.spyOn(journal, 'read')
+  const input = journal.input(13, 2, 4096, 2)!
+  expect(JSON.stringify(input.message)).toContain('Kelvin')
+  expect(journal.input(13, 2, 4096, 2, input.ref)).toEqual(input)
+  expect(reads).not.toHaveBeenCalled()
+  reads.mockRestore()
+  expect(journal.read()).toHaveLength(13)
+})
+
+it('projects an early task and the session suffix without decoding unrelated journals again', async () => {
+  const { chain, start, finish, journal } = await openWork()
+  start(1, 'A', 'Inspect A.')
+  chain.confirm({ turn: 1, step: 1, version: chain.snapshot()[1]!.version }, { facts: ['A is calibrated.'], basis: 'Report' })
+  finish(1)
+  for (let i = 2; i < 18; i++) { start(i, `unrelated-${i}`, `Private ${i}`); finish(i) }
+  start(18, 'A', 'Resume A.')
+  expect(chain.goals().find(task => task.taskId === 'A')).toMatchObject({ firstTurn: 1, latestTurn: 18,
+    currentObjectives: ['Inspect A.'] })
+  expect(chain.goals()).toHaveLength(17)
+  const reads = vi.spyOn(journal, 'read')
+  const note = journal.input(18, 1, 4096, 2)!
+  expect(JSON.stringify(note.message)).toContain('A is calibrated.')
+  expect(JSON.stringify(note.message)).not.toContain('Private')
+  expect(reads).not.toHaveBeenCalled()
+  reads.mockRestore()
+  expect(journal.input(18, 1, 4096, 2, note.ref)).toEqual(note)
 })

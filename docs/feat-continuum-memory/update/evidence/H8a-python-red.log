@@ -1,0 +1,105 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_____ test_native_evaluation_context_uses_registered_case_identity[False] ______
+
+with_history = False
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1433/test_native_evaluation_context0')
+
+    @pytest.mark.parametrize("with_history", [False, True])
+    def test_native_evaluation_context_uses_registered_case_identity(with_history: bool, tmp_path: Path) -> None:
+        contexts: list[dict[str, Any]] = []
+    
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                contexts.append(kwargs.pop("monitor_context"))
+                after_replay = kwargs.pop("after_history_replay", None)
+                if after_replay is not None:
+                    after_replay()
+                return super().run(instruction, **kwargs)
+    
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+            run_id = service.start_run({
+                "instruction": "Current question", "session_id": "root", "request_id": "request-1",
+                "evaluation_id": "eval-1", "case_id": "case-1", "trace_user_id": " trace-user ",
+                "run_user": "batch-user", "benchmark": "longmemevalv2", "dataset_version": "small",
+                "dataset_sha256": "b" * 64,
+                **({"history_messages": [{"role": "user", "content": "Earlier question"}]} if with_history else {}),
+            })
+            _wait_for(lambda: service.run_state(run_id)["status"] == "completed", "the evaluation run")
+>           assert contexts == [{
+                "version": 1, "runId": run_id, "rootSessionId": "root", "triggerKind": "evaluation",
+                "requestId": "request-1", "evaluationId": "eval-1", "caseId": "case-1",
+                "traceUserId": " trace-user ", "traceUserIdSource": "explicit", "runUser": "batch-user",
+                "benchmark": "longmemevalv2", "datasetVersion": "small", "datasetSha256": "b" * 64, "harness": "APUS",
+            }]
+E           AssertionError: assert [{'version': ...: 'sdk', ...}] == [{'version': ...uation', ...}]
+E             
+E             At index 0 diff: {'version': 1, 'runId': '8931f0429cfd46178a9497f384d9a2a7', 'rootSessionId': 'root', 'triggerKind': 'sdk', 'traceUserId': ' trace-user ', 'evaluationId': 'eval-1', 'caseId': 'case-1'} != {'version': 1, 'runId': '8931f0429cfd46178a9497f384d9a2a7', 'rootSessionId': 'root', 'triggerKind': 'evaluation', 'requestId': 'request-1', 'evaluationId': 'eval-1', 'caseId': 'case-1', 'traceUserId': ' trace-user ', 'traceUserIdSource': 'explicit', 'runUser': 'batch-user', 'benchmark': 'longmemevalv2', 'datasetVersion': 'small', 'datasetSha256': 'bbbbbbbbbbbbbbbbbbbbbb...
+E             
+E             ...Full output truncated, use '-vv' to show
+
+python/sdk/tests/test_service.py:5723: AssertionError
+______ test_native_evaluation_context_uses_registered_case_identity[True] ______
+
+with_history = True
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1433/test_native_evaluation_context1')
+
+    @pytest.mark.parametrize("with_history", [False, True])
+    def test_native_evaluation_context_uses_registered_case_identity(with_history: bool, tmp_path: Path) -> None:
+        contexts: list[dict[str, Any]] = []
+    
+        class NativeHarness(_FakeHarness):
+            capabilities = ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: Any):
+                contexts.append(kwargs.pop("monitor_context"))
+                after_replay = kwargs.pop("after_history_replay", None)
+                if after_replay is not None:
+                    after_replay()
+                return super().run(instruction, **kwargs)
+    
+        harness = NativeHarness()
+        harness.gate.set()
+        service = HarnessService(DeepSeekHarnessConfig(dsh_home=str(tmp_path)), harness_factory=lambda _: harness)
+        try:
+>           run_id = service.start_run({
+                "instruction": "Current question", "session_id": "root", "request_id": "request-1",
+                "evaluation_id": "eval-1", "case_id": "case-1", "trace_user_id": " trace-user ",
+                "run_user": "batch-user", "benchmark": "longmemevalv2", "dataset_version": "small",
+                "dataset_sha256": "b" * 64,
+                **({"history_messages": [{"role": "user", "content": "Earlier question"}]} if with_history else {}),
+            })
+
+python/sdk/tests/test_service.py:5715: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <deepseek_harness.service.HarnessService object at 0x7f55bdb69190>
+task = {'instruction': 'Current question', 'session_id': 'root', 'request_id': 'request-1', 'evaluation_id': 'eval-1', ...}
+request_bytes = 0
+
+    def start_run(self, task: dict[str, Any], *, request_bytes: int = 0) -> str:
+        """Accept an immutable request identity and execute it once in its own Session."""
+        instruction = task.get("instruction")
+        messages = task.get("messages")
+        history = None
+        if "history_messages" in task or "current_user_query" in task:
+            if "instruction" in task or "messages" in task:
+>               raise ValueError(
+                    "a two-phase task cannot also carry instruction or messages"
+                )
+E               ValueError: a two-phase task cannot also carry instruction or messages
+
+python/sdk/src/deepseek_harness/service.py:1671: ValueError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_service.py::test_native_evaluation_context_uses_registered_case_identity[False]
+FAILED python/sdk/tests/test_service.py::test_native_evaluation_context_uses_registered_case_identity[True]
+2 failed, 160 deselected in 0.77s

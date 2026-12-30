@@ -1729,6 +1729,45 @@ importers:
         specifier: ^0.1.6
         version: 0.1.6
 
+  deploy/third-party/dsh-code-ui:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-tools':
+        specifier: workspace:*
+        version: link:../../../packages/core/tools
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: workspace:*
+        version: link:../../../packages/typert/protocol
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+
+  deploy/third-party/dsh-remote:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-tools':
+        specifier: workspace:*
+        version: link:../../../packages/core/tools
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+      asn1:
+        specifier: 0.2.6
+        version: 0.2.6
+      bcrypt-pbkdf:
+        specifier: 1.0.2
+        version: 1.0.2
+      iconv-lite:
+        specifier: 0.7.3
+        version: 0.7.3
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
+
   native/system:
     devDependencies:
       '@deepseek-ai/node-addon-system':
@@ -3260,6 +3299,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-model-selection':
         specifier: workspace:*
         version: link:../../client/ui-model-selection
+      '@deepseek-ai/dsh-client-ui-my-space':
+        specifier: workspace:*
+        version: link:../../client/ui-my-space
       '@deepseek-ai/dsh-client-ui-open-in-app':
         specifier: workspace:*
         version: link:../../client/ui-open-in-app
@@ -3533,6 +3575,12 @@ importers:
       open:
         specifier: ^11.0.0
         version: 11.0.4
+      dsh-code-ui:
+        specifier: workspace:*
+        version: link:../../../deploy/third-party/dsh-code-ui
+      dsh-remote:
+        specifier: workspace:*
+        version: link:../../../deploy/third-party/dsh-remote
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~
@@ -4838,6 +4886,39 @@ importers:
       react-dom:
         specifier: ^18.2.0
         version: 18.3.1(react@18.3.1)
+
+  packages/client/ui-my-space:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-client-locale':
+        specifier: workspace:*
+        version: link:../locale
+      '@deepseek-ai/dsh-client-test-runtime':
+        specifier: workspace:*
+        version: link:../../test-support/client-runtime
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: workspace:*
+        version: link:../ui-primitives
+      '@deepseek-ai/dsh-client-ui-renderer':
+        specifier: workspace:*
+        version: link:../ui-renderer
+      '@deepseek-ai/dsh-client-ui-sidebar':
+        specifier: workspace:*
+        version: link:../ui-sidebar
+      '@deepseek-ai/dsh-client-ui-slots':
+        specifier: workspace:*
+        version: link:../ui-slots
+      '@types/react':
+        specifier: ~18.3.1
+        version: 18.3.31
+      clsx:
+        specifier: ^2.0.0
+        version: 2.1.1
+      react:
+        specifier: ^18.2.0
+        version: 18.3.1
 
   packages/client/ui-open-in-app:
     devDependencies:

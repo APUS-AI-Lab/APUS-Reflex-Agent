@@ -2,9 +2,16 @@
 import { z } from 'zod'
 
 /** Only the host binds a reading to an exact visible original. No source text enters this index. */
-export const workRelation = z.object({ reading: z.string(), source: z.string(), digest: z.string(),
+export const workRelation = z.object({ priorTurn: z.number().int().positive().optional(),
+  reading: z.string(), source: z.string(), digest: z.string(),
   kind: z.enum(['equivalent', 'complement', 'conflict', 'distinct']) }).strict()
 export type WorkRelation = z.infer<typeof workRelation>
+
+/** Failure metadata contains no model text and never supplies a business finding. */
+export const summaryFailure = z.object({ step: z.number().int().positive(), attempt: z.number().int().positive(),
+  reason: z.enum(['max-tokens', 'timeout', 'incomplete', 'invalid-response', 'provider-error']),
+  events: z.array(z.number().int().nonnegative()) }).strict()
+export type SummaryFailure = z.infer<typeof summaryFailure>
 
 const list = z.array(z.string().trim().min(1))
 const planned = z.object({ approach: list, ongoing: list, pending: list, blockers: list, nextActions: list, openIssues: list })
@@ -30,19 +37,25 @@ export const confirmation = findings.partial().extend({ basis: z.string().trim()
 export type Confirmation = z.input<typeof confirmation>
 
 export const summarySchema = planned.extend(learnings.shape).extend(intent.shape).extend(findings.shape)
-  .extend({ requirements: list, receipts: list.default([]), resolvedIssues: list.default([]), interpretations: list.default([]) }).strict()
+  .extend({ requirements: list, receipts: list.default([]), superseded: list.default([]),
+    resolvedIssues: list.default([]), interpretations: list.default([]) }).strict()
 export type Summary = z.infer<typeof summarySchema>
 export type WorkPosition = { turn: number; step: number; version: number }
 
 /** @returns An independent local summary with no inherited tasks or global requirements. */
 export function emptySummary(): Summary {
-  return { requirements: [], receipts: [], resolvedIssues: [], interpretations: [], objectives: [], constraints: [], acceptance: [],
+  return { requirements: [], receipts: [], superseded: [], resolvedIssues: [], interpretations: [],
+    objectives: [], constraints: [], acceptance: [],
     facts: [], conclusions: [],
     hypotheses: [], ruledOut: [], openIssues: [], approach: [], completed: [], ongoing: [], pending: [],
     achievements: [], lessons: [], revisions: [], blockers: [], nextActions: [] }
 }
 
-const proposal = planned.extend(learnings.shape).extend({ interpretations: list, resolvedIssues: list }).partial().strict()
+const proposal = planned.extend(learnings.shape)
+  .extend({ interpretations: list, resolvedIssues: list, superseded: list }).partial().strict()
+
+/** A model may cite only one-based positions within the exact batch it received. */
+export const workPatch = proposal.extend({ sources: z.array(z.array(z.number().int().positive()).min(1)).optional() }).strict()
 
 /** Only host-supplied records are allowed to attest results or reject a prior hypothesis.
  * @param previous - Current summary, never mutated in place.
@@ -77,6 +90,11 @@ export function applyConfirmation(previous: Summary, value: Confirmation): Summa
 export function applyProposal(previous: Summary, value: unknown, separate = false): Summary {
   const changes = proposal.parse(value)
   // A suggested resolution may retire only a previously raised question, never an acceptance condition.
+  const superseded = changes.superseded ?? []
+  if (superseded.length && (!changes.interpretations?.some(item => !previous.interpretations.includes(item))
+    || superseded.some(item => previous.superseded.includes(item) || previous.interpretations.filter(v => v === item).length !== 1))) {
+    throw new Error('A correction needs one identifiable prior interpretation and a new reading')
+  }
   const resolved = changes.resolvedIssues ?? []
   if (resolved.some(item => !previous.openIssues.includes(item)) || (resolved.length && !changes.interpretations?.length)) {
     throw new Error('A resolution needs a prior question and an explanation')
@@ -89,7 +107,7 @@ export function applyProposal(previous: Summary, value: unknown, separate = fals
     const active = Object.hasOwn(planned.shape, name)
       ? items.filter(item => !previous.completed.includes(item) && !previous.resolvedIssues.includes(item))
       : name === 'hypotheses' ? items.filter(item => !previous.ruledOut.includes(item)) : items
-    const append = Object.hasOwn(learnings.shape, name) || name === 'interpretations' || name === 'resolvedIssues'
+    const append = Object.hasOwn(learnings.shape, name) || name === 'interpretations' || name === 'resolvedIssues' || name === 'superseded'
     // Identical wording in a new batch is not evidence that two reports describe one occurrence.
     const additions = name === 'interpretations' && separate ? active : [...new Set(active)]
     const merged = append ? [...previous[name], ...additions.filter(item =>

@@ -1,0 +1,84 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/sdk/server/tests/monitor-replay.spec.ts (2 tests | 2 failed) 219ms
+   × uses one debug-replay monitor run for history and its current prompt 152ms
+   × uses one evaluation monitor run for history and its current prompt 65ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/monitor-replay.spec.ts > uses one debug-replay monitor run for history and its current prompt
+AssertionError: expected { protocol_version: '2.0', …(11) } to match object { trigger_kind: 'debug-replay', …(1) }
+(16 matching properties omitted from actual)
+
+- Expected
++ Received
+
+@@ -1,14 +1,10 @@
+  {
+    "event": {
+      "data": {
+        "deployment": {
+          "historyMode": "native",
+-         "initializedRoute": {
+-           "model": "recording",
+-           "provider": "recording",
+-         },
+        },
+      },
+      "type": "run/start",
+    },
+    "trigger_kind": "debug-replay",
+
+ ❯ packages/sdk/server/tests/monitor-replay.spec.ts:66:21
+     64|       benchmark: 'longmemevalv2', dataset_version: 'small', dataset_sh…
+     65|       harness: 'APUS', evaluation_id: 'eval-1', case_id: 'case-1' } : …
+     66|     expect(rows[0]).toMatchObject({ ...monitorFields, trigger_kind: tr…
+       |                     ^
+     67|       deployment: { initializedRoute: { provider: 'recording', model: …
+     68|     } } })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/monitor-replay.spec.ts > uses one evaluation monitor run for history and its current prompt
+AssertionError: expected { protocol_version: '2.0', …(20) } to match object { request_id: 'request-1', …(10) }
+(16 matching properties omitted from actual)
+
+- Expected
++ Received
+
+@@ -6,14 +6,10 @@
+    "evaluation_id": "eval-1",
+    "event": {
+      "data": {
+        "deployment": {
+          "historyMode": "native",
+-         "initializedRoute": {
+-           "model": "recording",
+-           "provider": "recording",
+-         },
+        },
+      },
+      "type": "run/start",
+    },
+    "harness": "APUS",
+
+ ❯ packages/sdk/server/tests/monitor-replay.spec.ts:66:21
+     64|       benchmark: 'longmemevalv2', dataset_version: 'small', dataset_sh…
+     65|       harness: 'APUS', evaluation_id: 'eval-1', case_id: 'case-1' } : …
+     66|     expect(rows[0]).toMatchObject({ ...monitorFields, trigger_kind: tr…
+       |                     ^
+     67|       deployment: { initializedRoute: { provider: 'recording', model: …
+     68|     } } })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+   Start at  18:12:14
+   Duration  2.28s (transform 1.41s, setup 283ms, import 1.63s, tests 219ms, environment 0ms)
+

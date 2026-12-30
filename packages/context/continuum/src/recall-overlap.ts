@@ -38,7 +38,8 @@ export function recallOverlap(candidate: MemoryCandidate, source: string, retain
   // Each cut consumes an entire edge. A union is not a single witness for a joint decision.
   while (true) {
     const edge = coveredEdge(rest, source, retained)
-    if (!edge?.remainder) break
+    if (!edge) break
+    if (!edge.remainder) return { id: first.id, required: [...new Set([...required, edge.id])] }
     required.add(edge.id)
     rest = edge.remainder
   }

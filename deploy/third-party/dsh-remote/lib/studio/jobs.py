@@ -1,0 +1,213 @@
+def summary(path):
+    meta = load(path / "meta")
+    info = load(path / "progress") if (path / "progress").exists() else dict(status="starting", heartbeat=meta["created"])
+    if info["status"] in ("running", "starting", "stopping") and time.time() - info["heartbeat"] > 20:
+        info["status"] = "unknown"
+        info["error"] = "No supervisor heartbeat for 20 seconds. Check the remote process."
+    elif info["status"] in ("running", "starting") and (path / "cancel").exists():
+        info["status"] = "stopping"
+    if (path / "failure").exists():
+        info["error"] = (path / "failure").read_text()
+    if info["status"] == "unknown":
+        info["exitConfirmed"] = False
+        info.setdefault("error", "Process exit unconfirmed. Check the remote process.")
+    elif meta.get("container") and info["status"] in ("cancelled", "timed-out"):
+        # Pre-2.4 ordinary tasks had no in-container acknowledgement.
+        info["exitConfirmed"] = (bool(meta.get("containerId"))
+                                 and meta.get("containerControl") == "stdin-v1")
+        if not info["exitConfirmed"]:
+            info["warning"] = "Docker client stopped. Processes inside the container may still be running."
+    return dict(meta, **info)
+
+
+def _read_job_log(task, offset, follow, limit=49152):
+    """Offsets count original output bytes, never the synthetic gap notice."""
+    import codecs
+    import fcntl
+
+    def part(path, start, size):
+        if size <= 0:
+            return b""
+        with path.open("rb") as stream:
+            stream.seek(start)
+            return stream.read(size)
+
+    def complete(data):
+        # Leave at most three bytes for the next page, including a live
+        # partial write. Preserve arbitrary bytes inside a binary log.
+        return data[:codecs.utf_8_decode(data, "replace", False)[1]]
+
+    # The monitor replaces tail and progress as a pair under this lock.
+    # Older jobs only have output or omit the split-buffer metadata.
+    with (task / "meta").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        meta = summary(task)
+        head, tail = task / "output", task / "tail"
+        head_len = head.stat().st_size if head.exists() else 0
+        tail_len = tail.stat().st_size if tail.exists() else 0
+        gap = max(0, int(meta.get("omittedBytes") or 0)) if tail_len else 0
+        tail_start = head_len + gap
+        end = tail_start + tail_len
+
+        def reply(cursor, data, skipped=0):
+            return dict(meta, offset=cursor, skippedBytes=skipped, chunk=base64.b64encode(data).decode())
+
+        if offset >= end:
+            return reply(offset, b"")
+        cursor = offset
+        prefix = b""
+        # Leave room for the gap notice and UTF-8 alignment.
+        notice_space = 128
+        if follow and end - offset > limit:
+            # A live viewer or a handoff needs the latest page immediately.
+            cursor = max(tail_start if gap else 0, end - limit + notice_space)
+        elif gap and offset < tail_start:
+            # Ordinary readers can page through the head, then jump the gap.
+            if offset < head_len:
+                prefix = complete(part(head, offset, min(limit, head_len - offset)))
+                # Cross the gap only with room for a complete UTF-8 character.
+                if len(prefix) > limit - notice_space - 4:
+                    return reply(offset + len(prefix), prefix)
+            cursor = tail_start
+
+        skipped = cursor - offset - len(prefix)
+        remaining = limit - len(prefix) - (notice_space if skipped else 0)
+        # Without a gap the two files form one byte stream. A character may
+        # straddle the file boundary, so decode only after joining the bytes.
+        data = part(head, cursor, min(remaining, head_len - cursor))
+        if tail_len and cursor + len(data) >= tail_start:
+            data += part(tail, cursor + len(data) - tail_start, remaining - len(data))
+        if cursor + len(data) < end or meta["status"] in ("running", "starting", "stopping"):
+            data = complete(data)
+        next_offset = cursor + len(data)
+        if skipped:
+            # The oldest retained byte may be a UTF-8 continuation byte.
+            for _ in range(3):
+                if not data or not 0x80 <= data[0] <= 0xbf:
+                    break
+                data = data[1:]
+                skipped += 1
+            reason = "between head and tail" if gap and cursor == tail_start else "before latest page"
+            prefix += f"\n\n--- [unidock log truncated: {skipped} bytes omitted {reason}] ---\n\n".encode()
+        return reply(next_offset, prefix + data, skipped)
+
+
+# Docker starts each exec in its own session. Refuse to run if the shell is
+# not the process-group leader. Only this live group receives signals, never
+# a PID saved in a file or looked up later by container name. The watcher is
+# the only reader of the control pipe, including on monitor disconnect. The
+# command's merged logs go to stdout, leaving stderr for the exit handshake.
+DOCKER_EXEC = r"""
+[ "$$" -gt 1 ] && kill -0 "-$$" 2>/dev/null || { echo "No private Docker process group" >&2; exit 125; }
+trap 'sleep 1; echo dsh-stop >&2; kill -KILL "-$$"; exit 125' TERM
+exec 3<&0
+sh -c "$1" </dev/null 3<&- 2>&1 &
+service=$!
+( IFS= read -r _ <&3 || :; kill -TERM "-$$" ) </dev/null &
+exec 3<&-
+wait "$service"
+status=$?
+trap "" TERM
+kill -TERM "-$$" || exit 125
+sleep 1
+echo "dsh-exit:$status" >&2
+kill -KILL "-$$"
+exit 125
+"""
+
+
+def require_control_target(meta, req):
+    if "expectedContainer" in req:
+        require((meta.get("container") or None) == req["expectedContainer"], "Task container changed")
+    if "expectedId" in req:
+        require((meta.get("containerId") or None) == req["expectedId"], "Task container changed")
+    if "expectedKind" in req:
+        require((meta.get("kind") or "task") == req["expectedKind"], "Task kind changed")
+
+
+def require_service_control(meta):
+    if meta.get("kind") == "service" and meta.get("container"):
+        require(meta.get("containerId") and meta.get("containerControl") == "stdin-v1",
+                "Cannot confirm shutdown of a legacy Docker service. Check the container manually.")
+
+
+def jobs(req, *, recipe=None):
+    op = req["op"]
+    if op == "containers":
+        return dict(containers=run(["docker", "ps", "--format", "{{.Names}}"]).decode().splitlines())
+    folder = private(STATE / "jobs")
+    if op == "jobs":
+        rows = [summary(d) for d in folder.iterdir() if (d / "meta").is_file()]
+        return dict(jobs=sorted(rows, key=lambda item: item["created"], reverse=True)[:100])
+    if op == "launch":
+        command = req["command"]
+        require(isinstance(command, str) and 0 < len(command.strip()) <= 8192, "Invalid task command")
+        timeout = int(req.get("timeout") or 86400)
+        require(1 <= timeout <= 604800, "Use a timeout from 1 to 604800 seconds")
+        argv = ["/bin/sh", "-c", command]
+        container = req.get("container")
+        container_id = req.get("containerId")
+        kind = "service" if req.get("kind") == "service" else "task"
+        docker_exec = bool(container)
+        cwd = req.get("directory") or ""
+        if container:
+            require(cwd.startswith("/") and ".." not in cwd.split("/"), "Absolute container directory required")
+            if kind == "task":
+                require(container_id, "Review the Docker target before running this task.")
+            container_id = verify_container_target(container, expected_id=container_id)["id"]
+            argv = ["docker", "exec", "-i", "-w", cwd, container_id,
+                    "sh", "-c", DOCKER_EXEC, "dsh-" + kind, command]
+        ident = key(req.get("jobId") or uuid.uuid4().hex)
+        task = folder / ident
+        if task.exists():
+            return summary(task)
+        task.mkdir()
+        owned = True if req.get("owned") is True or kind == "service" else False
+        port = req.get("port")
+        save(task / "meta", dict(
+            id=ident,
+            created=time.time(),
+            label=str(req.get("label") or "Task")[:100],
+            command=command if kind == "service" else "",
+            timeout=timeout,
+            container=container,
+            containerId=container_id,
+            directory=cwd if container else "",
+            port=port if isinstance(port, int) and 1024 <= port <= 65535 else None,
+            kind=kind,
+            owned=owned,
+            **({"containerControl": "stdin-v1"} if docker_exec else {}),
+        ))
+        monitor_opts = dict(argv=argv, timeout=timeout, dockerExec=docker_exec)
+        if recipe is not None:
+            monitor_opts.update(argv=recipe["argv"], recipeEnv=recipe["env"])
+        if isinstance(req.get("headLimit"), int) and req["headLimit"] >= 0:
+            monitor_opts["headLimit"] = req["headLimit"]
+        if isinstance(req.get("tailLimit"), int) and req["tailLimit"] >= 0:
+            monitor_opts["tailLimit"] = req["tailLimit"]
+        handle = subprocess.Popen([sys.executable, "-I", "-c", MONITOR, str(task)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                  close_fds=True)
+        handle.stdin.write(json.dumps(monitor_opts).encode())
+        handle.stdin.close()
+        return summary(task)
+    task = folder / key(req["id"])
+    if op == "log":
+        offset = max(0, int(req.get("offset", 0)))
+        if req.get("metadataOnly") is True:
+            return dict(summary(task), offset=offset, chunk="")
+        return _read_job_log(task, offset, req.get("tail") is True)
+    meta = summary(task)
+    if op in ("cancel", "forget"):
+        require_control_target(meta, req)
+    if op == "cancel":
+        require_service_control(meta)
+        require(meta["status"] in ("running", "starting", "stopping"), "Task is not running")
+        (task / "cancel").touch()
+        return dict(meta, status="stopping")
+    if op == "forget":
+        require(meta["status"] in ("failed", "succeeded", "cancelled", "timed-out"), "Task has not finished")
+        require(meta.get("exitConfirmed") is not False, "Process exit unconfirmed. Keep the job record.")
+        shutil.rmtree(task)
+        return dict(removed=meta["id"])
+    raise ValueError("Unknown job operation")

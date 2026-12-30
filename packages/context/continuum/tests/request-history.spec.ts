@@ -1114,6 +1114,7 @@ describe('Continuum request history', () => {
     expect(history.project(session, [query, call, left!, recall, right!], position)).toEqual([query, recall])
     expect(history.project(session, [query, call, left!, repeated], position)).toEqual([query])
     expect(history.project(session, [query, call], position)).toEqual([query])
+    expect(history.project(session, [query, query, call, left!, recall, recall, right!], position)).toEqual([query, recall])
   })
 
   it('applies a bounded budget only to the authorized step in both preview and dispatch', async () => {

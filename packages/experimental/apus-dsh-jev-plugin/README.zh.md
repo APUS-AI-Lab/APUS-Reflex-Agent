@@ -33,6 +33,8 @@ kind: "package-bundle"
 
 内置 `openjev` 提供方可通过 `ctx.jev.scoreNoulBatch({ model, state, questions }, signal)` 一次发送 1～400 道二元问题。调用前须授权目标服务和文本。完整请求体最多 131,072 字节，普通决策的拆分设置不影响本调用。网关须支持整批数量，按题号返回 `noul` 及正的 `yes`、`no` 类别概率。客户端按题号还原顺序，同时检查模型、概率一致性与词元用量。缺项或不一致时拒绝整批，不重试。这不是词表原始概率。
 
+只有内置 `openjev` 提供方开启 `strictStructuredDecision` 时，`ctx.jev.nativeNoulParity` 才为真。此时普通请求和原生请求都不发送 `effort`。批量判断证据标签前，调用方还要分别通过 `sessionScheduling` 和 `fitsNoulBatch` 确认会话调度与输入容量。
+
 内置 `openjev` 提供方的 `ctx.jev.scoreChoiceBatch` 用一个名额发送一份选择题请求，不受普通决策的 `questionsPerRequest` 拆组设置影响。调用方可先用 `fitsChoiceBatch` 检查输入预算。按问题和选项 ID 校验完整概率分布，保留选项概率和整批用量。该评分接口要求每项概率大于零，以便计算对数比；模型不符、缺分或用量无效时拒绝整批。普通 `decide()` 的单选语义不变。
 
 `ctx.jev.scorePositions({ instruction, prefill, count }, signal)` 是内置 `chat-completions` 提供方的可选内部方法。调用前须确认目标服务和发送的文本均已获准。助手预填文本须按评分顺序包含 1～400 个 ` Answer: No` 标记，指令中不得包含该标记。一次调用占用一个排队名额，只发送一次带 `vllm_xargs.jev_score_v1` 的请求，不发送 `prompt_logprobs`。客户端将完整请求体限制在 131,072 字节以内，网关须在分词后执行 16,384 词元上限。`jev_scores` 按从零开始的位置返回 ` Yes` 和 ` No` 的原始自然对数概率，不代表已校准的类别判断。调用失败或响应不完整时抛错，不拆单、不重试。普通 `decide()` 不使用此扩展。
@@ -63,7 +65,8 @@ kind: "package-bundle"
 | `protocol` | `openjev` | 决策协议：OpenJev（`openjev`）、Typesafe（`typesafe`），或面向任意 OpenAI 兼容端点的 `chat-completions`。后者把每个问题写成文字提问——`noul` 问是非，`choice` 为每个选项给出一个字母——并从 `logprobs` 读取答案 token 的概率；`score` 没有这种问法，会被拒绝 |
 | `effort` | `low` | OpenJev 推理 effort：`low` 或 `high`；Typesafe 不发送该扩展 |
 | `timeoutMs` | `30000` | 每组发出后适用的服务超时，单位为毫秒。使用 `chat-completions` 时，同组问题依次请求，共用一次计时。调用方的取消信号也覆盖排队时间。 |
-| `maxConcurrentRequests` | 保护模式下为 `4` | 同一实例共用在途名额，另有最多 16 倍数量的请求组可排队。超出上限返回 `rate-limited`。未启用保护且未设置并发限制时直接发送。 |
+| `maxConcurrentRequests` | 保护模式下为 `4` | 同一实例共用在途名额。未启用保护且未设置并发限制时直接发送。 |
+| `maxQueuedRequests` | 在途名额上限的 16 倍 | 限制等待中的请求组数，不含已发出的请求。设为正整数会启用有界调度。等待组数或队列字节任一超限即返回 `rate-limited`。 |
 | `maxQueuedBytes` | 在途字节预算的 16 倍，未设在途预算时为 1 MiB | 单独限制队列中预留的输入字节。取得执行名额或取消后归还等待额度。 |
 | `maxOnlineBurst` | `4` | 后台有符合条件的请求时，在线请求连续获准次数不超过此值。回放与索引分类按后台优先级排队，普通主题判断、片段判断及其各个拆分请求都保留所属会话和后台优先级，各优先级内按会话轮转。 |
 | `maxConcurrentPerSession` | 不设置 | 按本地会话分别排队。每次给一个会话放行一份请求，再轮到其他会话。每个会话的上限和所有会话共用的上限同时生效。 |
