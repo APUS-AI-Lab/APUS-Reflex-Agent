@@ -27,20 +27,17 @@ export function longTaskRows() {
   const memory = plugin(rows, 'continuum-memory')
   const selector = plugin(rows, 'continuum-jev')
   plugin(rows, 'continuum-normalization')
-  const { recallPacing, timeoutMs } = interpolate({ process: { env: preset } }, {
-    recallPacing: selector.recallPacing, timeoutMs: jev.timeoutMs,
-  })
-  jev.timeoutMs = timeoutMs
+  jev.timeoutMs = interpolate({ process: { env: preset } }, { timeoutMs: jev.timeoutMs }).timeoutMs
   jev.maxConcurrentRequests = { __jsExpr: 'Math.min(8, Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 8))' }
   jev.maxConcurrentPerSession = { __jsExpr: 'Math.min(8, Number(process.env.JEV_MAX_CONCURRENT_PER_SESSION ?? 8), Number(process.env.JEV_MAX_CONCURRENT_REQUESTS ?? 8))' }
-  Object.assign(selector, { recallClock: preset.CONTINUUM_JEV_RECALL_CLOCK, recallPacing,
-    maxRecallQuestions: Number(preset.CONTINUUM_JEV_MAX_RECALL_QUESTIONS), recallTimeoutMs: 360000 })
+  delete selector.recallPacing
+  Object.assign(selector, { recallClock: 'per-recall', maxRecallQuestions: 1024, recallTimeoutMs: 60000 })
   selector.workDecision.maxWaitMs = Number(preset.CONTINUUM_JEV_WORK_MAX_WAIT_MS)
   memory.maxPostingRows = Number(preset.CONTINUUM_MEMORY_MAX_POSTING_ROWS)
   memory.evidenceUse = true
   memory.workContext.longTaskEvidence = true
   memory.workContext.turnMemory = { mode: 'active', root: '/sdk-state/work-journal', recentTurnCount: 5,
-    matchTasks: true, revisitAfterSteps: 5, summary: { maxCalls: 12, stepsPerCall: 20, maxTokens: 1024, timeoutMs: 60000 } }
+    matchTasks: true, revisitAfterSteps: 5, summary: { maxCalls: 'unlimited', maxTokens: 1024, timeoutMs: 60000 } }
   return rows
 }
 
@@ -80,18 +77,17 @@ async function verifyInstalled() {
     change(candidate)
     throws(() => plugin.Config(candidate))
   }
-  invalid(Memory, memory, c => { c.workContext.turnMemory.summary.stepsPerCall = 0 })
+  invalid(Memory, memory, c => { c.workContext.turnMemory.summary.maxCalls = 0 })
   invalid(Memory, memory, c => { c.workContext.turnMemory.revisitAfterSteps = 0 })
   invalid(Selector, selector, c => { c.recallClock = 'invalid' })
-  invalid(Selector, selector, c => { c.recallPacing.refillMs = 0 })
   invalid(Selector, selector, c => { c.maxRecallQuestions = 0 })
   const resolved = Memory.Config(memory)
   const active = Selector.Config(selector)
-  if (resolved.workContext?.turnMemory?.summary?.stepsPerCall !== 20
+  if (resolved.workContext?.turnMemory?.summary?.maxCalls !== 'unlimited' || resolved.workContext.turnMemory.summary.stepsPerCall !== undefined
     || resolved.workContext.turnMemory.revisitAfterSteps !== 5 || resolved.evidenceUse !== true
-    || active.recallClock !== 'active-time' || active.maxRecallQuestions !== 4096
-    || active.recallTimeoutMs !== 360000 || active.workDecision?.maxWaitMs !== 12000
-    || !isDeepStrictEqual(active.recallPacing, selector.recallPacing)) {
+    || active.recallClock !== 'per-recall' || active.maxRecallQuestions !== 1024
+    || active.recallTimeoutMs !== 60000 || active.workDecision?.maxWaitMs !== 12000
+    || active.recallPacing !== undefined) {
     throw new Error('运行包不支持指定的长任务记忆配置')
   }
 }

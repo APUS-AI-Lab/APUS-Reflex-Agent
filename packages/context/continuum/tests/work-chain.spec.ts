@@ -25,6 +25,7 @@ class Adapter extends MockAdapter {
 
 async function fixture(mode: 'active' | 'shadow' = 'shadow', options: {
   revisitAfterSteps?: number
+  maxCalls?: number | 'unlimited'
   stepsPerCall?: number
   timing?: string[][]
   measurements?: string[]
@@ -55,7 +56,7 @@ async function fixture(mode: 'active' | 'shadow' = 'shadow', options: {
         turnMemory: { mode, revisitAfterSteps: options.revisitAfterSteps, recentTurnCount: 2,
           root: join(root, 'work'), matchTasks: !!options.route,
           ...(options.merge ? { merge: { maxCalls: 1, maxTokens: 256, timeoutMs: 1000 } } : {}),
-          ...(options.summarize ? { summary: { maxCalls: 2, maxTokens: 256, timeoutMs: 1000,
+          ...(options.summarize ? { summary: { maxCalls: options.maxCalls ?? 2, maxTokens: 256, timeoutMs: 1000,
             stepsPerCall: options.stepsPerCall } } : {}) } },
     } },
   ]))
@@ -781,4 +782,43 @@ it('waits for the bound original to leave the request before revisiting its inte
   expect(notes.slice(2, 6)).toEqual(Array(4).fill('[]'))
   expect(notes[6]).toContain('Verify the missing unit.')
   expect(notes[6]).toContain('source not in view')
+})
+
+it('follows successive trajectory decisions beyond twelve summaries and still defers routine work', async () => {
+  const measurements = Array.from({ length: 14 }, (_, i) => `Observation ${i}.`)
+  const timing = measurements.map((_, i) => [i === 1 ? 'defer' : 'summarize'])
+  timing.push(['defer'])
+  const { ctx, recorder } = await fixture('active', { summarize: true, maxCalls: 'unlimited', measurements, timing })
+  const replies = measurements.flatMap((_, i) => [toolCallResponse(`m${i}`, 'measure', {}), ...i === 1 ? [] : [textResponse('{}')]])
+  const adapter = new Adapter([...replies, textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('trajectory-summary')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect all readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  expect(ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]?.summaryAttempts).toBe(13)
+  expect(adapter.requests).toHaveLength(28)
+  expect(timing).toEqual([])
+})
+
+it('keeps summarizing fresh observations after earlier interpretations fill the input window', async () => {
+  const measurements = Array.from({ length: 16 }, (_, i) => `Reading ${i}.`)
+  const timing = measurements.map(() => ['summarize'])
+  timing.push(['defer'])
+  const { ctx, recorder } = await fixture('active', { summarize: true, maxCalls: 'unlimited', measurements, timing })
+  const readings = measurements.map((text, i) => `${i}: ${text} ${'measured '.repeat(34)}OK.`)
+  const replies = readings.flatMap((reading, i) => [toolCallResponse(`m${i}`, 'measure', {}),
+    textResponse(JSON.stringify({ interpretations: [reading], sources: [[1]] }))])
+  const adapter = new Adapter([...replies, textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId('trajectory-window')
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check all readings.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const turn = ctx.continuumMemory.workChainSnapshot?.(agent)?.[1]
+  expect(turn?.summaryAttempts).toBe(16)
+  expect(turn?.summary.interpretations).toEqual(readings)
+  expect(JSON.stringify(adapter.requests.at(-1)?.messages)).toContain(readings.at(-1))
 })

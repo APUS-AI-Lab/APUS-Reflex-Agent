@@ -364,6 +364,7 @@ export const ContinuumConfigFields = {
       matchTasks: z.boolean().default(false),
       summary: z.union([z.const(undefined), z.object({
         ...summaryLimits,
+        maxCalls: z.union([summaryLimits.maxCalls, z.const('unlimited')]).required(),
         stepsPerCall: z.union([z.const(undefined), z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)]),
       })]),
       merge: z.union([z.const(undefined), z.object(summaryLimits)]),
@@ -1389,10 +1390,11 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
             && sameService(selector, ctx.get('continuumMemorySelector'))
           if (work.mode !== 'active' || work.turnMemory?.mode !== 'active' || !allowed()
             || !selector?.judgeWork || !(history instanceof ContinuumRequestHistory)) return true
-          const remaining = limits.maxCalls - (chain.latest()?.summaryAttempts ?? 0)
+          const remaining = limits.maxCalls === 'unlimited' ? undefined : limits.maxCalls - (chain.latest()?.summaryAttempts ?? 0)
           const id = `summary:${turn}:${step}`
           const plan = { turn, step: final ? step : step + 1, current: allowed, groups: [{ ids: [id], priority: 1 }] }
           const answer = await selector.judgeWork(agent, { lane: 'summary', owner: selector, current: allowed,
+            trajectory: remaining === undefined,
             query: final ? 'Will a later turn need this outcome beyond the reply itself?'
               : remaining === 1 ? 'Last opportunity: does this correct a reading, resolve a gap or establish a stable result worth recording now rather than waiting?'
                 : 'Does this change what is known?',
@@ -1401,7 +1403,9 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
           if (!allowed()) return false
           const vote = answer?.evidence
           if (!answer?.applied || vote?.phase !== 'settled' || vote.groups.length !== 1 || vote.groups[0]?.length !== 1
-            || vote.groups[0][0] !== id || vote.labels?.length !== 1 || vote.labels[0]?.length !== 1) return !final && remaining > 1
+            || vote.groups[0][0] !== id || vote.labels?.length !== 1 || vote.labels[0]?.length !== 1) {
+            return !final && remaining !== undefined && remaining > 1
+          }
           return vote.labels[0][0] === 'summarize'
         }
         return await summarizeStep(ctx, agent.session, chain, limits, work.maxBytes, signal, current, timing, final)

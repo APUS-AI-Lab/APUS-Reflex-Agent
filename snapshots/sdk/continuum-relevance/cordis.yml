@@ -36,6 +36,9 @@
       config:
         mode: active
         selection: threshold
+        recallClock: per-recall
+        recallTimeoutMs: 60000
+        maxRecallQuestions: 1024
         timeoutMs: 5000
         maxRequestBytes: 32768
         sessionDataClasses: [workspace]

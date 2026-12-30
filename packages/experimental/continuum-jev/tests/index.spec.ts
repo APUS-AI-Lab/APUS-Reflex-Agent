@@ -42,7 +42,7 @@ function fake(probabilities = [0.1, 0.9]): ContinuumJev & { calls: JevRequest[] 
 
 async function budgetFixture(maxQuestions: number, mode: 'active' | 'shadow' = 'active', maxRequestBytes = 32768,
   failFirst: boolean | 'local' | 'provider' = false,
-  limits: Pick<ContinuumJevConfig, 'recallTimeoutMs' | 'maxRecallQuestions' | 'recallPacing' | 'selection' | 'evidenceSelection'> & { recallClock?: 'active-time' } = {}) {
+  limits: Pick<ContinuumJevConfig, 'recallTimeoutMs' | 'maxRecallQuestions' | 'recallPacing' | 'selection' | 'evidenceSelection'> & { recallClock?: 'active-time' | 'per-recall' } = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
@@ -128,6 +128,17 @@ describe('bounded recall decisions', () => {
     delete h.responses.joint_0_1_2
     expect((await ask('two'))?.evidence.labels).toEqual([['finding'], [], []])
     expect(h.provider.calls).toHaveLength(2)
+  })
+
+  it('keeps judging trajectory updates without spending the task question allowance', async () => {
+    const h = await budgetFixture(1)
+    for (const revision of ['first', 'next']) {
+      const vote = await h.selector.judgeWork?.(h.agent, { ...h.auth, lane: 'summary', trajectory: true, revision,
+        rows: [{ ids: [revision], text: 'A new measurement corrected the previous result.' }] }, h.signal)
+      expect(vote?.evidence.labels).toEqual([['summarize']])
+    }
+    expect(h.provider.calls).toHaveLength(2)
+    expect(h.provider.calls[0]?.questions.work?.instructions).not.toContain('limited task summary')
   })
 
   it('judges summary timing without classifying evidence as a task instruction', async () => {
@@ -311,6 +322,53 @@ describe('bounded recall decisions', () => {
     h.responses.maxRefs = 'increase'
     expect((await h.ask({ maxRefs: range }))?.recallChoices).toEqual({ maxRefs: 'increase' })
     expect(h.provider.calls).toHaveLength(3)
+  })
+
+  it('shares 1024 questions across pages of one read but not across concurrent or later reads', async () => {
+    const h = await budgetFixture(12, 'active', 32768, 'local', {
+      recallTimeoutMs: 60000, recallClock: 'per-recall', maxRecallQuestions: 1024,
+    })
+    const run = h.selector.withinRecall!.bind(h.selector)
+    const select = (signal: AbortSignal) => h.selector.select(h.agent, input, signal)
+    const full = () => run(h.agent, h.signal, async (signal) => {
+      for (let i = 0; i < 512; i++) expect((await select(signal)).outcome).toBe('jev')
+      expect((await select(signal)).failure).toBe('question-budget')
+      return true
+    })
+    expect(await Promise.all([full(), full()])).toEqual([true, true])
+    expect(h.provider.calls.reduce((total, r) => total + Object.keys(r.questions).length, 0)).toBe(2048)
+    expect((await run(h.agent, h.signal, select))?.outcome).toBe('jev')
+  })
+
+  it('gives overlapping recalls independent deadlines and stops a stalled read without closing its turn', async () => {
+    const h = await budgetFixture(12, 'active', 32768, 'local', {
+      recallTimeoutMs: 60000, recallClock: 'per-recall', maxRecallQuestions: 1024,
+    })
+    const run = h.selector.withinRecall?.bind(h.selector)
+    expect(run).toBeTypeOf('function')
+    if (!run) throw new Error('Missing per-read scope')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      let expired = false
+      const slow = run(h.agent, h.signal, async signal => new Promise<string>(() => {
+        signal.addEventListener('abort', () => { expired = true }, { once: true })
+      }))
+      await vi.advanceTimersByTimeAsync(59000)
+      const next = run(h.agent, h.signal, async (signal) => {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        return h.selector.select(h.agent, input, signal)
+      })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(expired).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await slow).toBeUndefined()
+      expect(expired).toBe(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect((await next)?.outcome).toBe('jev')
+      await vi.advanceTimersByTimeAsync(3600000)
+      expect((await run(h.agent, h.signal, signal => h.selector.select(h.agent, input, signal)))?.outcome).toBe('jev')
+      expect(h.signal.aborted).toBe(false)
+    } finally { vi.useRealTimers() }
   })
 
   it('resumes paced work on fresh evidence only after the step ends without refunding a timeout', async () => {

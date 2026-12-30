@@ -23,7 +23,9 @@ enableHistoryTimeline: true
 
 ## DeepSWE 独立长任务开启臂
 
-每题 3 小时的独立 SDK 使用 [长任务配置生成器](deepswe-memory.mjs)，不要把 Web 实例中的四段插件配置直接当作最后一层。生成器复用同版日常配置及两个长任务预设，单独设置 360 秒召回活动总额、4,096 个问题上限和 12 秒工作判断等待时间。主模型推理和工具执行不占用召回时钟；多路重叠读取只扣一次。每次工作总结仍最多 1,024 个输出词元、60 秒。第 1 步结束后可用一次，此后每 20 步释放一次，每个用户轮次最多 12 次，结束时可用一次剩余额度。间隔满 5 步且没有新说明时，只有来源不再全部可见的本轮有效解读才有机会补送。补送不调用模型，不替代原始依据，也不延长作答时限。
+每题 3 小时的独立 SDK 使用 [长任务配置生成器](deepswe-memory.mjs)，不要把 Web 实例中的四段插件配置直接当作最后一层。生成器保留 12 秒的工作判断等待时间，但覆盖两个通用预设中的整轮召回限制。每次自动召回或新发起的 `memory_search` 各有 60 秒和 1,024 个判定问题，同一次检索的准备、排队、方向判断、精排及分类共享这两个上限。并发检索分别计时计数；单次用尽不扣减下一次的额度。没有整轮时间池、整轮问题上限或按步补充机制。权限撤销、调用方取消、重复查询保护和提供方故障停发仍然生效。
+
+工作总结由新观察和 Jev 的时机判断触发，不设整轮次数、按步释放或时机判断总额。不强制每步调用，单次总结仍受 1,024 个输出词元、60 秒和输入窗口限制。间隔满 5 步且没有新说明时，只有来源不再全部可见的本轮有效解读才有机会补送。补送不调用模型，不替代原始依据，也不延长作答时限。
 
 仅在配套插件构建验证通过、已分配新的独立 SDK 私有目录后，在容器内从 `/workspace` 执行以下命令。容器须已挂载同版 `deploy`、`vendor` 和插件制品，并提供本批独立的 `CONTINUUM_MEMORY_USER_PARTITION`、当前模型和 Jev 配置。`/sdk-state` 不与其他实例共享。每份覆盖层使用新路径，已经存在时拒绝覆盖。
 
@@ -35,6 +37,7 @@ set -a
 . deploy/long-task.env.example
 . deploy/long-task-progress.env.example
 set +a
+export CONTINUUM_JEV_RECALL_CLOCK=per-recall CONTINUUM_JEV_MAX_RECALL_QUESTIONS=1024
 : "${CONTINUUM_MEMORY_USER_PARTITION:?需要本批独立的记忆分区}"
 export CONTINUUM_MEMORY_ENABLED=true CONTINUUM_MEMORY_MODE=active CONTINUUM_JEV_MODE=active
 export CONTINUUM_MEMORY_INDEX_PATH=/sdk-state/index/records.sqlite

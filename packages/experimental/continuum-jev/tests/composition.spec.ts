@@ -426,7 +426,7 @@ it.each([
   }
 })
 
-it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev', 'tiered-rank'], ['openjev', 'tiered-review'], ['openjev', 'adaptive-rank'], ['openjev', 'adaptive-review'], ['openjev', 'columns'], ['openjev', 'rows'], ['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-empty-candidates'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
+it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev', 'tiered-rank'], ['openjev', 'tiered-review'], ['openjev', 'adaptive-rank'], ['openjev', 'adaptive-review'], ['openjev', 'columns'], ['openjev', 'rows'], ['typesafe', 'lesson'], ['typesafe', 'lesson-expired'], ['typesafe', 'lesson-wrong-version'], ['typesafe', 'work'], ['typesafe', 'work-shadow'], ['typesafe', 'work-invalid'], ['typesafe', 'work-delta'], ['typesafe', 'work-pair'], ['typesafe', 'work-independent'], ['typesafe', 'work-grow'], ['typesafe', 'work-shrink'], ['typesafe', 'work-default'], ['typesafe', 'work-limited'], ['typesafe', 'work-bad-budget'], ['typesafe', 'work-ten'], ['typesafe', 'work-ten-history'], ['openjev', 'rank'], ['typesafe', 'rank'], ['typesafe', 'evidence'], ['typesafe', 'ratio'], ['typesafe', 'first-delivery'], ['typesafe', 'reasoning-lookup'], ['typesafe', 'replay-first'], ['typesafe', 'replay-empty-candidates'], ['typesafe', 'replay-down'], ['typesafe', 'replay-private'], ['typesafe', 'older-keep'], ['typesafe', 'older-drop'], ['typesafe', 'plan-only'], ['typesafe', 'page'], ['typesafe', 'page-limited'], ['typesafe', 'page-revoked'], ['typesafe', 'page-filter'], ['typesafe', 'carry-recall'], ['typesafe', 'rank-deadline'], ['typesafe', 'rank-timeout'], ['typesafe', 'rank-revoked'], ['typesafe', 'rank-empty'], ['typesafe', 'rank-reordered'], ['typesafe', 'ratio-correction'], ['typesafe', 'purpose'], ['typesafe', 'turn-budget'], ['typesafe', 'per-recall'], ['typesafe', 'incomplete-labels'], ['typesafe', 'coverage'], ['typesafe', 'unbound'], ['typesafe', 'http-error'], ['openjev', 'invalidate'], ['openjev', 'missing'], ['openjev', 'mismatch'], ['openjev', 'read-error'], ['openjev', 'flush-error'], ['openjev', 'unload-prepared'], ['openjev', 'unload-inflight']] as const)('prepares %s evidence durably with %s', async (protocol, scenario) => {
   const columns = scenario === 'columns'
   const classify = scenario === 'native-labels' || scenario === 'ordinary-labels'
   const tiers = classify || scenario === 'tiered-rank' || scenario === 'tiered-review'
@@ -451,7 +451,7 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
   const delivery = comparePages || older || scenario === 'first-delivery' || scenario === 'reasoning-lookup' || carry || timedRank
   const standalone = scenario === 'plan-only' || replayFirst
   const ratio = scenario === 'ratio' || correction || delivery || paging || standalone
-  const purpose = scenario === 'purpose' || exhausted || partial || ratio
+  const purpose = scenario === 'purpose' || scenario === 'per-recall' || exhausted || partial || ratio
   const coverage = scenario === 'coverage' || unbound
   const invalidate = scenario === 'invalidate'
   const pendingInvalidation = invalidate || scenario === 'unload-prepared'
@@ -699,6 +699,7 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
         ...(columns ? { candidateOptionRows: 32, candidateOptionKinds: ['grouped', 'role'] } : {}),
         ...(work || older || replayFirst ? { workDecision: { mode: 'active', maxQuestions: older ? 16 : ten ? 12 : scenario === 'work-limited' ? 1 : 2,
           maxWaitMs: 4000, ruleVersion: 'work-test', logOdds: 2 } } : {}),
+        ...(scenario === 'per-recall' ? { recallClock: 'per-recall', maxRecallQuestions: 24, recallTimeoutMs: 60000 } : {}),
         ...(exhausted || scenario === 'page-limited' ? { maxRecallQuestions: 17 } : {}),
         ...(reordered ? { relevanceConcurrency: 2 } : {}),
         timeoutMs: 5000, maxRequestBytes: 32768, sessionDataClasses: ['workspace'],
@@ -729,7 +730,7 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
         jev: Jev, relevance: ContinuumJev, memory: ContinuumMemory,
       })
     })
-    const recorder = work || scenario === 'purpose' || ratio ? installRequestDispatchRecorder(ctx) : undefined
+    const recorder = work || scenario === 'purpose' || scenario === 'per-recall' || ratio ? installRequestDispatchRecorder(ctx) : undefined
     if (comparePages) {
       try {
         const adapter = new BoundedAdapter([textResponse('Noted.'), textResponse('Done.')])
@@ -1234,6 +1235,12 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
       expect(requests.map(row => Object.keys(row.questions)[0])).toEqual(['d0_quote', 'm0', 'q0_direct0', 'd0_quote', 'm0', 'q0_direct0'])
       expect(requests[0]?.state).toEqual({ query })
       expect(requests[3]?.state).toEqual({ query: 'release PIN only' })
+      if (scenario === 'per-recall') {
+        expect(requests.flatMap(row => Object.keys(row.questions)).length).toBeGreaterThan(24)
+        for (const start of [0, 3]) {
+          expect(requests.slice(start, start + 3).flatMap(r => Object.keys(r.questions)).length).toBeLessThanOrEqual(24)
+        }
+      }
       const incremental = requests[5]?.questions
       expect(incremental?.q0_premise1_0?.instructions).toContain(query)
       expect(incremental?.q0_premise1_0?.instructions).toContain('Release date is Friday.')

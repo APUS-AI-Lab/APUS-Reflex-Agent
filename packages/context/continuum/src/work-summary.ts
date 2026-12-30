@@ -10,7 +10,7 @@ import { fusionInput, verifiedFusion, type VerifyFusion } from './work-integrati
 
 export interface SummaryLimits {
   readonly stepsPerCall?: number | undefined
-  readonly maxCalls: number
+  readonly maxCalls: number | 'unlimited'
   readonly maxTokens: number
   readonly timeoutMs: number
 }
@@ -93,11 +93,13 @@ export async function summarizeStep(ctx: Context, session: Session, chain: WorkC
   const events = session.snapshotEvents()
   const visible = new Map(session.deriveMessages().map(m => [m.id, m]))
   const observations: { source: string; seq: number; text: string }[] = []
-  const summary = Object.fromEntries(Object.entries(update.summary).filter(([key, items]) =>
+  let summary = Object.fromEntries(Object.entries(update.summary).filter(([key, items]) =>
     key !== 'receipts' && items.length && !(key === 'objectives' && isDeepStrictEqual(items, update.summary.requirements))))
   const partial: number[] = []
   const failedEvents = new Set(update.summaryFailures?.flatMap(failure => failure.events))
+  const complete = summary
   const encode = (earlierTentativeReadings?: string[]) => JSON.stringify({ summary, earlierTentativeReadings,
+    ...(summary === complete ? {} : { partialSummary: true }),
     observations: observations.map(({ source, text }) => ({ source, text })),
     pendingOutsideBatch: (update.pendingObservations?.length ?? 0) - observations.length })
   for (const seq of update.pendingObservations.toReversed()) {
@@ -112,6 +114,19 @@ export async function summarizeStep(ctx: Context, session: Session, chain: WorkC
     if (failedEvents.size && message.role !== 'tool') continue
     const source = message.role === 'tool' ? message.isError ? 'error' : 'tool' : 'reply'
     observations.unshift({ source, seq, text })
+    // New evidence must not compete with an ever-growing copy of the journal. Keep whole readings only.
+    if (limits.maxCalls === 'unlimited' && observations.length === 1 && Buffer.byteLength(encode()) > maxBytes) {
+      summary = { requirements: update.summary.requirements }
+      if (Buffer.byteLength(encode()) > maxBytes) summary = {}
+      const recent: string[] = []
+      for (const reading of update.summary.interpretations.toReversed()) {
+        if (update.summary.superseded.includes(reading)) continue
+        recent.unshift(reading)
+        summary['interpretations'] = recent
+        if (Buffer.byteLength(encode()) > maxBytes) { recent.shift(); break }
+      }
+      if (!recent.length) delete summary['interpretations']
+    }
     if (Buffer.byteLength(encode()) <= maxBytes) {
       if (failedEvents.size) break
       continue
@@ -169,7 +184,7 @@ export async function summarizeStep(ctx: Context, session: Session, chain: WorkC
  * @param current - Recheck authority immediately before acceptance.
  * @param verify - Independent semantic acceptance, not the generator's own assessment.
  */
-export async function mergeEarlierWork(ctx: Context, session: Session, chain: WorkChain, limits: SummaryLimits,
+export async function mergeEarlierWork(ctx: Context, session: Session, chain: WorkChain, limits: SummaryLimits & { maxCalls: number },
   maxBytes: number, signal: AbortSignal, current: () => boolean, verify: VerifyFusion): Promise<void> {
   if (!chain.claimMerge(limits.maxCalls)) return
   const [header] = chain.snapshot()

@@ -341,6 +341,15 @@ export interface ContinuumMemorySelector {
    * @returns Idempotent release reporting remaining milliseconds at the first release.
    */
   beginRecall?(agent: Agent, turn: number): () => number
+  /** Bound one automatic search or explicit lookup, including preparation and all concurrent branches.
+   * @param agent - Session owner.
+   * @param parent - Upstream cancellation, never cancelled by the search.
+   * @param read - All stages receive the same private signal.
+   * @param expired - Report a local timeout without treating it as a negative result.
+   * @returns The read result or nothing after a local deadline.
+   */
+  withinRecall?<T>(agent: Agent, parent: AbortSignal, read: (signal: AbortSignal) => Promise<T>,
+    expired?: () => void): Promise<T | undefined>
   /** Assess a bounded set of work groups without changing long-term memory selection.
    * @param agent - Owner of the session and budget.
    * @param input - Current question, authorized excerpts and durable preparation callback.
@@ -349,6 +358,7 @@ export interface ContinuumMemorySelector {
    */
   judgeWork?(agent: Agent, input: {
     /** Separate per-turn judgements. The recall budget sees the query and usage, never the other lanes' rows. */
+    readonly trajectory?: boolean
     readonly lane?: 'recent' | 'task' | 'recall' | 'goal' | 'relation' | 'summary'
     readonly query: string
     readonly rows: readonly {
@@ -838,7 +848,7 @@ export function installContinuumMemoryControllerContext(
         const controller = agent && controllerOf(agent)
         const page = args.cursor !== undefined ? window?.pages.get(args.cursor) : undefined
         if (!agent || !controller || !selector || !window || window.stopped || window.exhausted || selector.recallPaused?.(agent) || !active
-          || (!page?.returned && window.usage.searches >= (window.settings.memorySearchLimit ?? 0))
+          || (!selector.withinRecall && !page?.returned && window.usage.searches >= (window.settings.memorySearchLimit ?? 0))
           || controller.state().mode !== 'active' || selector.runtimeConfiguration?.().mode !== 'active') {
           throw new Error('Memory search is unavailable for this turn.')
         }
@@ -896,7 +906,7 @@ export function installContinuumMemoryControllerContext(
         if (window.seen.has(fingerprint)) throw new Error('This question has already been searched.')
         window.seen.add(fingerprint)
         window.usage.searches++
-        const result = await memorySearch(window.settings, query, agent, window.turn, window.step, signal, {
+        const search = (scope: AbortSignal) => memorySearch(window.settings, query, agent, window.turn, window.step, scope, {
           kind: 'lookup', limit: Math.min(limit, window.settings.lookupLimit ?? limit), explicitLimit: args.limit, window, callId, fingerprint,
           accepts: (row) => {
             const source = evidenceOf(row, agent.session)
@@ -904,6 +914,10 @@ export function installContinuumMemoryControllerContext(
             return (!args.source || source.role === args.source) && (!from || (!!day && day >= from && day <= to))
           },
         })
+        const result = selector.withinRecall
+          ? await selector.withinRecall(agent, signal, search, () => {
+            throw new Error('The memory search timed out. Do not infer absence.')
+          }) : await search(signal)
         const after = lookups.get(agent.session)
         if (selector.recallPaused?.(agent) && result?.kind !== 'recall') {
           throw new Error('No settled result for this step. An interrupted search does not establish absence.')
@@ -959,7 +973,7 @@ export function installContinuumMemoryControllerContext(
     let recentPlan: WorkPlan = { ...position, current, groups: [] }
     if (independent) history.bindRecent?.(session, recentPlan)
     const native = work && (independent || work.mode !== 'off') ? session.deriveMessages() : []
-    const choose = async (lane: 'task' | 'recent' | 'recall') => {
+    const choose = async (lane: 'task' | 'recent' | 'recall', scope = signal) => {
       const recent = lane === 'recent'
       const budgetOnly = lane === 'recall'
       if (!work || !history || !current() || !(step > 1 || decision.messages.length)
@@ -1067,8 +1081,8 @@ export function installContinuumMemoryControllerContext(
           revision: JSON.stringify([ticket.generation, ticket.principal,
             ctx.get('sessionProjections')?.stateOf(agent.session, 'goal')?.current?.goal.revision]),
           prepare: evidence => valid() ? history.prepareWorkBatch?.(agent.session, plan, evidence) : undefined,
-        }, signal).catch((error: unknown) => {
-          signal.throwIfAborted()
+        }, scope).catch((error: unknown) => {
+          scope.throwIfAborted()
           if (!independent || lane !== 'task') throw error
           // The provider owns shared stop decisions. Discard only this optional judgement, without retrying it.
           ctx.logger.warn('Continuum: task judgement failed; no task additions for this step.')
@@ -1117,15 +1131,18 @@ export function installContinuumMemoryControllerContext(
       if (!independent) bindTask(await taskSelection)
       bound = true
     }
-    const recall = async () => {
-      const budget = await choose('recall')
+    const recall = async (scope: AbortSignal) => {
+      const budget = await choose('recall', scope)
+      scope.throwIfAborted()
       const limits = stepSettings(session, budget?.choices)
-      return memorySearch(limits, query.text, agent, turn, step, signal, {
+      return memorySearch(limits, query.text, agent, turn, step, scope, {
         kind: 'automatic', composition, note, decision, messages, source: query.source, target,
         blocked: window?.turn === turn && (window.stopped || window.exhausted === true), delivery,
       })
     }
-    const pendingRecall = recall()
+    const selector = selectorOf()
+    const pendingRecall = selector?.withinRecall
+      ? selector.withinRecall(agent, signal, recall, () => { note.decide('unavailable') }) : recall(signal)
     const [result, task] = await Promise.all([pendingRecall, taskSelection, recentSelection]).catch(async (error: unknown) => {
       await Promise.allSettled([pendingRecall, taskSelection, recentSelection])
       throw error
@@ -1280,7 +1297,7 @@ export function installContinuumMemoryControllerContext(
       // Ending searches closes dispatch, not a completed read. Removing its window still revokes both.
       const canRead = readGuard(controller, ticket, () => isActive()
         && (!lookup || lookups.get(agent.session) === lookup.window), principalOf, agent)
-      const stillAuthorized = () => !lookup?.window.stopped && canRead()
+      const stillAuthorized = () => !signal.aborted && !lookup?.window.stopped && canRead()
       const guardCurrent = (id: string, required: readonly string[] = [], historical?: () => boolean, premises: string[] = [],
         selection?: EvidenceSelection, coverage?: Pick<EvidenceSelection, 'message' | 'rows'>) => {
         if ((enforce || config.evidenceRecall) && history !== undefined && typeof history.guardRecall === 'function') {
@@ -1434,6 +1451,7 @@ export function installContinuumMemoryControllerContext(
         }
         throw error
       })
+      signal.throwIfAborted()
       const recentOriginals = hybrid && config.pendingOriginal && !prefix
         ? controller.authorizedCorpus(ticket)?.filter(record => record.sourceRefs.every(ref => ref.sessionId === agent.session.id)
           && config.pendingOriginal?.(record)) ?? [] : []
@@ -1449,7 +1467,12 @@ export function installContinuumMemoryControllerContext(
         }
         if (window?.turn === turn && (!lookup || lookup.window === window)) window.stopped = true
       }
-      if (direct && !targets) { stopSearches(); note?.decide('unavailable'); return undefined }
+      if (direct && !targets) {
+        if (!selector?.withinRecall) stopSearches()
+        note?.decide('unavailable')
+        if (lookup && selector?.withinRecall) throw new Error('The memory search did not settle. Do not infer absence.')
+        return undefined
+      }
       if (direct && !isCurrent()) { note?.decide('stale'); return undefined }
       const historicalPrefix = prefix
       const draft = historicalPrefix !== undefined
@@ -2158,11 +2181,12 @@ export function installContinuumMemoryControllerContext(
         },
         recallId,
       }, signal)
+      signal.throwIfAborted()
       // A locally oversized request cannot revoke the remaining allowance for a narrower query.
       if (selection.failure && !['request-budget', 'question-budget', 'retention-limit', 'deadline', 'expired-input'].includes(selection.failure)) stopSearches()
       const classification = selection.evaluation?.classification
       // A locally bounded set of completed groups is not a failed provider call. Its other groups remain unknown.
-      if (!selector.recallPaused?.(agent) && classification?.reason !== 'request-budget' && !(guardedHistory && classification?.kind === 'answered')
+      if (!selector.withinRecall && !selector.recallPaused?.(agent) && classification?.reason !== 'request-budget' && !(guardedHistory && classification?.kind === 'answered')
         && selection.evaluation?.annotations?.some(row => row.kind === 'classification-incomplete')) {
         const window = lookups.get(agent.session)
         if (window) window.exhausted = true
@@ -3155,9 +3179,12 @@ function recallNote(
   composition: RecallQueryComposition,
 ): RecallNote {
   const recallId = randomUUID()
+  let settled = false
   return {
     recallId,
     decide: (reason, outcome = {}) => {
+      if (settled) return
+      settled = true
       const { report, injectedRecords, alreadyPresentRecords, resultMessageId, selectionFacts, retrievalTraced } = outcome
       recordMemoryRecallDecision(retrievalRecorder(ctx, agent), {
         turn, step, recallId,

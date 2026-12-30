@@ -16,7 +16,7 @@ function compose(last) {
   return applyEntryPatches(base, [...read('evaluation'), ...last], () => assert.fail('Unknown plugin'))
 }
 
-test('the final SDK layer keeps long-task recall and paced turn summaries together', () => {
+test('the final SDK layer keeps long-task recall and trajectory summaries together', () => {
   const result = compose(longTaskRows())
   verify(result, env)
   const resolved = structuredClone(result)
@@ -24,25 +24,29 @@ test('the final SDK layer keeps long-task recall and paced turn summaries togeth
   verify(resolved, env)
   const cfg = id => interpolate({ process: { env } }, result.find(row => row.id === id).config)
   const selector = cfg('continuum-jev')
-  assert.equal(selector.recallTimeoutMs, 360000)
-  assert.equal(selector.recallClock, 'active-time')
-  assert.deepEqual(selector.recallPacing, { initialMs: 45000, refillMs: 600, minimumMs: 12000 })
+  assert.equal(selector.recallTimeoutMs, 60000)
+  assert.equal(selector.recallClock, 'per-recall')
+  assert.equal(selector.recallPacing, undefined)
   assert.equal(selector.workDecision.maxWaitMs, 12000)
-  assert.equal(selector.maxRecallQuestions, 4096)
+  assert.equal(selector.maxRecallQuestions, 1024)
   assert.equal(cfg('jev').timeoutMs, 45000)
   assert.equal(cfg('continuum-memory').maxPostingRows, 32768)
   assert.equal(cfg('continuum-memory').sharing, 'session')
   assert.equal(cfg('continuum-memory').evidenceUse, true)
   const work = cfg('continuum-memory').workContext
   assert.equal(work.longTaskEvidence, true)
-  assert.deepEqual(work.turnMemory.summary, { maxCalls: 12, stepsPerCall: 20, maxTokens: 1024, timeoutMs: 60000 })
+  assert.deepEqual(work.turnMemory.summary, { maxCalls: 'unlimited', maxTokens: 1024, timeoutMs: 60000 })
   assert.equal(work.turnMemory.revisitAfterSteps, 5)
 })
 
-test('refuses a later layer that restores elapsed time, removes pacing or silently drops the work chain', () => {
+test('refuses a later layer that restores turn budgets, adds pacing or silently drops the work chain', () => {
   for (const mutate of [
     rows => { delete rows.find(r => r.id === 'continuum-jev').config.recallClock },
-    rows => { delete rows.find(r => r.id === 'continuum-jev').config.recallPacing },
+    rows => { rows.find(r => r.id === 'continuum-jev').config.recallPacing = { initialMs: 45000, refillMs: 600, minimumMs: 12000 } },
+    rows => { rows.find(r => r.id === 'continuum-jev').config.recallClock = 'active-time' },
+    rows => { rows.find(r => r.id === 'continuum-jev').config.recallTimeoutMs = 360000 },
+    rows => { rows.find(r => r.id === 'continuum-jev').config.maxRecallQuestions = 4096 },
+    rows => { rows.find(r => r.id === 'continuum-memory').config.workContext.turnMemory.summary.stepsPerCall = 20 },
     rows => { delete rows.find(r => r.id === 'continuum-memory').config.workContext.turnMemory },
     rows => { rows.find(r => r.id === 'continuum-memory').config.workContext.turnMemory.summary.maxCalls = 2 },
     rows => { rows.find(r => r.id === 'continuum-jev').config.workDecision.maxWaitMs = 4000 },

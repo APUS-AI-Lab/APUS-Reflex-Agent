@@ -16,7 +16,7 @@ export interface TurnMemorySettings {
   readonly root: string
   readonly matchTasks?: boolean
   readonly summary?: import('./work-summary.ts').SummaryLimits | undefined
-  readonly merge?: import('./work-summary.ts').SummaryLimits | undefined
+  readonly merge?: (import('./work-summary.ts').SummaryLimits & { maxCalls: number }) | undefined
 }
 
 export interface TurnMemory {
@@ -74,10 +74,11 @@ export class WorkChain {
    * @param stepsPerCall - Release the first allowance after step one, then one per interval.
    * @returns An uncharged snapshot for the just-closed step, including deferred evidence.
    */
-  planSummary(maxCalls: number, stepsPerCall?: number) {
+  planSummary(maxCalls: number | 'unlimited', stepsPerCall?: number) {
     const turn = this.turns.at(-1)
-    if (!turn || !this.ready || turn.status !== 'active' || (turn.summaryAttempts ?? 0) >= maxCalls) return
-    if (stepsPerCall && (turn.summaryAttempts ?? 0) >= Math.ceil(turn.steps / stepsPerCall)) return
+    if (!turn || !this.ready || turn.status !== 'active'
+      || (maxCalls !== 'unlimited' && (turn.summaryAttempts ?? 0) >= maxCalls)) return
+    if (maxCalls !== 'unlimited' && stepsPerCall && (turn.summaryAttempts ?? 0) >= Math.ceil(turn.steps / stepsPerCall)) return
     this.ready = false
     if (!turn.pendingObservations?.length || !turn.summary.requirements.length) return
     return structuredClone(turn)
@@ -102,10 +103,11 @@ export class WorkChain {
    * @param maxCalls - Per-turn ceiling, including failed streams.
    * @returns Position for the matching response, or nothing after a concurrent change.
    */
-  reserveSummary(position: WorkPosition, maxCalls: number): WorkPosition | undefined {
+  reserveSummary(position: WorkPosition, maxCalls: number | 'unlimited'): WorkPosition | undefined {
     const turn = this.turns.at(-1)
     if (!turn || turn.status !== 'active' || turn.turn !== position.turn || turn.steps !== position.step
-      || turn.version !== position.version || (turn.summaryAttempts ?? 0) >= maxCalls) return
+      || turn.version !== position.version
+      || (maxCalls !== 'unlimited' && (turn.summaryAttempts ?? 0) >= maxCalls)) return
     const next = { ...turn, summaryAttempts: (turn.summaryAttempts ?? 0) + 1, version: turn.version + 1, updatedAt: Date.now() }
     this.commit(next)
     return { ...position, version: next.version }
