@@ -50,7 +50,9 @@ import { isIndexableSourceEvent, memorySources, observeMemorySource } from './me
 import { appendReusedReplayEvidence as rebindReplayEvidence, type ReusedReplayEvidenceCounts } from './replay-reuse.ts'
 import { assistantQuestionSeq, canReadAssistantExcerpt, executionRecordContent, MAX_EXECUTION_RECORD_CHARS } from './source-excerpt.ts'
 import { rankedMemoryCandidate, retrieveMemoryWorkingSet, type MemoryCandidate, type MemoryCandidatePool } from './retrieval.ts'
-import { compareAndSettle, comparisonStatement, makePairs, writeAlternatives, type ComparisonStatement } from './conflict.ts'
+import { compareAndSettle, comparisonOptions, comparisonStatement, makePairs, writeAlternatives, type ComparisonStatement } from './conflict.ts'
+import { captureObservationEvidence } from './observation-evidence.ts'
+import { observedJournal, observeRecall, scopeRefs, type RecallObservation } from './store-observation.ts'
 import { ConflictWrites } from './conflict-writes.ts'
 import { openConflictStore, type ConflictStore } from './conflict-store.ts'
 import { MAX_RERANK_CANDIDATES, buildHybridDraft, completeHybridRecall, isSnapshotConflict, preferHybridPeer, toMemoryCandidates } from './recall-routes.ts'
@@ -61,7 +63,7 @@ import { ContinuumL1Index, type ContinuumHybridTextRanker, type ContinuumTextRan
 import { SessionIndexPool, type IndexLease, type IndexPoolLimits } from './index-pool.ts'
 import { Bm25StoreError, type Bm25JournalMode } from './bm25-schema.ts'
 import { freezeHistoryIndex, openHistoryIndex, type HistoryMount } from './history-snapshot.ts'
-import { ContinuumMemoryIndexStore, readBm25AlgorithmVersions, type Bm25Snapshot, type Bm25StoredSource } from './bm25-store.ts'
+import { ContinuumMemoryIndexStore, readBm25AlgorithmVersions, type Bm25Snapshot, type Bm25StoredSource, type Bm25WriteResult } from './bm25-store.ts'
 import type {
   DocumentContribution, HybridDraft, HybridRankingLimits, IndexWrite, L1GateEvidence, MemoryTagProjection, RankedRouteRow, RecordKey,
 } from './bm25-types.ts'
@@ -599,6 +601,7 @@ export interface ContinuumMemoryService {
     readonly recallId: string
     readonly snapshotVersion: number
     readonly payloadJson: string
+    readonly observation?: RecallObservation
   }): Promise<void>
   /** Prepare a secondary classification without activating it or changing the source record.
    * @param agent - Agent whose Session owns the records and classifications.
@@ -901,9 +904,14 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         const store = await this.comparisonStore
         const leftId = this.conflictRecordIdentity(prior)
         const identity = JSON.stringify([session.id, event.seq, options.calibrationVersion, leftId, rightId])
+        const local = prior.sourceRefs.every(ref => ref.sessionId === session.id)
+          && next.sourceRefs.every(ref => ref.sessionId === session.id)
+        const authorized = local && this.observationGeneration(agent, ['sendToJev', 'recall'])
+        const metadata = { recordSeq: event.seq }
+        const journal = authorized ? observedJournal(this.ctx, session, store, metadata, authorized) : store
         const result = await compareAndSettle(agent, identity, {
           purpose: 'write', left, right, isCurrent: () => current(prior), minChoiceConfidence: options.minChoiceConfidence,
-        }, store, compare, signal)
+        }, journal, compare, signal)
         if (result.kind === 'unknown') {
           if (result.beforePrepare && result.reason === 'request-budget' && current(prior)) return 'budget'
           if (result.reason === 'settlement-unavailable') this.ctx.logger.warn('Could not verify the write comparison receipt.')
@@ -913,7 +921,11 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         const kind = result.relation
         if (kind !== 'independent' && kind !== 'unknown') {
           try {
-            await store.link(leftId, rightId, kind)
+            const committed = await store.link(leftId, rightId, kind)
+            if (committed && authorized) captureObservationEvidence(this.ctx, session, 'memory_relation', () => ({ metadata,
+              input: { left: { recordId: prior.id, revision: prior.revision }, right: { recordId: next.id, revision: next.revision } },
+              output: { relation: kind, status: 'committed' },
+            }), authorized)
           } catch (_error: unknown) {
             this.ctx.logger.warn('Write comparison settled but its relation could not be confirmed.')
           }
@@ -1056,6 +1068,8 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       if (!valid()) return
       this.comparisonStore ??= openConflictStore(backend)
       const store = await this.comparisonStore
+      const authorized = this.observationGeneration(agent, ['recall', 'sendToJev'])
+      const local = (record: MemoryRecord) => record.sourceRefs.length > 0 && record.sourceRefs.every(ref => ref.sessionId === owner)
       const ordered = [...candidates]
       const touched = new Set<MemoryRecord>()
       const notes = new Map<MemoryId, { text: string; requires?: string }>()
@@ -1075,9 +1089,11 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         if (!valid()) return
         decision.reused = relation !== undefined
         const identity = JSON.stringify([owner, recallId, leftId, rightId])
+        const journal = authorized && local(left) && local(right)
+          ? observedJournal(this.ctx, session, store, { recallId }, authorized) : store
         const result = await compareAndSettle(agent, identity, {
           purpose: 'query', left: a, right: b, question: query, relation, isCurrent: valid, minChoiceConfidence: options.minChoiceConfidence,
-        }, store, selector.compareEvidence.bind(selector), cancel, (key) => { decision.keys.push(key) })
+        }, journal, selector.compareEvidence.bind(selector), cancel, (key) => { decision.keys.push(key) })
         if (!valid()) return
         if (result.kind !== 'answered') { decision.status = result.reason; continue }
         decision.relation = result.relation
@@ -1127,11 +1143,24 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       return { ordered, notes, confirm: async (text, requirements) => {
         if (!valid()) return false
         try {
-          const confirmed = await store.recordApplication({
+          const application: Parameters<ConflictStore['recordApplication']>[0] = {
             sessionId: String(owner), recallId, mode, before: ids(candidates), proposed: ids(ordered), decisions,
             requiredMessageIds: requirements, reason: mode === 'shadow' ? 'observe' : touched.size ? 'question' : 'unchanged',
             digest: createHash('sha256').update(text).digest('hex'),
-          })
+          }
+          const confirmed = await store.recordApplication(application)
+          if (confirmed && authorized && candidates.every(item => local(item.record)) && pairs.every(pair => pair.every(local))) {
+            captureObservationEvidence(this.ctx, session, 'memory_order', () => {
+              const { sessionId, recallId, mode, before, decisions, ...output } = application
+              const statuses = new Set<string>([...Object.values(comparisonOptions).flat(), 'missing-source', 'incomplete-excerpt',
+                'request-budget', 'timeout', 'cancelled', 'invalidated', 'invalid-response', 'settlement-unavailable',
+                'missing-credential', 'transport', 'http', 'rate-limited', 'provider-error', 'comparison-unavailable',
+                'invalid-question-scope', 'unprepared-response'])
+              return { metadata: { recallId }, input: { sessionId, recallId, mode, before },
+                output: { ...output, decisions: decisions?.map(({ status, ...decision }) => ({ ...decision,
+                  status: statuses.has(status) ? status : 'comparison-unavailable' })) } }
+            }, authorized)
+          }
           return confirmed && valid()
         } catch (_error: unknown) {
           this.ctx.logger.warn('Continuum could not confirm the proposed recall order.')
@@ -1263,6 +1292,11 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         return this.workChains.get(session)?.journal.input(turn, step, work.maxBytes, work.turnMemory.recentTurnCount, undefined, visible,
           work.turnMemory.revisitAfterSteps)
       },
+      historyGeneration: (session: Session) => {
+        const agent = this.agentsBySession.get(session.id)
+        if (agent?.session === session) return this.observationGeneration(agent, ['readback', 'recall'])
+        return undefined
+      },
       evidenceRecall, evidencePlan: config.evidencePlan, historyAllowed: () => this.permitted('readback') && this.permitted('recall'),
       evidenceCoverageMode: config.evidenceCoverageMode, conflict: config.conflict,
       ...(config.historyRetainTokens === undefined ? {} : { historyRetainTokens: config.historyRetainTokens }),
@@ -1289,7 +1323,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     })
     if (scoped) ctx.on('tools/pre-execute', async (exec, next) => {
       if (['history_search', 'history_read', 'reflex_memory', 'search_shared_history'].includes(exec.name)
-        && !this.permitted('readback')) return { kind: 'deny' as const, reason: 'The current policy forbids source readback.' }
+        && !(exec.agent ? this.checkOperation(exec.agent.session, 'readback') : this.permitted('readback'))) return { kind: 'deny' as const, reason: 'The current policy forbids source readback.' }
       // A grant covers individual records, not the complete log of their source Session.
       if (exec.name !== 'history_read' && exec.name !== 'history_search') return next()
       const args = exec.arguments
@@ -1338,7 +1372,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         admission: config.admission ?? 'explicit',
         trace: config.trace, requireSelector: config.requireSelector, conflict: config.conflict,
       }
-      installContinuumMemoryControllerContext(ctx, agent => this.reflexReady() && this.permitted('sendToJev') ? this.projectionFor(agent, {
+      installContinuumMemoryControllerContext(ctx, agent => this.reflexReady() && this.checkOperation(agent.session, 'sendToJev') ? this.projectionFor(agent, {
         enabled: readSetting(config.enabled), mode: readSetting(config.mode), reflexMounted: ctx.get('jev') !== undefined,
       }).controller : undefined, () => principal, retrievalConfig, () => ctx.get('continuumMemorySelector'),
       (agent, lookup, afterInput) => {
@@ -2638,7 +2672,9 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     const ranker = this.ctx.get('continuumTextRanker')
     if (!isHybridRanker(ranker)) throw new Error('Continuum hybrid recall requires a complete hybrid text ranker')
     const controller = this.controller(agent)
-    if (!controller.isCurrent(ticket) || !ticket.principal.scopes.length) return undefined
+    const valid = controller.isCurrent(ticket) && ticket.principal.scopes.length > 0
+    this.checkOperation(agent.session, 'recall', { ticket, turn, step, valid })
+    if (!valid) return undefined
     const userPartition = ticket.principal.userPartition
     const indexPath = this.config.indexPath
     if (userPartition === undefined || indexPath === undefined) throw new Error('Continuum hybrid read has no trusted identity')
@@ -2916,10 +2952,23 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     readonly recallId: string
     readonly snapshotVersion: number
     readonly payloadJson: string
+    readonly observation?: RecallObservation
   }): Promise<void> {
     using lease = await this.hybridStoreFor(agent, 'writers')
     const { store } = lease
-    await store.recordRecall({ ...input, sessionId: agent.session.id })
+    const { observation, ...trace } = input
+    const session = agent.session
+    const projection = this.projections.get(agent)
+    await store.recordRecall({ ...trace, sessionId: session.id })
+    if (!observation || !projection) return
+    const { ticket } = observation
+    const current = () => agent.session === session && this.projections.get(agent) === projection
+      && !this.disposedAgents.has(agent) && projection.controller.isCurrent(ticket) && this.permitted('recall')
+    observeRecall(this.ctx, session, trace, observation, current, (id, revision) => {
+      const row = projection.store.get(createMemoryId(id))
+      return row !== undefined && (revision === undefined || row.revision === revision) && ticket.principal.scopes.includes(row.scope)
+        && row.sourceRefs.length > 0 && row.sourceRefs.every(ref => ref.sessionId === session.id)
+    })
   }
 
   private hybridRankingLimits(): HybridRankingLimits {
@@ -3009,6 +3058,44 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
   private synchronizeControllers(): void {
     const switchConfig = this.switchConfig()
     for (const { controller } of this.projections.values()) controller.setSwitch(switchConfig)
+  }
+
+  private observationGeneration(agent: Agent, operations: readonly ('index' | 'readback' | 'recall' | 'sendToJev')[]) {
+    const session = agent.session
+    const projection = this.projections.get(agent)
+    const fresh = projection?.controller.captureAdmissionGeneration()
+    const allowed = () => operations.every(operation => this.permitted(operation))
+    if (!fresh || !fresh() || !allowed() || this.disposedAgents.has(agent)) return undefined
+    return () => fresh() && allowed() && !this.disposedAgents.has(agent) && agent.session === session
+      && projection === this.projections.get(agent)
+  }
+
+  private checkOperation(session: Session, operation: 'index' | 'readback' | 'recall' | 'sendToJev',
+    read?: { ticket: ContinuumMemoryReadTicket; valid: boolean; turn: number; step: number }): boolean {
+    const policy = this.config.accessPolicy
+    const checkedAt = Date.now()
+    const allowed = (!policy || (policy[operation] && checkedAt < policy.expiresAt)) && (!read || read.valid)
+    const agent = this.agentsBySession.get(session.id)
+    if (agent && agent.session !== session) return allowed
+    const projection = agent && this.projections.get(agent)
+    const fresh = projection?.controller.captureAdmissionGeneration()
+    const current = () => (!agent
+      || (!this.disposedAgents.has(agent) && agent.session === session && this.projections.get(agent) === projection))
+      && (!allowed || ((!fresh || fresh()) && this.permitted(operation)
+        && (!read || projection?.controller.isCurrent(read.ticket) === true)))
+    captureObservationEvidence(this.ctx, session, 'memory_access', () => {
+      const opened = read ?? (agent && this.openSteps.get(agent))
+      const accessPolicy = policy && { version: policy.version, expiresAt: policy.expiresAt, index: policy.index,
+        recall: policy.recall, readback: policy.readback, sendToJev: policy.sendToJev }
+      return { metadata: { checkedAt, operation, turn: opened?.turn, step: opened?.step, check: read ? 'ticket' : 'policy' },
+        input: { operation, accessPolicy, sharing: this.config.sharing ?? 'legacy',
+          scopes: scopeRefs(read?.valid ? read.ticket.principal.scopes : this.readable(session)),
+          fullTextSources: this.config.fullTextSources },
+        output: { allowed, generation: read?.ticket.generation,
+          denialReason: allowed ? undefined : policy && checkedAt >= policy.expiresAt ? 'expired'
+            : policy && !policy[operation] ? 'policy' : 'invalid-ticket-or-empty-scope' } }
+    }, current)
+    return allowed
   }
 
   private permitted(operation: 'recall' | 'readback' | 'sendToJev' | 'index'): boolean {
@@ -3310,6 +3397,16 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       && this.readable(agent.session).includes(record.scope)
   }
 
+  private observeCommit(agent: Agent, record: MemoryRecord, attribution: { writeId: string; attemptId: string },
+    result: Bm25WriteResult, indexSeq: number, current: (() => boolean) | undefined): void {
+    if (!current || !record.sourceRefs.length || record.sourceRefs.some(ref => ref.sessionId !== agent.session.id)) return
+    captureObservationEvidence(this.ctx, agent.session, 'index_commit', () => {
+      const { recordId, revision, snapshotVersion, deduplicated } = result
+      return { metadata: { indexSeq, writeId: attribution.writeId, attemptId: attribution.attemptId },
+        output: { indexCommit: { recordId, revision, snapshotVersion, deduplicated } } }
+    }, current)
+  }
+
   /** Resolve, tokenize and commit one record before publishing its rebuilt fact. */
   private async indexHybridCreate(
     agent: Agent,
@@ -3317,6 +3414,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     attribution: { readonly writeId: string; readonly origin: MemoryWriteOrigin; readonly attemptId: string },
     signal: AbortSignal, pair?: WindowIndex,
   ): Promise<SessionEvent<'continuum/memory-index-rebuilt'>> {
+    const current = this.observationGeneration(agent, ['index'])
     const startedAt = Date.now()
     const early = pair?.preparation
     const prepared = early && await early.result
@@ -3351,12 +3449,14 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     const snapshot = await store.readQueryState(this.readable(agent.session))
     this.unindexed.delete(record)
     if (pair && tag) pair.count = snapshot.activeRecords
-    return agent.session.append('continuum/memory-index-rebuilt', {
+    const rebuilt = agent.session.append('continuum/memory-index-rebuilt', {
       scope: 'bounded', indexedRecords: snapshot.activeRecords,
       pendingRecords: Math.max(0, this.hybridPending - 1), consumed: 1,
       appliedRecords: [{ recordId: record.id, revision: record.revision }],
       startedAt, endedAt: Date.now(),
     })
+    this.observeCommit(agent, record, attribution, committed, rebuilt.seq, current)
+    return rebuilt
   }
 
   /** Retire one exact previous revision before its rebuilt fact is published. */
@@ -3367,6 +3467,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     attribution: { readonly writeId: string; readonly origin: MemoryWriteOrigin; readonly attemptId: string },
     signal: AbortSignal,
   ): Promise<void> {
+    const current = this.observationGeneration(agent, ['index'])
     const startedAt = Date.now()
     const write = this.indexWriteFor(agent, record, attribution)
     let contribution: DocumentContribution | undefined
@@ -3384,12 +3485,13 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       throw new Error('Continuum hybrid transition resolved a different record identity')
     }
     const snapshot = await store.readQueryState(this.readable(agent.session))
-    agent.session.append('continuum/memory-index-rebuilt', {
+    const rebuilt = agent.session.append('continuum/memory-index-rebuilt', {
       scope: 'bounded', indexedRecords: snapshot.activeRecords,
       pendingRecords: Math.max(0, this.hybridPending - 1), consumed: 1,
       appliedRecords: [{ recordId: record.id, revision: record.revision }],
       startedAt, endedAt: Date.now(),
     })
+    this.observeCommit(agent, record, attribution, committed, rebuilt.seq, current)
   }
 
   /** Persist one settled same-taxonomy projection after the exact record is committed. */
@@ -3781,7 +3883,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
   }
 
   private place(session: Session, record: NewMemoryRecord, origin: MemoryWriteOrigin, publication?: MemoryPublication): NewMemoryRecord {
-    if (!this.permitted('index')) throw new Error('This policy does not authorize a memory index')
+    if (!this.checkOperation(session, 'index')) throw new Error('This policy does not authorize a memory index')
     const access = this.access(session)
     if (!access) return record
     if (record.sourceRefs.some(ref => ref.sessionId !== session.id)) throw new Error('Memory sources must belong to the writing session')
@@ -3813,7 +3915,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     const store = memorySources(agent.session).restore(agent.session.id, (entry) => { tags.add(entry) },
       this.historyMounts.get(agent.session))
     const authority = this.access(agent.session) === undefined ? undefined : {
-      current: () => this.permitted('recall'),
+      current: () => this.permitted('recall') || this.checkOperation(agent.session, 'recall'),
       resolve: (requested: ContinuumMemoryReadTicket['principal']) => {
         const access = this.access(agent.session)
         if (!access || (requested.userPartition !== undefined && requested.userPartition !== access.principal)) return undefined

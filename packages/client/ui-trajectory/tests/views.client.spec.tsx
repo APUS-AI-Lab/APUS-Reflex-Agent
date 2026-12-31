@@ -1540,6 +1540,8 @@ it('opens shared observations on demand and returns to the original timeline', a
   const readPage = vi.fn(async () => Response.json({
     version: 1, snapshot_id: 'a'.repeat(64), offset: 0, total: 1, limit: 50, has_more: false,
     status: 'nodes_generated', unavailable: false, last_known_session_seq: 0,
+    delivery_run_id: 'r', trace_id: 'trace', delivered_through: 6,
+    delivery: { phase: 'accepted', acceptedThrough: 8, storedThrough: 6, traceId: 'trace', finalEnqueued: true },
     nodes: [{ node_id: 'root', parent_node_id: null, session_seq: 0, name: 'run',
       start_time_ns: '1700000000000000001', end_time_ns: '1700000000000000003',
       usage_details: { input: 12, output: 0 }, cost_details: { total: 0 }, model_parameters: { stream: false },
@@ -1559,6 +1561,9 @@ it('opens shared observations on demand and returns to the original timeline', a
       'cancelled before first token', '"stream": false', '"output": 0', '"total": 0']) expect(details).toContain(fact)
     expect(screen.getByText('false')).toBeTruthy()
     expect(screen.getByText('已生成节点')).toBeTruthy()
+    expect(details).toContain('"acceptedThrough": 8')
+    expect(details).toContain('"storedThrough": 6')
+    expect(details).toContain('"finalEnqueued": true')
     fireEvent.click(screen.getByRole('button', { name: '查看来源' }))
     expect(screen.getByRole('button', { name: '使用实际时长' })).toBeTruthy()
   } finally {

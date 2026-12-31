@@ -58,6 +58,8 @@ Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands` �
 
 [查询代理](src/observation.ts) 在当前操作者的本地会话中读取 `monitor/run-intent`，跳过从父会话继承的记录。连续的 Web 多轮使用首轮登记的 `traceUserId`；单次运行附带运行编号；评测附带评测与题目编号。身份缺失、冲突或来源不属于本会话及其可读后代时，整页拒绝。若 Hub 返回投递进度，宿主还会核对运行编号是否已在本会话登记。登记标识用于核对归属，不能替代登录；不同操作者仍需隔离 Web 宿主及会话存储。
 
+只有显式的 `previousRunId: null` 才能证明 Web 链首，缺键的旧 Web 登记不能授权查询。授权通过后，宿主仅在本地队列与会话、运行和 Hub 轨迹一致时附加页顶层 `delivery`，列出投递阶段 `phase`、受理位置 `acceptedThrough`、保存位置 `storedThrough`、尾记录入队标志 `finalEnqueued` 和轨迹标识 `traceId`。查询不发送事件，也不改节点输出；缺少回执不代表投递失败。
+
 ### 命令约定
 
 | 输入 | 结果 |

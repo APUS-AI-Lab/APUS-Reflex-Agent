@@ -40,7 +40,13 @@ export class ConflictStoreError extends Error {
 }
 
 // A batch failure is not evidence of which individual question failed.
-function stopped(reason: string, expectedCount: number, verified: boolean) {
+/** Normalize a comparison stop without inferring individual failed questions.
+ * @param reason - Failure reported to the journal.
+ * @param expectedCount - Number of prepared keys.
+ * @param verified - Whether a response was checked before settlement failed.
+ * @returns The stop fields stored alongside the preparation.
+ */
+export function stopped(reason: string, expectedCount: number, verified: boolean) {
   const known = ['timeout', 'cancelled', 'invalidated', 'invalid-response', 'settlement-unavailable',
     'missing-credential', 'transport', 'http', 'rate-limited', 'provider-error', 'comparison-unavailable']
   const code = known.includes(reason) ? reason : 'comparison-unavailable'
@@ -246,7 +252,10 @@ function parseSettled(value: unknown): SettledRecord | undefined {
   }
 }
 
-function digestOfIdentity(identity: string): string {
+/** @param identity - Private comparison identity.
+ * @returns Its stored opaque digest.
+ */
+export function digestOfIdentity(identity: string): string {
   return createHash('sha256').update(identity, 'utf8').digest('hex')
 }
 
@@ -308,7 +317,10 @@ function parseAdjacency(value: unknown, key: string): AdjacencyRecord | undefine
   }
 }
 
-function digestOfMaterial(request: unknown): string {
+/** @param request - Request bound to the comparison.
+ * @returns Its stored material digest.
+ */
+export function digestOfMaterial(request: unknown): string {
   try {
     const serialized = JSON.stringify(request)
     if (typeof serialized !== 'string') throw new TypeError('request has no JSON representation')

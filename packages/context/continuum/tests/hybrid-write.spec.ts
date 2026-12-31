@@ -713,6 +713,37 @@ describe('hybrid create indexing', () => {
       expect(new Set(comparisons.map(call => `${call.left.text}:${call.right.text}`)).size).toBe(expected)
     })
 
+  it('reports a committed same-session relation and the independently confirmed order', async () => {
+    const h = await harness(Promise.resolve(), false, 'explicit', false, {
+      sessionId: 'same-owner', sharing: 'session', online: 'lexical', compare: true,
+    })
+    const observed = new Map<string, unknown>()
+    h.ctx.provide('sessionNativeMonitor', { captureObservationEvidence(owner: unknown, kind: string,
+      build: () => unknown, current?: () => boolean) {
+      if (owner === h.agent.session && current?.()) observed.set(kind, build())
+    } } as never)
+    const { session } = h.agent
+    for (const [id, text] of [['a', 'I prefer red green ink.'], ['b', 'I prefer blue ink now.']] as const) {
+      const event = session.append('user/message', createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text }],
+      }), { surfaceOp: 'append' })
+      h.service.create(h.agent, { id: MemoryId(id), kind: 'fact', scope: 'workspace', content: text,
+        sourceRefs: [{ sessionId: session.id, eventSeq: event.seq }] })
+      await h.service.whenSettled(h.agent)
+      expect(await h.ctx.sessions.flush(session)).toBe(true)
+    }
+    await vi.waitFor(() => expect(observed.get('memory_relation')).toMatchObject({
+      input: { left: { recordId: 'a', revision: 1 }, right: { recordId: 'b', revision: 1 } }, output: { status: 'committed' },
+    }))
+    session.append('turn/start', { turn: 1 })
+    const question = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Which ink do I prefer now?' }] })
+    await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
+      messages: [question], turn: 1, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [question] }))
+    expect(observed.get('memory_order')).toMatchObject({ input: { sessionId: 'same-owner', before: expect.arrayContaining(['a@1', 'b@1']) },
+      output: { proposed: ['b@1', 'a@1'], digest: expect.stringMatching(/^[0-9a-f]{64}$/u) } })
+  })
+
   it('links a change between two source sessions at write time and uses both originals at question time', async () => {
     vi.stubEnv('CONTINUUM_CROSS_SESSION_MEMORY', 'true')
     const h = await harness(Promise.resolve(), false, 'explicit', false, {

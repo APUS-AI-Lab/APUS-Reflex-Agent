@@ -1,4 +1,5 @@
 /** Coverage-preserving, bounded Reflex relevance ranking and replayable receipts. */
+import { observeDecision, queryTrace } from './diagnostics.ts'
 import type Jev from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { JevProviderError, type JevChoiceBatchRequest, type JevNoulBatchRequest } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { parseJevResponse, MAX_JEV_QUESTIONS, MAX_JEV_CHOICES, JevConfigurationError, JevDisabledError, JevProtocolError, type JevSpec, type JevOutcome, type JevRequest, type JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
@@ -130,12 +131,15 @@ export interface MemorySelectionCandidate {
 
 /** Input to one Reflex memory-relevance batch. */
 const turnDeadline = Symbol('continuum:turn-deadline')
+const selectionTrace = Symbol('continuum:selection-trace')
 const priorDecisions = Symbol('continuum:turn-decisions')
 
 /** Authorized selection input with optional private, per-turn memoization. */
 export interface MemorySelectionRequest {
   /** Absolute monotonic cutoff inherited from direction selection, never serialized. */
   readonly [turnDeadline]?: number
+  /** Local counters held until this call receives its settlement sequence. */
+  readonly [selectionTrace]?: (output: object) => void
   /** A single call may read confirmed answers and stage its new answers until the Session accepts the settlement. */
   readonly [priorDecisions]?: {
     readonly snapshotIdentity?: string | undefined
@@ -896,19 +900,6 @@ class ContinuumJevPlugin extends Service {
       return JSON.stringify([query, provider.id, provider.endpoint, provider.model, provider.executionDomain,
         nativeClassification(jev, config), config.candidateOptionKinds, config.candidateOptionRows])
     }
-    const trace = (stage: string, started: number, cached: boolean,
-      blocked?: {
-        recallId: string
-        reason: 'stopped' | 'deadline' | 'question-budget' | 'step-timeout' | 'refill'
-        remainingMs?: number
-        remainingQuestions?: number
-        reserveMs?: number
-        trigger?: string
-      }) => {
-      if (process.env.DSH_HISTORY_DIAGNOSTICS === '1') process.stderr.write(`DSH_MEMORY_QUERY ${JSON.stringify({
-        stage, cached, elapsedMs: performance.now() - started, ...blocked,
-      })}\n`)
-    }
     type SelectionTurn = {
       remaining: number
       owner: object
@@ -1391,6 +1382,7 @@ class ContinuumJevPlugin extends Service {
           if (!jev || !active || !current()) return undefined
           signal.throwIfAborted()
           const started = performance.now()
+          const trace = queryTrace(ctx, config, agent.session, recallId, () => active && current())
           const key = reuseScope && providerKey(text)
           const old = reuse.get(agent.session)
           if (old && key && old.key === key && old.owner === reuseScope
@@ -1434,8 +1426,8 @@ class ContinuumJevPlugin extends Service {
             sessionOwner(agent), () => ({ query }), undefined, deadlineFor(agent.session, signal), 'direction')
           if (!current()) return undefined
           if (result.kind === 'fallback' && result.reason !== 'request-budget') stopRecall(agent.session, result.failure, 'direction')
-          recordContinuumMemoryDecision(agent.session, receipt(result.request, result))
-          trace('direction', started, false)
+          const settlement = recordContinuumMemoryDecision(agent.session, receipt(result.request, result))
+          trace('direction', started, false, undefined, settlement.seq)
           if (result.kind !== 'answered') return undefined
           const targets = direction.decode(positiveKeys(keys, result.probabilities, config.minRouteProbability ?? 0.5))
           if (key && current() && key === providerKey(text)) {
@@ -1478,6 +1470,7 @@ class ContinuumJevPlugin extends Service {
           failure: timeLeft(agent.session, signal) === 0 ? 'deadline' : 'question-budget', selectedIds: [], baselineIds: [] }
         signal.throwIfAborted()
         const started = performance.now()
+        const trace = queryTrace(ctx, config, agent.session, input.recallId, () => active && input.isCurrent())
         const cached = reuse.get(agent.session)
         const reusable = cached && cached.owner === input.reuseScope && cached.key === providerKey(input.query)
           && input.isCurrent() && !input.incompleteRange ? cached : undefined
@@ -1506,8 +1499,10 @@ class ContinuumJevPlugin extends Service {
         if (expiredReads.get(agent.session)?.has(readKey())) {
           return { mode: config.mode, outcome: 'unknown', failure: 'expired-input', selectedIds: [], baselineIds: [] }
         }
+        let selection: object | undefined
         const decision = await selectContinuumMemory(ctx.get('jev'), { ...config, maxRecallQuestions: left }, {
           [turnDeadline]: deadlineFor(agent.session, signal),
+          [selectionTrace]: (output) => { selection = output },
           query: input.query, snapshotIdentity: input.snapshotIdentity,
           ...(incremental ? { [priorDecisions]: {
             snapshotIdentity: input.snapshotIdentity, answers: incremental.answers, pending, labels: incremental.labels, newLabels,
@@ -1551,7 +1546,7 @@ class ContinuumJevPlugin extends Service {
           } else if (classification?.kind === 'fallback') stopRecall(agent.session, classification.failure, 'classification')
         }
         const settlement = recordContinuumMemoryDecision(agent.session, result)
-        trace('selection', started, false)
+        trace('selection', started, false, undefined, settlement.seq, selection)
         if (incremental && incremental === reuse.get(agent.session) && input.isCurrent() && incremental.key === providerKey(input.query)
           && result.outcome === 'jev' && !stop) {
           for (const [key, choice] of pending) {
@@ -1805,8 +1800,8 @@ async function askBatch(...args: Parameters<typeof planBatch>): Promise<BatchOut
 function planBatch(
   jev: ContinuumJev, config: ContinuumJevConfig, unresolved: JevRequest, keys: readonly string[], isCurrent: (() => boolean) | undefined,
   signal: AbortSignal | undefined, prepare: ((request: JevRequest) => Promise<Prepared>) | undefined,
-  strictSelection = false, privateReceipt?: PrivateReceiptPreparation, session?: object, deadline?: number,
-  background: boolean | 'facet' | 'classification' = false,
+  strictSelection = false, privateReceipt?: PrivateReceiptPreparation, session?: Agent, deadline?: number,
+  background: boolean | 'facet' | 'classification' = false, joint?: readonly Prepared[],
 ): BatchPlan {
   let request: JevSpec
   try {
@@ -1863,15 +1858,15 @@ function planBatch(
     request = { ...native, providerId: request.providerId }
   }
   return { kind: 'ready', send: () => sendBatch(jev, config, request, keys, isCurrent, signal, prepare,
-    strictSelection, privateReceipt, session, deadline, background, provider, native) }
+    strictSelection, privateReceipt, session, deadline, background, provider, native, joint) }
 }
 
 async function sendBatch(
   jev: ContinuumJev, config: ContinuumJevConfig, request: JevSpec, keys: readonly string[], isCurrent: (() => boolean) | undefined,
   signal: AbortSignal | undefined, prepare: ((request: JevRequest) => Promise<Prepared>) | undefined,
-  strictSelection: boolean, privateReceipt: PrivateReceiptPreparation | undefined, session: object | undefined,
+  strictSelection: boolean, privateReceipt: PrivateReceiptPreparation | undefined, session: Agent | undefined,
   deadline: number | undefined, background: boolean | 'facet' | 'classification', provider: ReturnType<ContinuumJev['providerInfo']>,
-  native: JevNoulBatchRequest | undefined,
+  native: JevNoulBatchRequest | undefined, joint?: readonly Prepared[],
 ): Promise<BatchOutcome> {
   const classify = background === 'classification'
   let preparedSeq: SessionSeq | undefined
@@ -1905,7 +1900,7 @@ async function sendBatch(
         && now?.executionDomain === provider?.executionDomain
     }
     outcome = await decideWithTimeout(jev, request, signal, Math.min(config.timeoutMs, remaining), session,
-      !!background && !classify, current, native)
+      !!background && !classify, current, native, joint ?? [preparedSeq])
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof JevDisabledError) return { kind: 'fallback', reason: 'provider-unavailable', failure: REFLEX_DISABLED, request, ...prepared }
@@ -2092,7 +2087,7 @@ interface FacetMember {
 const pendingFacets = new WeakMap<object, Map<string, FacetMember>>()
 
 async function scoreWriteFacets(
-  jev: ContinuumJev, config: ContinuumJevConfig, owner: object, batchId: string, row: number, member: FacetMember,
+  jev: ContinuumJev, config: ContinuumJevConfig, owner: Agent, batchId: string, row: number, member: FacetMember,
 ): Promise<TaxonomyBatchOutcome> {
   const pending = pendingFacets.get(owner) ?? new Map<string, FacetMember>()
   pendingFacets.set(owner, pending)
@@ -2143,7 +2138,7 @@ async function scoreWriteFacets(
         prepared.push(check.value)
       }
       return prepared.every(seq => typeof seq === 'number') ? prepared[0] : undefined
-    }), true, undefined, owner, undefined, 'facet')
+    }), true, undefined, owner, undefined, 'facet', prepared)
   }
   const shared = dispatch()
   for (const [index, item] of members.entries()) {
@@ -2190,7 +2185,7 @@ async function askBatches(
   isCurrent: (() => boolean) | undefined, signal: AbortSignal | undefined,
   prepare: ((request: JevRequest, previous: readonly TaxonomyBatchReceipt[]) => Promise<Prepared>) | undefined,
   strict: boolean,
-  session?: object,
+  session?: Agent,
   stateFor?: (keys: readonly string[]) => JevRequest['state'],
   pageSize?: number, deadline?: number, purpose: boolean | 'facet' | 'classification' | 'direction' = false,
 ): Promise<TaxonomyBatchOutcome> {
@@ -3619,11 +3614,14 @@ export async function selectContinuumMemory(
       const failed = fallback('request-budget', incomplete ?? 'question-budget', null, undefined, 'relevance')
       return { ...failed, evaluation: { ...failed.evaluation, rankedIds: [], unscoredIds, annotations } }
     }
-    if (process.env.DSH_HISTORY_DIAGNOSTICS === '1') process.stderr.write(`DSH_MEMORY_SELECTION ${JSON.stringify({
-      candidates: rows.length, judged: charged, reused: reusedAnswers.size, kept: keptCount, selected: selected.length,
-      batches: receipts.length + Number(!!last),
-      elapsedMs: Math.round(performance.now() - started), complete,
-    })}\n`)
+    if (process.env.DSH_HISTORY_DIAGNOSTICS === '1') {
+      const output = {
+        candidates: rows.length, judged: charged, reused: reusedAnswers.size, kept: keptCount, selected: selected.length,
+        batches: receipts.length + Number(!!last), elapsedMs: Math.round(performance.now() - started), complete,
+      }
+      process.stderr.write(`DSH_MEMORY_SELECTION ${JSON.stringify(output)}\n`)
+      input[selectionTrace]?.(output)
+    }
     return { mode: 'active', outcome: 'jev', baselineIds: baseline, selectedIds: selected, ...(reusedAnswers.size ? { reusedAnswers } : {}),
       ...(supplementalIds.size ? { supplementalIds } : {}),
       ...(incomplete ? { failure: incomplete } : {}),
@@ -4247,7 +4245,7 @@ async function decideBinaryPage(
   }
 }
 
-async function scoreRankPage(jev: ContinuumJev, spec: JevSpec, signal: AbortSignal, session: object | undefined,
+async function scoreRankPage(jev: ContinuumJev, spec: JevSpec, signal: AbortSignal, session: Agent | undefined,
   current: () => boolean): Promise<JevOutcome | undefined> {
   if (!jev.scoreChoiceBatch || !current()) return undefined
   const questions: Record<string, JevChoiceBatchRequest['questions'][string]> = {}
@@ -4268,7 +4266,8 @@ async function scoreRankPage(jev: ContinuumJev, spec: JevSpec, signal: AbortSign
 
 async function decideWithTimeout(
   jev: ContinuumJev, request: JevSpec, signal: AbortSignal | undefined, timeoutMs: number,
-  session: object | undefined, background: boolean, current: () => boolean, native?: JevNoulBatchRequest,
+  session: Agent | undefined, background: boolean, current: () => boolean,
+  native: JevNoulBatchRequest | undefined, preparations: readonly Prepared[],
 ): Promise<JevOutcome | undefined> {
   const controller = new AbortController()
   const cancelled = Promise.withResolvers<never>()
@@ -4284,6 +4283,9 @@ async function decideWithTimeout(
     timeout.reject(new ContinuumJevTimeoutError())
   }, timeoutMs)
   try {
+    if (preparations.every((seq): seq is SessionSeq => typeof seq === 'number')) {
+      observeDecision(session, controller.signal, preparations, current)
+    }
     // With four questions per request, two 16-question pages already fill the eight per-session permits.
     // Hold only ordinary background decisions here. Native tags and interactive queries retain their own scheduling.
     const send = () => nativeRankKey(Object.keys(request.questions)[0])

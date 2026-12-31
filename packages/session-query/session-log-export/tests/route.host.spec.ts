@@ -40,6 +40,7 @@ function readHandle(id: string, intents: readonly object[] = [], inherited = 0):
 }
 
 async function mounted(withServices: boolean, options: {
+  monitor?: object
   intents?: readonly object[]
   inherited?: number
   config?: Config
@@ -49,6 +50,7 @@ async function mounted(withServices: boolean, options: {
 }> {
   const ctx = new Context()
   ctx.provide('commands', { register: () => () => {} } as never)
+  if (options.monitor) ctx.provide('sessionNativeMonitor', options.monitor)
   if (withServices) {
     ctx.provide('sessionQuery', {
       traceSession: async () => ({
@@ -176,6 +178,12 @@ describe('Web observation reads', () => {
       session_id: 'session-1', offset: '0', limit: '50', ...expected,
     })
   })
+  it('does not infer a Web chain head from a legacy registration without previousRunId', async () => {
+    const legacy = { ...sdk, traceScope: 'session', triggerKind: 'manual' }
+    const route = await mount({ intents: [legacy] })
+    expect((await route.fetch(request())).status).toBe(403)
+    expect(fetchPage).not.toHaveBeenCalled()
+  })
   it('denies missing, inherited, ambiguous, misbound or invalid registrations before querying', async () => {
     for (const intents of [[], [sdk, evaluation], [next], [registration, registration], [sdk, sdk],
       [{ ...evaluation, caseId: undefined }], [{ ...registration, rootSessionId: 'other' }],
@@ -198,6 +206,24 @@ describe('Web observation reads', () => {
     expect((await route.fetch(request())).status).toBe(403)
     fetchPage.mockResolvedValueOnce(Response.json({ ...delivered, delivery_run_id: null }))
     expect((await route.fetch(request())).status).toBe(502)
+  })
+  it('adds only the local receipt to an authorized page without re-encoding event data', async () => {
+    const delivery = { phase: 'closed', acceptedThrough: 5, storedThrough: 5, finalEnqueued: true, traceId: 'trace-a' }
+    const deliveryForSession = vi.fn(() => ({ ...delivery, queuedBytes: 100 }))
+    const route = await mount({ intents: [registration], monitor: { deliveryForSession } })
+    const data = { ...page, trace_id: 'trace-a', delivery_run_id: 'run-1', delivered_through: 5 }
+    fetchPage.mockResolvedValueOnce(new Response(JSON.stringify(data).replace('}', ',"exact":9007199254740993}')))
+    const body = await (await route.fetch(request())).text()
+    expect(body).toContain('9007199254740993')
+    expect(JSON.parse(body).delivery).toEqual(delivery)
+    expect(deliveryForSession).toHaveBeenCalledWith('session-1', 'run-1')
+    fetchPage.mockResolvedValueOnce(Response.json({ ...data, trace_id: 'other' }))
+    expect(await (await route.fetch(request())).json()).not.toHaveProperty('delivery')
+    fetchPage.mockResolvedValueOnce(Response.json({ ...data, delivery }))
+    expect((await route.fetch(request())).status).toBe(502)
+    fetchPage.mockResolvedValueOnce(Response.json({ ...data, delivery_run_id: 'foreign' }))
+    expect((await route.fetch(request())).status).toBe(403)
+    expect(deliveryForSession).toHaveBeenCalledTimes(2)
   })
   it('refuses to reuse callback, pipeline or export credentials', async () => {
     const route = await mount()

@@ -940,7 +940,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/experimental/apus-dsh-jev-plugin/src/index.ts:49`](../packages/experimental/apus-dsh-jev-plugin/src/index.ts)
+- `source`: [`packages/experimental/apus-dsh-jev-plugin/src/index.ts:51`](../packages/experimental/apus-dsh-jev-plugin/src/index.ts)
 
 ```ts config-catalog
 /** Plugin configuration for the built-in System One provider. */
@@ -1129,7 +1129,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-experimental-continuum-jev`
 
 - `refs`: [`System3DataClass`](../packages/experimental/system3-policy/src/index.ts) · [`System3PrivacyPolicy`](../packages/experimental/system3-policy/src/index.ts)
-- `source`: [`packages/experimental/continuum-jev/src/index.ts:506`](../packages/experimental/continuum-jev/src/index.ts)
+- `source`: [`packages/experimental/continuum-jev/src/index.ts:510`](../packages/experimental/continuum-jev/src/index.ts)
 
 ```ts config-catalog
 /** Profile settings resolve the same explicit configuration used by direct consumers. */
@@ -1172,12 +1172,12 @@ export interface ContinuumJevConfig {
   readonly minRelevance?: number
   /** Legacy threshold scoring depth. Product keep/drop decisions do not use this cap. */
   readonly initialCandidates?: number
-  /** Total question budget per turn for direction, ranking, classification and search. */
+  /** Shared across all stages of one read in per-recall mode, otherwise across a turn. */
   readonly maxRecallQuestions?: number | undefined
-  /** Shared turn limit including preparation and queue time. Explicit values always override the inherited limit. */
+  /** Limit in milliseconds for the chosen clock, including preparation and queue time. */
   readonly recallTimeoutMs?: number
-  /** Elapsed time by default; active-time shares only the union of outstanding reads. */
-  readonly recallClock?: 'elapsed' | 'active-time' | undefined
+  /** Per-recall isolates overlapping searches; active-time charges their union to a turn. */
+  readonly recallClock?: 'elapsed' | 'active-time' | 'per-recall' | undefined
   /** Opt-in initial allowance, credit per completed step and minimum useful read, within the turn cap. */
   readonly recallPacing?: {
     /** Initial active recall allowance in milliseconds. */
@@ -1824,6 +1824,8 @@ export interface System3CompletionReviewConfig extends System3DecisionSettings {
   readonly evidenceCalls: number
   /** Characters kept from the start and from the end of each tool result. */
   readonly resultChars: number
+  /** Reserve part of the existing result budget for complete lines matching the current requirements. */
+  readonly matchRequirements?: boolean
 }
 
 /** Mode, thresholds, and size limits of Reflex prefetch; deployment-owned. */
@@ -3590,7 +3592,7 @@ export interface Config {
 
 - `inject`: `sessions`
 - `refs`: [`KvFacet`](../packages/storage/storage/src/index.ts) · [`KvUnit`](../packages/storage/storage/src/index.ts)
-- `source`: [`packages/session/session-telemetry-autoeval/src/index.ts:40`](../packages/session/session-telemetry-autoeval/src/index.ts)
+- `source`: [`packages/session/session-telemetry-autoeval/src/index.ts:41`](../packages/session/session-telemetry-autoeval/src/index.ts)
 
 ```ts config-catalog
 /** Runtime dependencies of the registered Session sender. */
@@ -3607,6 +3609,21 @@ export interface AutoEvalMonitorOptions {
   readonly excludedBenchmarks?: readonly string[]
   /** Maximum UTF-8 bytes of one compaction summary adapter request captured for delivery; unset disables capture. */
   readonly summaryRequestBytes?: number
+  /** Maximum UTF-8 bytes for explicitly enabled, reviewed business evidence per run. Omit to disable. */
+  readonly observationEvidenceBytes?: number
+  /** Requires separate permission for query and missing-topic text. */
+  readonly observationRecallText?: boolean
+  /** Permit export of reviewed native correlation fields. */
+  readonly telemetryAttributes?: boolean
+  /** Permit relative file names from verified workspace summaries. */
+  readonly workspacePaths?: boolean
+  /** Exact endpoint digests mapped to public labels. */
+  readonly executionAliases?: {
+    /** Lowercase SHA-256 hex digest of the exact endpoint string. */
+    digest: string
+    /** Receiver-approved public name, never the address or authentication material. */
+    label: string
+  }[]
   /** Maximum on-disk Session bytes opened during automatic startup recovery. */
   readonly maxStartupRecoverySessionBytes?: number
   /** Opt-in automatic send and receipt confirmation settings; unset leaves delivery to explicit callers. */
@@ -5391,6 +5408,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | `@deepseek-ai/dsh-client-ui-layout` | — | [`packages/client/ui-layout/src/index.ts`](../packages/client/ui-layout/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-message-feedback` | — | [`packages/client/ui-message-feedback/src/index.ts`](../packages/client/ui-message-feedback/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-model-selection` | — | [`packages/client/ui-model-selection/src/index.ts`](../packages/client/ui-model-selection/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-my-space` | — | [`packages/client/ui-my-space/src/index.ts`](../packages/client/ui-my-space/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-open-in-app` | — | [`packages/client/ui-open-in-app/src/index.ts`](../packages/client/ui-open-in-app/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-permission-presets` | — | [`packages/client/ui-permission-presets/src/index.ts`](../packages/client/ui-permission-presets/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-plan` | — | [`packages/client/ui-plan/src/index.ts`](../packages/client/ui-plan/src/index.ts) |

@@ -1,4 +1,6 @@
 import { bindEvidenceGroup, minimumWitnesses } from './evidence-group.ts'
+import { captureObservationEvidence } from './observation-evidence.ts'
+import { clearDeliveryEvidence, deliveryEvidence, deliveryInput, deliveryOutput } from './request-delivery.ts'
 import { evidenceNotice, evidenceRounds, type EvidenceBatch, type EvidenceClocks, type EvidenceNotice,
   type EvidenceSelection } from './evidence-use.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -239,6 +241,7 @@ export class ContinuumRequestHistory extends RequestHistory {
   }
   private readonly rounds = new WeakMap<Session, RecentRounds>()
   private readonly pendingView = new WeakMap<Session, {
+    observe: (dispatchSeq: SessionSeq) => void
     seq: number
     turn: number
     step: number
@@ -478,6 +481,7 @@ export class ContinuumRequestHistory extends RequestHistory {
         readonly groupedEvidence?: boolean | undefined
       } | undefined
       readonly historyAllowed?: () => boolean
+      readonly historyGeneration?: (session: Session) => (() => boolean) | undefined
       readonly evidenceCoverageMode?: 'off' | 'shadow' | 'active' | undefined
       readonly conflict?: { readonly queryMode?: 'off' | 'shadow' | 'active'; readonly writeMode?: 'off' | 'shadow' | 'active' } | undefined
     },
@@ -498,11 +502,14 @@ export class ContinuumRequestHistory extends RequestHistory {
         if (typeof data === 'object' && data && 'sessionId' in data && data.sessionId === session.id
           && 'prefixEnd' in data && data.prefixEnd === view.seq && 'turn' in data && data.turn === view.turn
           && 'step' in data && data.step === view.step) {
-          this.dispatched.set(session, view)
+          const { observe, ...confirmed } = view
+          this.dispatched.set(session, confirmed)
+          observe(event.seq)
         }
         this.pendingView.delete(session)
       }
       if (event.type === 'turn/end') {
+        clearDeliveryEvidence(session)
         this.pendingView.delete(session)
         this.dispatched.delete(session)
         this.lookupGrants.delete(session)
@@ -1505,9 +1512,60 @@ export class ContinuumRequestHistory extends RequestHistory {
         if (!choice.selected.every(i => receipts[i]?.length)) return []
         return [Object.freeze({ ...choice, selected: Object.freeze(choice.selected), receipts: Object.freeze(receipts) })]
       })
-      this.pendingView.set(session, { seq: recorded.seq, turn: position.turn, step: position.step,
+      const receipts = new Set(sources.values())
+      const binding = deliveryEvidence(session)
+      let generation: (() => boolean) | undefined
+      try {
+        if (historyAllowed) generation = this.config.historyGeneration?.(session)
+      } catch (_error) {
+        // Failure to establish observation authority cannot change the projected request.
+      }
+      const current = () => !!generation && generation() && this.config.historyAllowed?.() === true
+      const observe = (dispatchSeq: SessionSeq) => {
+        if (!generation) return
+        const metadata = { dispatchSeq, turn: recorded.data.turn, step: recorded.data.step, prefixEnd: recorded.seq }
+        if (independent && recentPlan) {
+          const valid = () => current() && recentPlan.current()
+          captureObservationEvidence(this.ctx, session, 'history_selection', () => valid() ? {
+            metadata: { ...metadata, lane: 'recent', phase: 'dispatched',
+              requestDigest: recentPlan.evidence?.requestDigest, preparedSeq: recentPlan.evidence?.preparedSeq },
+            output: { retainedMessageIds: recorded.data.retainedMessageIds, historyRetainTokens: retainTokens },
+          } : undefined, valid)
+        }
+        const grants: (() => boolean)[] = []
+        const valid = () => current() && (!binding || binding.current()) && grants.every(check => check())
+        captureObservationEvidence(this.ctx, session, 'request_delivery', () => {
+          if (!valid()) return
+          const index = currentInput ? view.indexOf(currentInput) : -1
+          const groups = index < 0 ? [] : this.nativeToolGroups(session, view, events, index, recorded.data.turn)
+          const input = currentInput && deliveryInput(session, currentInput, groups, events, checks)
+          const verified = new Set<string>()
+          for (const group of groups) for (const message of group.messages) {
+            if (message.role !== 'tool') continue
+            const grant = checks?.get(message.toolCallId)
+            if (grant) {
+              if (grant.result === undefined) continue
+              grants.push(grant.current)
+            } else if (!input?.deliveredRefs.some(ref => ref.messageId === message.id && ref.callId === message.toolCallId)) continue
+            verified.add(`call:${message.toolCallId}`)
+          }
+          for (const message of view) {
+            if (message.source.kind === 'user' && receipts.has(`user:${message.id}`)) verified.add(`user:${message.id}`)
+            if (message.source.kind !== 'continuum-memory') continue
+            const grant = this.historicalRecalls.get(session)?.get(message.id)
+            const check = grant?.current ?? (dependency?.id === message.id ? dependency.isCurrent : undefined)
+            if (!check) continue
+            grants.push(check)
+            verified.add(`recall:${message.id}`)
+          }
+          if (!valid()) return
+          const output = deliveryOutput(binding, verified)
+          if (input || output) return { metadata, ...(input && { input }), ...(output && { output }) }
+        }, valid)
+      }
+      this.pendingView.set(session, { seq: recorded.seq, turn: position.turn, step: position.step, observe,
         input: currentInput?.id, toolIds: new Set(view.flatMap(m => m.role === 'tool' && !m.isError ? [m.id] : [])),
-        receipts: new Set(sources.values()), choices: Object.freeze(choices) })
+        receipts, choices: Object.freeze(choices) })
     }
     if (recorded.data.work) capture?.(recorded)
     return view

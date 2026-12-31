@@ -38,6 +38,14 @@ export interface ObservationPageData {
   readonly run_closed?: boolean
   readonly delivered_through?: number | null
   readonly delivery_run_id?: string | null
+  /** Host-only receipt for the same run and trace, independent of the Hub acknowledgement. */
+  readonly delivery?: {
+    readonly phase: string
+    readonly traceId: string
+    readonly acceptedThrough: number
+    readonly storedThrough?: number
+    readonly finalEnqueued: boolean
+  }
   readonly status: ObservationStatus
   readonly version: number
   readonly snapshot_id: string | null

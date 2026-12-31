@@ -58,6 +58,8 @@ The browser issues a document-relative GET to `api/observation-tree` with only `
 
 The [reader](src/observation.ts) uses the local operator’s persisted `monitor/run-intent` records, excluding inherited events. A Web chain uses the first turn’s `traceUserId`; single runs add the run ID and evaluations add the evaluation and case IDs. Missing or conflicting registrations and sources outside the Session and its readable descendants deny the whole page. When the Hub reports delivery progress, the Host also checks that the run is registered in this Session. Registration identifies a trace, not a login. Separate operators still require isolated Hosts and Session stores.
 
+Only explicit `previousRunId: null` establishes a Web chain head. A legacy Web registration missing the key cannot authorize a page. After authorization, the Host adds top-level `delivery` only when the local outbox matches the Session, run and Hub trace. It reports `phase`, `acceptedThrough`, `storedThrough`, `finalEnqueued` and `traceId` without sending events or changing node output. A missing receipt does not imply failure.
+
 ### Command contract
 
 | Input | Result |

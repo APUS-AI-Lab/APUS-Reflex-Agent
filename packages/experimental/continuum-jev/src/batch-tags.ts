@@ -1,5 +1,7 @@
 /** Prepare one sparse scoring request per group and bind each validated row back to its own write. */
 import { createHash } from 'node:crypto'
+import { captureObservationEvidence } from '@deepseek-ai/dsh-continuum'
+import { decisionMetadata, observeDecision } from './diagnostics.ts'
 import { symbols } from '@deepseek-ai/cordis'
 import type { JevChoiceBatchRequest, JevChoiceBatchResponse, JevFailure, JevNoulBatchResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
 import { JevDisabledError, JevProviderError, type JevRequest, type JevResponse } from '@deepseek-ai/dsh-experimental-apus-dsh-jev-plugin'
@@ -39,7 +41,7 @@ interface Member extends Judgement {
   resolve: (value: Result) => void
   reject: (reason: unknown) => void
   request: JevRequest | null
-  lane?: object | undefined
+  lane?: Agent | undefined
   preparedSeq?: SessionSeq
 }
 
@@ -374,15 +376,30 @@ async function dispatch(members: Member[]): Promise<void> {
   const started = role !== 'query' && process.env.DSH_HISTORY_DIAGNOSTICS === '1' ? performance.now() : undefined
   let waiting: number | undefined
   let invoked: number | undefined
+  const agent = first.lane
+  const session = agent?.session
+  const current = () => members.every(m => !m.signal?.aborted && m.current?.() !== false)
+  const preparations = () => members.flatMap(m => m.preparedSeq === undefined ? [] : [m.preparedSeq])
+  const writeIds = members.flatMap(m => m.writeId === undefined ? [] : [m.writeId])
+  const writes = writeIds.length === members.length ? { writeIds } : {}
+  const batchIdentity: { ref?: string } = {}
   const trace = (outcome: string, cause: string, status?: number) => {
     if (started === undefined) return
     const now = performance.now()
-    process.stderr.write(`DSH_ADMISSION_BATCH ${JSON.stringify({ role, outcome, cause, status,
+    const output = { role, outcome, cause, status,
       rows: members.reduce((sum, m) => sum + m.rows.length, 0), writes: members.length,
       elapsedMs: Math.round(now - started), providerCalls: Number(invoked !== undefined),
       slotWaitMs: waiting === undefined ? undefined : Math.round((invoked ?? now) - waiting),
       callMs: invoked === undefined ? undefined : Math.round(now - invoked),
-    })}\n`)
+    }
+    process.stderr.write(`DSH_ADMISSION_BATCH ${JSON.stringify(output)}\n`)
+    if (!agent?.ctx || !session) return
+    const seqs = preparations()
+    if (seqs.length !== members.length && !writes.writeIds) return
+    captureObservationEvidence(agent.ctx, session, 'jev_batch', () => ({ output, metadata: {
+      ...writes, ...(batchIdentity.ref && { batchRef: batchIdentity.ref }),
+      ...(seqs.length === members.length && decisionMetadata(seqs)),
+    } }), () => agent.session === session && current())
   }
   const reject = (reason: Failure, failure: string = reason, status?: number, cause: string = reason): void => {
     trace(reason, cause, status)
@@ -406,7 +423,6 @@ async function dispatch(members: Member[]): Promise<void> {
     reject('privacy-denied')
     return
   }
-  const current = () => members.every(m => !m.signal?.aborted && m.current?.() !== false)
   if (!current()) {
     reject('invalidated')
     return
@@ -442,6 +458,7 @@ async function dispatch(members: Member[]): Promise<void> {
   const policyKey = first.policy ? [noMatchProtocol, first.policy] : []
   const batchId = createHash('sha256').update(JSON.stringify([provider.id, provider.model, role, candidateIds, tagIds,
     members.map(m => m.writeId), input, ...policyKey])).digest('hex')
+  batchIdentity.ref = batchId
   let cursor = 0
   // Keep the exact wire input distinct from per-write identifiers. Neither transport uses ordinary question splitting.
   const checks = members.map(async (m) => {
@@ -488,6 +505,8 @@ async function dispatch(members: Member[]): Promise<void> {
         || jev.isEnabled?.() === false) return undefined
       const stop = AbortSignal.any([AbortSignal.timeout(config.timeoutMs), ...(cutoff ? [cutoff] : []),
         ...members.flatMap(m => m.signal ? [m.signal] : [])])
+      const preparedSeqs = preparations()
+      if (preparedSeqs.length === members.length) observeDecision(agent, stop, preparedSeqs, current, { batchRef: batchId, ...writes })
       if (started !== undefined) invoked = performance.now()
       const result = 'single' in input ? await jev.scoreChoiceBatch?.(input, stop, first.lane, current, role !== 'query')
         : 'questions' in input ? await jev.scoreNoulBatch?.(input, stop, first.lane, current, role !== 'query')

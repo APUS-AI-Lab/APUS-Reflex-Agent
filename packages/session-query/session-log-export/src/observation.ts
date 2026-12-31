@@ -40,7 +40,7 @@ async function registeredScope(
       runs.add(data.runId)
       if (data.traceScope === 'session') {
         if (data.triggerKind !== 'manual' || data.evaluationId !== undefined || data.caseId !== undefined
-          || (scope && !previous) || (data.previousRunId ?? null) !== (previous ?? null)) return undefined
+          || (scope && !previous) || data.previousRunId !== (previous ?? null)) return undefined
         // The Web trace belongs to the first registered turn even when a later account-hour label changes.
         scope ??= new URLSearchParams({ trace_user_id: data.traceUserId })
         previous = data.runId
@@ -84,6 +84,16 @@ async function sourceSessionsAllowed(
     if (record?.header.id !== source || record.header.cwd === undefined) return false
   }
   return true
+}
+
+interface LocalMonitor {
+  deliveryForSession?(sessionId: string, runId: string): {
+    phase: string
+    acceptedThrough: number
+    storedThrough?: number
+    finalEnqueued: boolean
+    traceId?: string
+  } | undefined
 }
 
 async function boundedPage(response: Response, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -181,7 +191,7 @@ export async function observationPage(
     const bytes = await boundedPage(upstream, limits.maxBytes)
     if (!bytes) return unavailable(502)
     const page: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    if (!isObject(page)) return unavailable(502)
+    if (!isObject(page) || Object.hasOwn(page, 'delivery')) return unavailable(502)
     if (page.delivered_through != null || page.delivery_run_id != null) {
       if (!validIdentity(page.delivery_run_id) || typeof page.delivered_through !== 'number'
         || !Number.isSafeInteger(page.delivered_through) || page.delivered_through < 0) return unavailable(502)
@@ -192,7 +202,20 @@ export async function observationPage(
     const authorized = await sourceSessionsAllowed(deps, SessionId(id), sources, signal).catch(() => false)
     signal.throwIfAborted()
     if (!authorized) return unavailable(403)
-    // Preserve the original JSON bytes, including integer precision, explicit nulls and empty values.
+    // Keep the original node bytes: JSON.parse/stringify can round integer event values.
+    if (validIdentity(page.delivery_run_id) && validIdentity(page.trace_id)) {
+      const monitor = ctx.get('sessionNativeMonitor') as LocalMonitor | undefined
+      const state = monitor?.deliveryForSession?.(id, page.delivery_run_id)
+      if (state && state.traceId === page.trace_id) {
+        const { phase, acceptedThrough, storedThrough, finalEnqueued, traceId } = state
+        const suffix = Buffer.from(`,"delivery":${JSON.stringify({ phase, acceptedThrough, storedThrough, finalEnqueued, traceId })}}`)
+        const end = bytes.lastIndexOf(0x7d)
+        if (end + suffix.length > limits.maxBytes) return unavailable(502)
+        return new Response(Buffer.concat([bytes.subarray(0, end), suffix]), {
+          headers: { ...headers, 'content-type': 'application/json' },
+        })
+      }
+    }
     return new Response(bytes, { headers: { ...headers, 'content-type': 'application/json' } })
   } catch {
     // Never forward exceptions, upstream URLs or tokens to the browser.

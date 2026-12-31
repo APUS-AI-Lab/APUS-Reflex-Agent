@@ -166,7 +166,8 @@ it('retains a summary request captured between two live log ranges', async () =>
     await ctx.plugin(SessionStore)
     await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
     await ctx.plugin(AutoEvalMonitorBackend, {
-      kv: storage.kv, deliveryIndex, limits: { maxBytes: 65536, batchItems: 4 }, pendingHandoffs: 1, summaryRequestBytes: 2048,
+      kv: storage.kv, deliveryIndex, limits: { maxBytes: 65536, batchItems: 4 }, pendingHandoffs: 1,
+      summaryRequestBytes: 2048, telemetryAttributes: true,
       automaticDelivery: { maxAttempts: 1, retryDelayMs: 1, attemptTimeoutMs: 500 },
       send: async (batch) => {
         sent.push(...batch)
@@ -175,6 +176,10 @@ it('retains a summary request captured between two live log ranges', async () =>
     })
     const backend = ctx.sessionTelemetry
     if (!(backend instanceof AutoEvalMonitorBackend)) throw new Error('native monitor did not mount')
+    ctx.on('session-telemetry/record', (_record, next) => {
+      const record = next()
+      return { ...record, attributes: { ...record.attributes, 'session.cwd': '/private', 'secret': 'fixture-only' } }
+    })
     const session = ctx.sessions.create(SessionId('summary-root'))
     await using _writer = await ctx.sessionPersistence.create(session.header)
     const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Calendar' }] })
@@ -194,6 +199,15 @@ it('retains a summary request captured between two live log ranges', async () =>
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     await vi.waitFor(() => { expect(sent.at(-1)?.final).toBe(true) })
     expect(sent.map(row => row.delivery_seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(sent.find(row => row.summary_request_view)?.telemetry_attributes).toEqual({
+      'session.id': 'summary-root', 'session.format_version': session.header.version,
+      'event.type': 'compaction/summary', 'event.seq': summary.seq,
+      'monitor.run_id': 'summary', 'monitor.trigger_kind': 'sdk', 'monitor.root_session_id': 'summary-root',
+      'monitor.evidence_kind': 'compaction-request',
+    })
+    expect(sent.find(row => row.seq === seq && row.source_session_id === 'summary-root')?.telemetry_attributes)
+      .toMatchObject({ 'event.type': 'user/message', 'event.seq': seq })
+    expect(sent.at(-1)).not.toHaveProperty('telemetry_attributes')
     expect(sent.filter(row => row.summary_request_view)).toMatchObject([
       { seq: summary.seq, summary_request_view: { ...input, compactionId, settlementSeq: summary.seq } },
     ])
@@ -347,6 +361,7 @@ it('uses native Session capture only for the assigned root run and retries a sta
     expect(await backend.deliverNext('run-001', signal)).toBe(true)
     expect(await backend.deliverNext('run-001', signal)).toBe(false)
     const delivered = sent.slice(1).flat()
+    expect(delivered.every(body => !('telemetry_attributes' in body))).toBe(true)
     expect(delivered.map(body => [body.delivery_seq, body.source_session_id, body.seq, body.event])).toEqual([
       [1, 'root-session:service', 0, expect.objectContaining({ type: 'run/start' })],
       [2, 'root-session', first.seq, first],
@@ -360,6 +375,8 @@ it('uses native Session capture only for the assigned root run and retries a sta
       return { state: 'closed', through: 4, trace_id: 'ordinary-trace' }
     }, signal)).toBe(true)
     expect(backend.statusForSession('root-session', 'run-001')).toMatchObject({ phase: 'closed', storedThrough: 4, traceId: 'ordinary-trace' })
+    expect(backend.deliveryForSession('root-session', 'run-001')).toMatchObject({ finalEnqueued: true, traceId: 'ordinary-trace', acceptedThrough: 4 })
+    expect(backend.deliveryForSession('other', 'run-001')).toBeUndefined()
     expect(backend.statusForSession('not-a-run', 'run-001')).toBeUndefined()
     expect(sent).toHaveLength(3)
 

@@ -20,6 +20,21 @@ export interface Config {
   readonly excludedBenchmarks?: string[]
   /** Opt-in maximum UTF-8 bytes of one exact summary request snapshot. */
   readonly summaryRequestBytes?: number
+  /** Maximum UTF-8 bytes for explicitly enabled, reviewed business evidence per run. Omit to disable. */
+  readonly observationEvidenceBytes?: number
+  /** Requires separate permission for query and missing-topic text. */
+  readonly observationRecallText?: boolean
+  /** Permit export of reviewed native correlation fields. */
+  readonly telemetryAttributes?: boolean
+  /** Permit relative file names from verified workspace summaries. */
+  readonly workspacePaths?: boolean
+  /** Exact endpoint digests mapped to public labels. */
+  readonly executionAliases?: {
+    /** Lowercase SHA-256 hex digest of the exact endpoint string. */
+    digest: string
+    /** Receiver-approved public name, never the address or authentication material. */
+    label: string
+  }[]
   /** Maximum on-disk Session bytes opened during automatic startup recovery. */
   readonly maxStartupRecoverySessionBytes?: number
   readonly maxQueueBytes: number
@@ -46,6 +61,11 @@ export const Config: z<Config> = z.object({
   excludedBenchmarks: z.array(z.string().min(1)),
   maxQueueItems: z.number().step(1).min(1).default(8192),
   reserveQueueItems: z.number().step(1).min(0),
+  telemetryAttributes: z.boolean(),
+  workspacePaths: z.boolean(),
+  executionAliases: z.array(z.object({ digest: z.string().required(), label: z.string().required() })),
+  observationRecallText: z.boolean(),
+  observationEvidenceBytes: z.number().step(1).min(1),
   summaryRequestBytes: z.number().step(1).min(1),
   maxStartupRecoverySessionBytes: z.number().step(1).min(1),
   batchBytes: z.number().step(1).min(1),
@@ -75,6 +95,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const deliveryIndex = await storage.kv.open({ name: 'monitor_delivery_index', version: 1, tables: ['runs'], hasGlobal: false, layout: 'per-record' })
   await ctx.plugin(AutoEvalMonitorBackend, {
     kv: storage.kv, deliveryIndex, send: sink.send, pendingHandoffs: config.pendingHandoffs,
+    telemetryAttributes: config.telemetryAttributes === true,
+    observationRecallText: config.observationRecallText === true,
+    workspacePaths: config.workspacePaths === true,
+    ...(config.executionAliases ? { executionAliases: config.executionAliases } : {}),
+    ...(config.observationEvidenceBytes === undefined ? {} : { observationEvidenceBytes: config.observationEvidenceBytes }),
     excludedBenchmarks: config.excludedBenchmarks ?? [],
     ...(config.summaryRequestBytes === undefined ? {} : { summaryRequestBytes: config.summaryRequestBytes }),
     ...(config.maxStartupRecoverySessionBytes === undefined

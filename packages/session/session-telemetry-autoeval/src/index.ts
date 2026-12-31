@@ -1,5 +1,6 @@
 /** Route registered Session ledger records into a durable AutoEval queue. */
 import type { Context } from '@deepseek-ai/cordis'
+import { reviewedLedgerBody } from './ledger-evidence.ts'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -50,6 +51,21 @@ export interface AutoEvalMonitorOptions {
   readonly excludedBenchmarks?: readonly string[]
   /** Maximum UTF-8 bytes of one compaction summary adapter request captured for delivery; unset disables capture. */
   readonly summaryRequestBytes?: number
+  /** Maximum UTF-8 bytes for explicitly enabled, reviewed business evidence per run. Omit to disable. */
+  readonly observationEvidenceBytes?: number
+  /** Requires separate permission for query and missing-topic text. */
+  readonly observationRecallText?: boolean
+  /** Permit export of reviewed native correlation fields. */
+  readonly telemetryAttributes?: boolean
+  /** Permit relative file names from verified workspace summaries. */
+  readonly workspacePaths?: boolean
+  /** Exact endpoint digests mapped to public labels. */
+  readonly executionAliases?: {
+    /** Lowercase SHA-256 hex digest of the exact endpoint string. */
+    digest: string
+    /** Receiver-approved public name, never the address or authentication material. */
+    label: string
+  }[]
   /** Maximum on-disk Session bytes opened during automatic startup recovery. */
   readonly maxStartupRecoverySessionBytes?: number
   /** Opt-in automatic send and receipt confirmation settings; unset leaves delivery to explicit callers. */
@@ -100,7 +116,27 @@ function turnStatus(kind: SessionEvent<'turn/end'>['data']['reason']['kind']): T
 
 class RecoveryCapacityError extends Error {}
 
+const observationKinds = new Set([
+  'memory_access', 'index_commit', 'memory_comparison', 'memory_relation', 'memory_order',
+  'memory_retrieval', 'memory_fusion', 'memory_coverage', 'memory_select', 'work_judgement',
+  'history_selection', 'memory_budget_choice', 'memory_evidence_group', 'request_delivery',
+  'jev_dispatch', 'jev_query', 'jev_selection', 'jev_batch',
+])
+
+// Check nested references before review and again when reopening a terminal checkpoint.
+function localEvidence(value: unknown, root: string, depth = 0): boolean {
+  if (depth > 32) return false
+  if (!value || typeof value !== 'object') return true
+  return Object.entries(value).every(([key, child]) => {
+    if (key === 'sessionId' || key === 'recordSessionId') return child === root
+    return !/^(?:credentials|authorization|cookie|secret|apiKey|password|userPartition|projectGrant|sharedGrant|taskGrant|sessionSeq|sourceSessionSeq|sourceSessionId|parentNodeId|nodeId|endpoint|cwd|rawText|accessToken|refreshToken)$/iu.test(key.replaceAll(/[-_]/gu, ''))
+      && localEvidence(child, root, depth + 1)
+  })
+}
+
+type EvidencePanel = { input?: object; output?: object; metadata?: object }
 interface TerminalDelivery {
+  readonly evidence?: readonly string[]
   readonly status: TerminalStatus
   readonly time: number
 }
@@ -119,6 +155,7 @@ interface SummaryDispatch {
 }
 
 interface ActiveRun {
+  evidence?: { rows: { json: string; current?: () => boolean; boundary?: number }[]; bytes: number }
   readonly identity: DeliveryIdentity
   deliveryHeld?: true
   readonly root: string
@@ -191,7 +228,7 @@ interface QueuedRecord {
   readonly type: string
   readonly record: SessionTelemetryRecord
   /** Only available during the synchronous compaction callback. */
-  readonly summary?: Record<string, unknown>
+  readonly summary?: { view: Record<string, unknown>; evidence: boolean }
 }
 
 /** A Session backend that accepts only records from registered native runs. */
@@ -208,6 +245,7 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
   }>()
   private readonly recoveredStatuses = new Map<string, {
     root: string
+    finalEnqueued: boolean
     status: ReturnType<DurableMonitorOutbox['status']>
   }>()
   private readonly owners = new Set<Session>()
@@ -232,6 +270,10 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
     )) throw new TypeError('invalid automatic monitor delivery limits')
     if (!Number.isSafeInteger(options.pendingHandoffs) || options.pendingHandoffs < 1) {
       throw new TypeError('monitor pending handoffs must be positive')
+    }
+    const evidenceBytes = options.observationEvidenceBytes
+    if (evidenceBytes !== undefined && (!Number.isSafeInteger(evidenceBytes) || evidenceBytes < 1)) {
+      throw new TypeError('observationEvidenceBytes must be a positive integer')
     }
     const summaryRequestBytes = options.summaryRequestBytes
     if (summaryRequestBytes !== undefined && (!Number.isSafeInteger(summaryRequestBytes) || summaryRequestBytes < 1)) {
@@ -618,7 +660,7 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
       if (!outbox.hasFinalEvent()) {
         const terminal = await this.recoverTerminalDelivery(root, identity, outbox)
         if (terminal !== undefined) {
-          const end = this.lifecycle(identity, root, 1, true, 'run/end', { status: terminal.status }, terminal.time)
+          const end = this.terminalEnvelope(identity, root, terminal)
           await this.enqueueRecovered(outbox, [end])
         } else if (completedOnly) {
           await unit.close()
@@ -681,7 +723,9 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
       || !('time' in terminal) || typeof terminal.time !== 'number' || !Number.isSafeInteger(terminal.time) || terminal.time < 0) {
       throw new Error('native monitor terminal delivery checkpoint is invalid')
     }
-    return { status: terminal.status, time: terminal.time }
+    const evidence = 'evidence' in terminal && Array.isArray(terminal.evidence)
+      && terminal.evidence.every(row => typeof row === 'string') ? terminal.evidence : undefined
+    return { status: terminal.status, time: terminal.time, ...(evidence ? { evidence } : {}) }
   }
 
   private async recoverBoundTurn(
@@ -847,11 +891,74 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
       const approved = this.host.waterfall('session-telemetry/record', proposal, () => proposal)
       return approved.channel === 'ledger' && approved.attributes['session.id'] === source
         && approved.attributes['monitor.run_id'] === runId && approved.attributes['event.seq'] === seq
-        && isDeepStrictEqual(approved.body, view) ? view : undefined
+        && isDeepStrictEqual(approved.body, view)
+        ? { view, evidence: approved.attributes['monitor.evidence_kind'] === 'compaction-request' } : undefined
     } catch {
       // A failed or transformed observation cannot certify the exact request.
       return undefined
     }
+  }
+
+  /**
+   * Buffer an exact, immutable evidence panel for the active root without changing its log.
+   * @param session - Owner of the current operation.
+   * @param kind - Registered observation section.
+   * @param build - Produce only facts cleared for telemetry.
+   * @param current - Recheck the originating ticket at handoff.
+   */
+  captureObservationEvidence(
+    session: Session, kind: string, build: (allowRecallText?: boolean) => EvidencePanel | undefined,
+    current?: () => boolean,
+  ): void {
+    const limit = this.options.observationEvidenceBytes
+    if (!limit || this.closed || !observationKinds.has(kind)) return
+    const identity = this.registry.of(session)
+    const run = identity && this.runs.get(identity.runId)
+    if (!run || run.ended || run.identity !== identity || session.id !== run.root || run.error) return
+    try {
+      if (current && !current()) return
+      const panel = build(this.options.observationRecallText === true && !!current
+        && (kind === 'memory_retrieval' || kind === 'memory_coverage'))
+      if (!panel || (!panel.input && !panel.output)) return
+      const body = { ...panel, kind }
+      if (!localEvidence(body, run.root)) return
+      const proposal: SessionTelemetryRecord = {
+        channel: 'ops', severity: 'info', time: Date.now(), body: structuredClone(body),
+        attributes: { 'session.id': run.root, 'monitor.run_id': run.identity.runId, 'telemetry.op': 'observation-evidence' },
+      }
+      const checked = this.host.waterfall('session-telemetry/record', proposal, () => proposal)
+      if (checked.channel !== 'ops' || checked.attributes['session.id'] !== run.root
+        || checked.attributes['monitor.run_id'] !== run.identity.runId || !isDeepStrictEqual(checked.body, body)) return
+      const json = JSON.stringify(checked.body)
+      const evidence = run.evidence ??= { rows: [], bytes: 2 }
+      const bytes = Buffer.byteLength(json) + (evidence.rows.length ? 1 : 0)
+      if (bytes + evidence.bytes > limit) return
+      evidence.rows.push({ json, ...(current ? { current } : {}) })
+      evidence.bytes += bytes
+    } catch {
+      // Missing or rejected evidence cannot prevent normal delivery.
+    }
+  }
+
+  private terminalEnvelope(identity: DeliveryIdentity, root: string, terminal: TerminalDelivery): MonitorSourceEnvelope {
+    const end = this.lifecycle(identity, root, 1, true, 'run/end', { status: terminal.status }, terminal.time)
+    return this.withEvidence(end, terminal.evidence)
+  }
+
+  private withEvidence(end: MonitorSourceEnvelope, evidence?: readonly string[]): MonitorSourceEnvelope {
+    const limit = this.options.observationEvidenceBytes
+    if (!evidence?.length || !limit) return end
+    const json = '[' + evidence.join(',') + ']'
+    if (Buffer.byteLength(json) > limit) return end
+    const rows: unknown = JSON.parse(json)
+    if (!Array.isArray(rows) || rows.some(row => !row || !observationKinds.has(row.kind))) return end
+    const approved = rows.filter(row => localEvidence(row, end.root_session_id as string)
+      && (this.options.observationRecallText === true || !(row.input?.query !== undefined || row.output?.missing !== undefined)))
+    if (!approved.length) return end
+    const result = { ...end, observation_evidence: approved }
+    const bytes = Buffer.byteLength(JSON.stringify([{ ...result, delivery_seq: Number.MAX_SAFE_INTEGER }]))
+    const limits = this.options.limits
+    return bytes <= Math.min(limits.maxBytes, limits.batchBytes ?? Infinity) ? result : end
   }
 
   emit(record: SessionTelemetryRecord): void {
@@ -869,6 +976,11 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
     const firstSeq = source === run.root ? run.firstSeq : run.childStarts.get(source) ?? seq
     if (seq < firstSeq) return
     if (source !== run.root) run.childStarts.set(source, firstSeq)
+    if (run.evidence && source === run.root && (type === 'step/end' || type === 'turn/end')
+      && record.attributes['monitor.source_phase'] !== 'history_replay') {
+      // Pin before asynchronous range reads so a later step cannot enter this batch.
+      for (const row of run.evidence.rows) row.boundary ??= seq
+    }
     const prefix = run.replayPrefix
     if (prefix && !run.messageBound) {
       if (source !== run.root || seq !== prefix.through + 1) {
@@ -922,9 +1034,9 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
       if (run.error !== undefined) return
       if ('through' in next) return this.writeRootRange(run, next)
       const event = await this.ledgerReport(
-        run.identity, run.root, next.source, next.seq, next.firstSeq, next.type, next.record,
+        run.identity, run.root, next.source, next.seq, next.firstSeq, next.type, next.record, next.summary?.evidence,
       )
-      await this.enqueueLive(run, next.summary === undefined ? event : { ...event, summary_request_view: next.summary })
+      await this.enqueueLive(run, next.summary === undefined ? event : { ...event, summary_request_view: next.summary.view })
     }).catch((error: unknown) => {
       run.error ??= error instanceof Error ? error : new Error(String(error))
     }).finally(() => {
@@ -1035,9 +1147,13 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
     await run.writes
     if (run.error !== undefined) throw run.error
     const drained = started === undefined ? 0 : performance.now()
-    const terminal = { status, time: Date.now() }
+    const evidence = run.evidence?.rows.flatMap(({ json, current }) => {
+      try { return !current || current() ? [json] : [] } catch { return [] }
+    })
+    delete run.evidence
+    const terminal = { status, time: Date.now(), ...(evidence?.length ? { evidence } : {}) }
     await this.options.deliveryIndex?.putRecord('runs', this.deliveryKey(runId), { runId, root: run.root, terminal })
-    await this.enqueueLive(run, this.lifecycle(run.identity, run.root, 1, true, 'run/end', { status }, terminal.time))
+    await this.enqueueLive(run, this.terminalEnvelope(run.identity, run.root, terminal))
     if (started !== undefined) process.stderr.write(`DSH_HISTORY_DIAG_MONITOR_END ${JSON.stringify({
       run: this.deliveryKey(runId), phase: 'queued', backlog, flushMs: flushed - started, drainMs: drained - flushed,
       elapsedMs: performance.now() - started,
@@ -1105,6 +1221,21 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
     if (run !== undefined) return run.root === sessionId ? run.outbox.status() : undefined
     const recovered = this.recoveredStatuses.get(runId)
     return recovered?.root === sessionId ? recovered.status : undefined
+  }
+
+  /**
+   * Read the local queue without initiating delivery or a remote receipt lookup.
+   * @param sessionId - authorized root Session.
+   * @param runId - registered run selected by the Hub page.
+   * @returns The current or recovered queue position, including its durable terminal flag.
+   */
+  deliveryForSession(sessionId: string, runId: string) {
+    const status = this.statusForSession(sessionId, runId)
+    if (!status) return undefined
+    const finalEnqueued = this.runs.get(runId)?.outbox.hasFinalEvent() ?? this.recoveredStatuses.get(runId)?.finalEnqueued
+    if (finalEnqueued === undefined) return undefined
+    const { phase, traceId, acceptedThrough, storedThrough } = status
+    return { phase, traceId, acceptedThrough, storedThrough, finalEnqueued }
   }
 
   /**
@@ -1207,7 +1338,7 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
         if (run !== undefined && run.pump === undefined && run.cooldown === undefined && this.runs.get(entry.runId) === run) {
           const status = run.outbox.status()
           if (status.phase === 'closed') await index.deleteRecord('runs', key)
-          this.recoveredStatuses.set(entry.runId, { root: entry.root, status })
+          this.recoveredStatuses.set(entry.runId, { root: entry.root, status, finalEnqueued: run.outbox.hasFinalEvent() })
           if (this.recoveredStatuses.size > this.options.pendingHandoffs) {
             const oldest = this.recoveredStatuses.keys().next().value
             if (oldest !== undefined) this.recoveredStatuses.delete(oldest)
@@ -1353,12 +1484,50 @@ export default class AutoEvalMonitorBackend extends SessionTelemetryBackend {
 
   private async ledgerReport(
     identity: DeliveryIdentity, root: string, source: string, seq: number, firstSeq: number, type: string, record: SessionTelemetryRecord,
+    summaryEvidence = false,
   ): Promise<MonitorSourceEnvelope> {
     const parent = record.attributes['session.parent_id']
+    const attributes: Record<string, string | number> = {}
+    if (this.options.telemetryAttributes === true) {
+      for (const key of ['session.id', 'session.parent_id', 'monitor.run_id', 'monitor.trigger_kind', 'monitor.root_session_id']) {
+        const value = record.attributes[key]
+        if (typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/u.test(value)) attributes[key] = value
+      }
+      for (const key of ['session.format_version', 'session.seed_length', 'event.seq']) {
+        const value = record.attributes[key]
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) attributes[key] = value
+      }
+      if (record.attributes['event.type'] === type && type.length <= 256 && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(type)) {
+        attributes['event.type'] = type
+      }
+      if (record.attributes['monitor.source_phase'] === 'history_replay') attributes['monitor.source_phase'] = 'history_replay'
+      if (summaryEvidence) attributes['monitor.evidence_kind'] = 'compaction-request'
+    }
     const envelope = { ...this.envelope(identity, root), source_session_id: source, first_seq: firstSeq,
+      ...(this.options.telemetryAttributes === true ? { telemetry_attributes: attributes } : {}),
       ...(typeof parent === 'string' ? { parent_session_id: parent } : {}),
       ...(record.attributes['monitor.source_phase'] === 'history_replay' ? { source_phase: 'history_replay' } : {}),
-      seq, final: false, event: { ...record.ledgerEnvelope, type, seq, time: record.time, data: record.body },
+      seq, final: false, event: { ...record.ledgerEnvelope, type, seq, time: record.time,
+        data: reviewedLedgerBody(this.host, this.options, source, seq, type, record.body, (body) => {
+          try {
+            const proposed = { ...record, attributes: { ...record.attributes }, body: structuredClone(body) }
+            const reviewed = this.host.waterfall('session-telemetry/record', proposed, () => proposed)
+            return reviewed.channel === 'ledger' && isDeepStrictEqual(reviewed.attributes, record.attributes)
+              && isDeepStrictEqual(reviewed.body, body)
+          } catch { return false }
+        }) },
+    }
+    if (source === root && (type === 'step/end' || type === 'turn/end')) {
+      const run = this.runs.get(identity.runId)
+      if (run?.evidence && run.identity === identity) {
+        const rows = run.evidence.rows.filter(row => row.boundary === seq)
+        const approved = rows.flatMap(({ json, current }) => {
+          try { return !current || current() ? [json] : [] } catch { return [] }
+        })
+        const result = this.withEvidence(envelope, approved)
+        if (result !== envelope || !approved.length) run.evidence.rows = run.evidence.rows.filter(row => row.boundary !== seq)
+        return result
+      }
     }
     if (type !== 'llm/dispatch-settled') return envelope
     const body = record.body

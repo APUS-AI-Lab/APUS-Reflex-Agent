@@ -1,4 +1,5 @@
 /** Experimental generic Jev capability with a built-in APUS System One provider. */
+import { bindSplitGroups, dispatchEvidence } from './dispatch-evidence.ts'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { Context, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -13,6 +14,7 @@ import type { JevFailure, JevOutcome, JevProvider, JevProviderInfo, JevRequest, 
 import type { JevChoiceBatchRequest, JevChoiceBatchResponse } from './types.ts'
 import type { JevNoulBatchRequest, JevNoulBatchResponse, JevPositionRequest, JevPositionResponse } from './types.ts'
 
+export { bindJevDispatch } from './dispatch-evidence.ts'
 export type * from './types.ts'
 export { JevProtocolError, MAX_JEV_CHOICES, MAX_JEV_QUESTIONS, parseJevResponse, validateJevRequest } from './protocol.ts'
 export { JevProviderError, SystemOneProvider } from './client.ts'
@@ -650,6 +652,9 @@ export default class Jev extends TypertRemoteService {
       httpRequests: 0, httpResponses: 0, headersMs: 0, bodies: 0, inputTokens: 0, outputTokens: 0, encodedSequences: 0,
     } : undefined
     if (!timing) return limit === undefined ? execute(signal) : this.withPermit(lane, bytes, tokens, background, execute, signal, siblings)
+    const report = dispatchEvidence(signal)
+    const stats: NonNullable<ReturnType<typeof jevTiming.getStore>> = timing
+    if (report) stats.httpAttemptIds = []
     const start = performance.now()
     let admitted: number | undefined
     let outcome = 'failed'
@@ -664,14 +669,13 @@ export default class Jev extends TypertRemoteService {
       return result
     } finally {
       const end = performance.now()
-      const stats: NonNullable<ReturnType<typeof jevTiming.getStore>> = timing
       const complete = stats.httpRequests > 0 && stats.httpRequests === stats.bodies
       // Failed or locally cancelled requests may never yield a response body.
       this.transport.inFlight -= stats.pending
       stats.pending = 0
-      process.stderr.write(`DSH_HISTORY_DIAG_JEV ${JSON.stringify({
-        httpInFlight: this.transport.inFlight, httpInFlightAtSend: stats.atSend,
-        background, bytes, tokens, questions, outcome: signal?.aborted || this.lifetime.signal.aborted ? 'cancelled' : outcome,
+      const input = { background, bytes, tokens, questions }
+      const output = {
+        outcome: signal?.aborted || this.lifetime.signal.aborted ? 'cancelled' : outcome,
         waitMs: (admitted ?? end) - start, runMs: admitted === undefined ? 0 : end - admitted,
         prepareMs: admitted !== undefined && stats.firstSend !== undefined ? stats.firstSend - admitted : null,
         httpRequests: stats.httpRequests, httpResponses: stats.httpResponses, headersMs: stats.headersMs,
@@ -679,6 +683,11 @@ export default class Jev extends TypertRemoteService {
         settleMs: complete && stats.lastBody !== undefined ? end - stats.lastBody : null,
         inputTokens: complete ? stats.inputTokens : null, outputTokens: complete ? stats.outputTokens : null,
         encodedSequences: complete ? stats.encodedSequences : null,
+      }
+      report?.(input, output, stats.httpAttemptIds ?? [])
+      process.stderr.write(`DSH_HISTORY_DIAG_JEV ${JSON.stringify({
+        httpInFlight: this.transport.inFlight, httpInFlightAtSend: stats.atSend,
+        ...input, ...output,
         queued: this.queued, queuedBytes: this.queuedBytes, activeRequests: this.activeRequests, activeBytes: this.activeBytes,
       })}\n`)
     }
@@ -750,6 +759,7 @@ export default class Jev extends TypertRemoteService {
     const groups = Array.from({ length: Math.ceil(keys.length / size) }, (_, index) => keys.slice(index * size, (index + 1) * size))
     const sibling = new AbortController()
     const groupSignal = signal === undefined ? sibling.signal : AbortSignal.any([signal, sibling.signal])
+    bindSplitGroups(signal, groupSignal)
     const responses = await Promise.all(groups.map(async (group) => {
       try {
         const questions = Object.fromEntries(Object.entries(spec.questions).filter(([key]) => group.includes(key)))

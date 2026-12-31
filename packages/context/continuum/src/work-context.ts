@@ -72,6 +72,7 @@ const workRef = z.object({
 const taskEntry = z.object({ role: z.string(), refs: z.array(workRef) })
 const workSchema = z.object({
   refs: z.array(workRef),
+  invalidated: z.array(z.object({ id: z.string(), reason: z.string(), seq: z.number() })).optional(),
   chain: z.array(taskEntry).optional(),
   advised: z.boolean().optional(),
   turn: z.number(),
@@ -130,7 +131,7 @@ function boundedChain(entries: TaskEntry[], limit: number) {
  */
 export function workProjection(settings: WorkSettings): ProjectionDefinition<'continuumWork'> {
   const enabled = settings.mode === 'active' && settings.longTaskEvidence
-  return { key: 'continuumWork', stateSchema: workSchema, stateVersion: enabled ? 3 : 1,
+  const projection: ProjectionDefinition<'continuumWork'> = { key: 'continuumWork', stateSchema: workSchema, stateVersion: enabled ? 3 : 1,
     init: () => ({ refs: [], turn: 0 }),
     apply(state, event) {
       if (event.type === 'turn/start') return { refs: state.refs, turn: event.data.turn }
@@ -200,6 +201,23 @@ export function workProjection(settings: WorkSettings): ProjectionDefinition<'co
       return { turn: state.turn, refs, chain, advised: (!ref.action || ref.action === 'difference') && state.advised }
     },
   }
+  if (!enabled) return projection
+  return { ...projection, apply(state, event) {
+    const next = projection.apply(state, event)
+    if (next === state) return state
+    const held = (value: WorkState) => new Set([...value.refs, ...value.chain?.flatMap(item => item.refs) ?? []].map(row => row.id))
+    const visible = held(next)
+    const invalidated = (state.invalidated ?? []).filter(row => !visible.has(row.id))
+    const reason = event.type === 'goal/change' ? 'goal-change' : event.type === 'user/message' ? 'new-user-message'
+      : event.type === 'turn/start' ? 'new-turn' : event.type === 'continuum/history-projection' ? 'judgement'
+        : event.type === 'assistant/message' && event.data.message.content.some(block => block.type === 'tool-call'
+          && operation(block).action === 'workspace') ? 'workspace-change' : undefined
+    const capacity = new Set(state.refs.slice(0, Math.max(0, state.refs.length + 1 - settings.maxRefs)).map(row => row.id))
+    for (const id of held(state)) if (!visible.has(id)) {
+      invalidated.push({ id, seq: event.seq, reason: reason ?? (capacity.has(id) ? 'reference-limit' : 'superseded') })
+    }
+    return invalidated.length ? { ...next, invalidated: invalidated.slice(-settings.maxRefs) } : next
+  } }
 }
 
 export interface WorkGroup {

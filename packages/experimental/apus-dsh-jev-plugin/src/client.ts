@@ -1,4 +1,5 @@
 /** HTTP System One provider for a local or remote vLLM-compatible Jev gateway. */
+import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { TypeSafeClient, APIError, APITimeoutError, type Questions } from '@typesafe-ai/sdk'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
@@ -36,6 +37,7 @@ export type JevFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise
 
 /** One local scheduling group may make zero, one or several inference requests. */
 export const jevTiming = new AsyncLocalStorage<{
+  httpAttemptIds?: string[]
   httpRequests: number
   httpResponses: number
   transport: { inFlight: number }
@@ -210,6 +212,7 @@ export class SystemOneProvider implements JevProvider {
     if (!timing) return this.fetcher(input, init)
     const sent = performance.now()
     timing.firstSend ??= sent
+    timing.httpAttemptIds?.push(randomUUID())
     timing.httpRequests++
     timing.pending++
     timing.transport.inFlight++

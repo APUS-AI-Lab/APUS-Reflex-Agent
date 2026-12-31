@@ -298,6 +298,20 @@ export class TaskEvidence {
     }))
   }
 
+  /** Isolate destructive version checks from the live task. Group bindings and witness values are immutable.
+   * @returns A private copy of the mutable indexes for a single dispatch observation.
+   */
+  snapshot(): TaskEvidence {
+    const copy = new TaskEvidence()
+    for (const [key, row] of this.needs) {
+      copy.needs.set(key, { ...row, bases: new Map(row.bases), witnesses: new Map(row.witnesses) })
+    }
+    for (const [key, row] of this.entries) copy.entries.set(key, row)
+    for (const [key, goals] of this.unresolved) copy.unresolved.set(key, goals)
+    for (const goal of this.untracked) copy.untracked.add(goal)
+    return copy
+  }
+
   /** Missing delivery is not a negative fact.
    * @returns Search points with an invalidated or no longer visible basis at the last confirmation.
    */

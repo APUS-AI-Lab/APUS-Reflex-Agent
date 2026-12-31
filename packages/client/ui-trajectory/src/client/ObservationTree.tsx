@@ -133,6 +133,8 @@ export function ObservationTree({ session, anchor, t, onSource }: Props) {
           <pre>{detail({ source_session_id: current.source_session_id, source_session_seq: current.source_session_seq,
             trace_id: page?.trace_id, version: page?.version, run_closed: page?.run_closed,
             delivered_through: page?.delivered_through, delivery_run_id: page?.delivery_run_id,
+            delivery: current.parent_node_id === null && page?.delivery_run_id && page.delivery?.traceId === page.trace_id
+              ? page.delivery : undefined,
             source_time_ms: current.source_time_ms,
             event_key: current.metadata.event_key, source_range: current.metadata.source_range }, t)}</pre>
           {current.source_session_id === session && current.source_session_seq != null
