@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`ask_user_question` lets a model pause work and ask the human for confirmation, a choice, or missing information. It accepts one or more questions and returns their answers as compact JSON. The call waits until an answer is accepted or the turn is cancelled; if no answer handler accepts it, the model receives an error. A live child agent owned by another agent cannot call this tool and must report unresolved questions in its final result. The package does not render or collect input, so callers must provide a compatible user interaction surface.
+`ask_user_question` lets a model pause work and ask the human for confirmation, a choice, or missing information. It accepts one or more questions and returns their answers as compact JSON. In interactive runs, the call waits until an answer is accepted or the turn is cancelled; if no answer handler accepts it, the model receives an error. A registered evaluation never waits for human input. A live child agent owned by another agent cannot call this tool and must report unresolved questions in its final result. The package does not render or collect input, so callers must provide a compatible user interaction surface.
 
 ## Table of Contents
 
@@ -57,7 +57,7 @@ The tool returns one answer object per question: `selected` holds the chosen opt
 
 ### When the call fails
 
-The tool call blocks until the human answers and cancels only through the turn's signal. No accepting answerer, an aborted call, or a caller that is not the exact live runtime root each settles as an error the model sees in the tool result — most notably, a live child agent owned by another agent is rejected (`DELEGATED_CALLER`) and must include the unresolved question or decision in its final result.
+During a registered evaluation, the tool immediately reports that human input is unavailable. The model can continue from existing evidence without assuming permission. Interactive calls wait for a human answer or cancellation. No accepting answerer, an aborted call, or a caller that is not the exact live runtime root each settles as an error the model sees in the tool result — most notably, a live child agent owned by another agent is rejected (`DELEGATED_CALLER`) and must include the unresolved question or decision in its final result.
 
 -----
 
@@ -78,7 +78,7 @@ The observable behavior is covered in [Use this package](#use-this-package); thi
 
 ### Consumer role
 
-The plugin registers one `defineTool` entry on `ctx.tools` with injects `['tools', 'userQuestions']`. `execute` maps model arguments into an `AskUserQuestionRequest`, forwards the exact calling agent and the turn's signal, and maps the accepted answer back into the canonical `answers` array. The seam owns identity checks, intent validation, waterfall dispatch, and the error taxonomy; this package only translates.
+The plugin registers one `defineTool` entry on `ctx.tools` with injects `['tools', 'userQuestions']`. `execute` maps model arguments into an `AskUserQuestionRequest`, forwards the exact calling agent, the tool call id (so the seam's log-only answer receipt links to this call), and the turn's signal, then maps the accepted answer back into the canonical `answers` array. The seam owns identity checks, intent validation, waterfall dispatch, the answer receipt, and the error taxonomy; this package only translates.
 
 ### Result rendering
 

@@ -1,4 +1,4 @@
-import type { ChatNode } from './chat-nodes.ts'
+import type { ChatNode, TurnProcessChatData } from './chat-nodes.ts'
 
 /** Current process range and finalized answer boundary derived from one Turn. */
 export interface TurnProcessSpec {
@@ -15,6 +15,7 @@ export interface TurnProcessSpec {
   readonly toolCallCount: number
   /** Tool calls whose configured name identifies a subagent delegation. */
   readonly subagentCount: number
+  readonly timeoutRetry?: NonNullable<TurnProcessChatData['timeoutRetry']>
 }
 
 const TURN_PROCESS_INDEPENDENT_KIND_LIST = [
@@ -49,6 +50,7 @@ export function sameTurnProcessSpec(left: TurnProcessSpec, right: TurnProcessSpe
     && left.messageCount === right.messageCount
     && left.toolCallCount === right.toolCallCount
     && left.subagentCount === right.subagentCount
+    && left.timeoutRetry === right.timeoutRetry
 }
 
 /**

@@ -1,0 +1,27 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______ test_summary_cannot_borrow_a_request_view_from_a_nearby_dispatch _______
+
+    def test_summary_cannot_borrow_a_request_view_from_a_nearby_dispatch() -> None:
+        events = _historical_compaction(1, 1, "c1")
+        client = _Client()
+        trace = client.start_as_current_observation(name="compaction-test", as_type="chain")
+        with trace as root:
+            view = {
+                "sessionId": "source", "dispatchSeq": 20, "settlementSeq": 21,
+                "turn": 1, "step": 1, "prefixEnd": 2,
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "not the summary request"}]}],
+            }
+            append_event_tree(
+                root, TrajectoryRecord("q", "t", "question", "", None, events, session_id="source"),
+                events, final=True, request_views={"source": [view]}, source_session_id="source",
+            )
+        summary = next(node for node in _walk_nodes(client.traces[0]) if node.name.startswith("compaction_summary"))
+>       assert summary.kwargs["metadata"]["request_view_status"] == "unverified"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'request_view_status'
+
+tests/persistence/test_native_replay_compaction_projection.py:181: KeyError
+=========================== short test summary info ============================
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_summary_cannot_borrow_a_request_view_from_a_nearby_dispatch
+1 failed, 13 deselected in 0.12s

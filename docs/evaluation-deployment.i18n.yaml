@@ -1,0 +1,22 @@
+# Bilingual-pair consistency record for evaluation-deployment.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/evaluation-deployment.md
+/verify-one-evaluation-before-running-a-batch:
+  en: f3a701011c1b504f
+  zh: 98ab59b402c86924
+/verify-one-evaluation-before-running-a-batch/check-four-request-paths:
+  en: 740b448d7f6cf282
+  zh: 722e5a55944685b9
+/verify-one-evaluation-before-running-a-batch/read-traces-and-scores-separately:
+  en: 999429176c2ad3ab
+  zh: 072c6833d6778a9a
+/verify-one-evaluation-before-running-a-batch/preserve-budgets-and-arm-settings:
+  en: fdcca70b6de9a42a
+  zh: 747e68e974773470
+/verify-one-evaluation-before-running-a-batch/verify-loaded-code-and-diagnostics:
+  en: 2d90e4c964bb904c
+  zh: de91024ce1ee46a4
+/verify-one-evaluation-before-running-a-batch/end-monitoring:
+  en: 0f40f777cd88e0a7
+  zh: 7d700da5972cf824

@@ -121,6 +121,8 @@ When your app boots a model-backed agent, you can tell the agent where the DSH i
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
+At startup, `ctx.runtimeFacts` verifies the current Node entry and every file listed in the build manifest selected by `DSH_RUNTIME_MANIFEST`. `artifactIdentity()` reports the build-recorded source commit separately from the verified file digest, without returning local paths. A missing or invalid manifest, an uncovered entry, or a conflicting `DSH_ARTIFACT_DIGEST` leaves the identity unverified. The check describes the files at startup; restart after updating the delivery and manifest.
+
 The model-visible source checkout section identifies APUS Reflex Harness; launcher and configuration identifiers remain unchanged.
 
 <details>

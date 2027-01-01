@@ -27,6 +27,8 @@ import {
 import { trajectoryRecordId } from './trajectory-record.ts'
 import { TrajectorySearchIndex } from './trajectory-search-index.ts'
 import type { TrajectorySnapshot } from './trajectory-contract.ts'
+import { ObservationTree } from './ObservationTree.tsx'
+import { matchesSource, type ObservationNodeData, type SourceAnchor } from './observations.ts'
 import css from './views.module.css'
 
 const EMPTY_TURN_IDS: ReadonlySet<number> = new Set()
@@ -507,70 +509,111 @@ export function TrajectoryView({
     return true
   }, [hasResidentOlderHistory, loadOlder])
 
+  const session = useSession(snapshot => snapshot.sessionId)
+  const [tree, setTree] = useState<{ session: string; anchor?: SourceAnchor }>()
+  const [target, locate] = useState<ObservationNodeData>()
+  const [missing, setMissing] = useState(false)
+  const showingTree = tree !== undefined && tree.session === session
+  const rows = useMemo(() => timelineTurns.flatMap(turn => turn.groups.flatMap(group => group.cells)), [timelineTurns])
+  useEffect(() => {
+    if (!target || target.source_session_id !== session || !showingTree) return
+    const found = rows.filter(row => matchesSource(target, session, row))
+    if (found.length === 1 && found[0]) {
+      setCollapsedTurns(EMPTY_TURN_IDS)
+      setCollapsedAssistants(EMPTY_RECORD_IDS)
+      handleTimelineRecordSelect(found[0].index)
+      locate(undefined)
+      setTree(undefined)
+      return
+    }
+    if (olderHistoryLoading || historyLoading) return
+    const fail = () => { setMissing(true); locate(undefined) }
+    if (found.length > 1 || !hasOlderHistory) { fail(); return }
+    let live = true
+    void loadEarlierHistory().then((loaded) => { if (live && !loaded) fail() }, () => { if (live) fail() })
+    return () => { live = false }
+  }, [target, session, showingTree, rows, hasOlderHistory, loadEarlierHistory,
+    historyLoading, olderHistoryLoading, handleTimelineRecordSelect])
+
   return (
     <div className={css.root} data-conversation-composer-overlay="">
-      <TrajectoryToolbar
-        actualDuration={actualDuration}
-        onActualDurationChange={(nextActualDuration) => {
-          setActualDuration(nextActualDuration)
-          setTimelineSelection(null)
-        }}
-        actualTime={actualTime}
-        onActualTimeChange={(nextActualTime) => {
-          setActualTime(nextActualTime)
-          setTimelineSelection(null)
-        }}
-        allTurnsCollapsed={allTurnsCollapsed}
-        onToggleAllTurns={toggleAllTurns}
-        allAssistantsCollapsed={allAssistantsCollapsed}
-        onToggleAllAssistants={toggleAllAssistants}
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        t={t}
-      />
-      <TrajectoryTimeline
-        t={t}
-        turns={timelineTurns}
-        mode={timelineMode}
-        range={timelineRange}
-        hasEarlierRecords={hasOlderHistory}
-        onLoadEarlier={loadEarlierHistory}
-        selectedIndex={selectedTimelineIndex}
-        searchMatchIndexes={searchMatchIndexes}
-        onRangeChange={handleTimelineRangeChange}
-        onRecordSelect={handleTimelineRecordSelect}
-        onRecordFocus={handleTimelineRecordFocus}
-      />
-      <div className={css.ledger}>
-        <TrajectoryTable
-          t={t}
-          stringWrapping={jsonStringWrapping === undefined ? undefined : {
-            ...jsonStringWrapping,
-            label: t('record.wrapLines'),
+      <div className={css.actions}>
+        <button type="button" aria-pressed={!showingTree} onClick={() => {
+          setTree(undefined); locate(undefined); setMissing(false)
+        }}>{t('observation.timeline')}</button>
+        <button type="button" aria-pressed={showingTree} onClick={() => {
+          const row = rows.find(item => item.index === selectedTimelineIndex)
+          setTree(row ? { session, anchor: row } : { session })
+          setMissing(false)
+        }}>{t('observation.tree')}</button>
+        {showingTree && missing && <span role="status">{t('observation.missing')}</span>}
+      </div>
+      {showingTree && <ObservationTree key={session} session={session} anchor={tree.anchor} t={t}
+        onSource={(node) => { setMissing(false); locate(node) }} />}
+      <div style={{ display: showingTree ? 'none' : 'contents' }}>
+        <TrajectoryToolbar
+          actualDuration={actualDuration}
+          onActualDurationChange={(nextActualDuration) => {
+            setActualDuration(nextActualDuration)
+            setTimelineSelection(null)
           }}
-          renderImages={renderImages}
-          requestNumbers={requestNumbers}
-          turns={timelineTurns}
-          streamingCells={streamingCells}
-          timelineFocusIndexes={timelineFocusIndexes}
-          searchMatchIndexes={searchMatchIndexes}
-          onSelectedIndexChange={setSelectedTimelineIndex}
-          onRecordSelect={handleRecordSelect}
-          recordSelection={timelineRecordSelection}
-          recordFocus={timelineRecordFocus}
-          historyLoading={historyLoading}
-          olderHistoryLoading={olderHistoryLoading}
-          historyStartSeq={historyBaseSeq}
-          hasOlderRecords={hasOlderHistory}
-          onLoadOlder={loadEarlierHistory}
-          onClearSelection={() => { setTimelineSelection(null) }}
-          collapsedTurns={collapsedTurns}
-          onToggleTurn={toggleTurn}
-          collapsedAssistants={collapsedAssistants}
-          onToggleAssistant={toggleAssistant}
-          inspectCallId={inspectCallId}
-          onInspectApplied={completeViewRequest}
+          actualTime={actualTime}
+          onActualTimeChange={(nextActualTime) => {
+            setActualTime(nextActualTime)
+            setTimelineSelection(null)
+          }}
+          allTurnsCollapsed={allTurnsCollapsed}
+          onToggleAllTurns={toggleAllTurns}
+          allAssistantsCollapsed={allAssistantsCollapsed}
+          onToggleAllAssistants={toggleAllAssistants}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          t={t}
         />
+        <TrajectoryTimeline
+          t={t}
+          turns={timelineTurns}
+          mode={timelineMode}
+          range={timelineRange}
+          hasEarlierRecords={hasOlderHistory}
+          onLoadEarlier={loadEarlierHistory}
+          selectedIndex={selectedTimelineIndex}
+          searchMatchIndexes={searchMatchIndexes}
+          onRangeChange={handleTimelineRangeChange}
+          onRecordSelect={handleTimelineRecordSelect}
+          onRecordFocus={handleTimelineRecordFocus}
+        />
+        <div className={css.ledger}>
+          <TrajectoryTable
+            t={t}
+            stringWrapping={jsonStringWrapping === undefined ? undefined : {
+              ...jsonStringWrapping,
+              label: t('record.wrapLines'),
+            }}
+            renderImages={renderImages}
+            requestNumbers={requestNumbers}
+            turns={timelineTurns}
+            streamingCells={streamingCells}
+            timelineFocusIndexes={timelineFocusIndexes}
+            searchMatchIndexes={searchMatchIndexes}
+            onSelectedIndexChange={setSelectedTimelineIndex}
+            onRecordSelect={handleRecordSelect}
+            recordSelection={timelineRecordSelection}
+            recordFocus={timelineRecordFocus}
+            historyLoading={historyLoading}
+            olderHistoryLoading={olderHistoryLoading}
+            historyStartSeq={historyBaseSeq}
+            hasOlderRecords={hasOlderHistory}
+            onLoadOlder={loadEarlierHistory}
+            onClearSelection={() => { setTimelineSelection(null) }}
+            collapsedTurns={collapsedTurns}
+            onToggleTurn={toggleTurn}
+            collapsedAssistants={collapsedAssistants}
+            onToggleAssistant={toggleAssistant}
+            inspectCallId={inspectCallId}
+            onInspectApplied={completeViewRequest}
+          />
+        </div>
       </div>
     </div>
   )

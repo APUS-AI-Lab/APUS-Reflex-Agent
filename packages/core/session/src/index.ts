@@ -15,8 +15,8 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
-import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
-import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
+import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, RequestContextEventData, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
+import { isSurfaceEligibleType, SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface, SessionMessageProjection } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
 import { ToolHistoryProjection } from './tool-history.ts'
@@ -28,11 +28,12 @@ export { buildForkSeed } from './fork.ts'
 export * from './types.ts'
 export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
+export { RequestHistory, NativeRequestHistory } from './request-history.ts'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 export { interruptedTurnClosers, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.ts'
 export type { SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
-export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
+export { canonicalHeader, foldRequestHeader, headerEquals, openReplayTurn } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -201,6 +202,22 @@ export function snapshotSessionEvent<T extends SessionEvent>(event: T): T {
   return adoptSessionEvent(structuredClone(event))
 }
 
+/**
+ * Project only the route fields of a request-context record. The append also
+ * carries assembly digests, which describe that one request and must not leak
+ * into the live route metadata consumers compare across requests.
+ * @param data - the committed request-context payload.
+ * @returns route metadata with canonical absent optional fields omitted.
+ */
+function routeContext(data: RequestContextEventData): RequestContext {
+  return {
+    provider: data.provider,
+    model: data.model,
+    ...data.contextWindow === undefined ? {} : { contextWindow: data.contextWindow },
+    ...data.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: data.systemPromptUpdate },
+  }
+}
+
 /** Validate the fixed event envelope after one-pass JSON materialization. */
 function assertSessionEventEnvelope(value: unknown, index: number): asserts value is SessionEvent {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -294,6 +311,14 @@ function assertAssistantSettlementShape(
     || typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0 || Object.is(step, -0)
     || !Array.isArray(data?.['stream'])) {
     throw new Error(`seed ${type} at index ${index} has invalid settlement fields`)
+  }
+  const prefixEnd = data['prefixEnd']
+  // Same `SessionSeq` rule as turn/step above: a negative zero is not a valid
+  // offset, and `JSON.parse` can hand one back from a logged `-0`.
+  if (prefixEnd !== undefined
+    && (typeof prefixEnd !== 'number' || !Number.isSafeInteger(prefixEnd)
+      || prefixEnd < 0 || Object.is(prefixEnd, -0))) {
+    throw new Error(`seed ${type} at index ${index} has an invalid prefixEnd`)
   }
 }
 
@@ -493,6 +518,9 @@ export class Session {
    */
   readonly firstLifecycleSeq: SessionLogOffset
 
+  /** Whether this object was restored from a stored log rather than created or forked. */
+  readonly restoredFromLog: boolean
+
   /**
    * Create a detached session by validating and snapshotting borrowed seed
    * events and storage metadata.
@@ -556,6 +584,7 @@ export class Session {
     projections: readonly SessionMessageProjection[] = [],
   ) {
     this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
+    this.restoredFromLog = mode !== 'snapshot'
     const restoredHeader = mode === 'snapshot' ? undefined : validateRestoredSessionHeader(id, header)
     if (seed !== undefined) {
       // Validate the seed to the SAME invariants `append` enforces, so a
@@ -669,6 +698,15 @@ export class Session {
   }
 
   /**
+   * Verify a submitted event by object identity, not just its sequence number.
+   * @param event - Event offered as evidence of a Session read or write.
+   * @returns Whether this Session holds this exact immutable event at its declared position.
+   */
+  containsEvent(event: SessionEvent): boolean {
+    return this.log[event.seq] === event
+  }
+
+  /**
    * Whether one existing event position is outside the fork-inherited prefix.
    * @param seq - event position in this Session.
    * @returns true when the event belongs to this Session rather than its parent.
@@ -722,13 +760,18 @@ export class Session {
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
-    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
+    ...opts: T extends SurfaceEventType
+      ? [opts: SurfaceIntent<T> & { ignorable?: never }]
+      : [opts?: { ignorable: true }]
   ): SessionEvent<T> {
-    const surfaceOpts: SurfaceIntent | undefined = opts[0]
+    const options: { surfaceOp?: SurfaceIntent['surfaceOp']; sourceEventSeqs?: SessionSeq[]; ignorable?: boolean } = opts[0] ?? {}
     const surfaceMetadata = {
-      ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
-      ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
+      ...options.sourceEventSeqs !== undefined
+        ? { sourceEventSeqs: options.sourceEventSeqs } : {},
+      ...options.surfaceOp !== undefined
+        ? { surfaceOp: options.surfaceOp } : {},
     }
+    const ignorable = !isSurfaceEligibleType(type) && options.ignorable === true
     const dataSnapshot = snapshotJsonValue(data)
     if (dataSnapshot === undefined) {
       throw new Error(`session event "${type}" carries non-JSON-serializable data`)
@@ -746,6 +789,7 @@ export class Session {
       seq: SessionSeq(this.log.length),
       time: Date.now(),
       data: dataSnapshot,
+      ...(ignorable ? { ignorable: true } : {}),
       ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
     } as unknown as SessionEvent<T>)
     validateSessionEventData(event, `session event "${type}" at seq ${event.seq}`)
@@ -770,6 +814,24 @@ export class Session {
         if (entry.detachRequested && !entry.announcing) entry.detach()
       }
     }
+  }
+
+  private endpointFoldSeq = 0
+  private endpoint: string | undefined
+
+  /**
+   * Resolve the task service from this Session's own endpoint declarations.
+   * @returns The last nonempty endpoint, or undefined to use the deployment default.
+   */
+  get executionEndpoint(): string | undefined {
+    for (let index = Math.max(this.endpointFoldSeq, this.inheritedEventCount); index < this.log.length; index++) {
+      const event = this.log[index]
+      if (event?.type !== 'exec/endpoint') continue
+      const { endpoint } = event.data
+      if (typeof endpoint === 'string' && endpoint.length > 0) this.endpoint = endpoint
+    }
+    this.endpointFoldSeq = this.log.length
+    return this.endpoint
   }
 
   /** Cached fold of the request-header events — see {@link requestHeader}. */
@@ -809,7 +871,7 @@ export class Session {
   requestContext(): RequestContext | undefined {
     if (this.contextFoldSeq < this.log.length) {
       for (const event of this.log.slice(this.contextFoldSeq)) {
-        if (event.type === 'request/context') this.contextFold = deepFreeze({ ...event.data })
+        if (event.type === 'request/context') this.contextFold = deepFreeze(routeContext(event.data))
       }
       this.contextFoldSeq = this.log.length
     }

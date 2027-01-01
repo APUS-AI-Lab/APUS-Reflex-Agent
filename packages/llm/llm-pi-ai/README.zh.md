@@ -87,6 +87,7 @@ kind: "package-reference"
 | `requestImageMaxBytes` | `1 MiB` | 每张请求图片在 base64 扩展前的编码字节目标 |
 | `maxRequestImageBytes` | `20 MiB` | base64 图片载荷总上限，保留图片超过时请求以 `IMAGE_OFFLOAD_REQUIRED` 失败 |
 | `retryPolicy` | normal，5 次重试 | 由 `dsh-llm-retry` 执行的提供方自有重试策略 |
+| `omitEmptyTools` | 未设置 | 在 `openai-completions` 请求中省略空的 `tools` 数组；其他请求字段与历史保持不变 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -115,6 +116,8 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 ### 失败与恢复
 
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
+
+在设置了 `omitEmptyTools: true` 的 `openai-completions` 路由上，适配器会在发送前从最终请求体中移除空的 `tools` 数组。它不会改动非空工具声明、工具调用历史或消息；未设置该开关的路由保留 pi-ai 原始请求体。对于 `openai-completions` 路由，HTTP 成功响应若返回 HTML，适配器会报告 `INVALID_REQUEST`，说明状态码和响应类型，而不把它当成模型断流反复重试。应检查 API 基础地址、协议和模型访问权限；适配器不会自动补 `/v1`、换模型或更换凭据。如果 SSE 流在终止事件到达前断开，适配器会报告 `TRANSPORT`。模型尚未产生输出时，系统按配置的重试策略处理。模型已经产生输出时，AgentLoop 会把已收到的内容保存在失败尝试记录中，并以错误结束本轮，不再重试，也不把这段不完整的回答写入对话历史。
 
 Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
 

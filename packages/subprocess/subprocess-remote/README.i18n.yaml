@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/subprocess/subprocess-remote/README.md
+/:
+  en: 60e1342e68df82f6
+  zh: b52d916202ab32c0
+/deepseek-ai-dsh-subprocess-remote:
+  en: c0a5fa2a33c7451c
+  zh: 9e5bb8501eaf82e2
+/deepseek-ai-dsh-subprocess-remote/summary:
+  en: a5759cad7705713f
+  zh: 1ea9b1b73413d658
+/deepseek-ai-dsh-subprocess-remote/table-of-contents:
+  en: 634eebff18726faa
+  zh: 2e1174239b3298ed
+/deepseek-ai-dsh-subprocess-remote/use-this-package:
+  en: 7aeb0bf866ed5525
+  zh: 0d578e273f2a44d3
+/deepseek-ai-dsh-subprocess-remote/process-and-output-lifecycle:
+  en: a7033d459e8117e5
+  zh: cbe1d29f60f30c02
+/deepseek-ai-dsh-subprocess-remote/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-subprocess-remote/model-experience/task-environment-process-results:
+  en: 2e905f6115469542
+  zh: d81cd90bcebd2c75
+/deepseek-ai-dsh-subprocess-remote/model-experience/task-environment-process-results/what-the-model-sees:
+  en: e2bf8698294c2482
+  zh: fc694ed60e303be8
+/deepseek-ai-dsh-subprocess-remote/model-experience/task-environment-process-results/token-effect:
+  en: e27f9d7cfd76e615
+  zh: 3214a2e3ddf09f20
+/deepseek-ai-dsh-subprocess-remote/model-experience/task-environment-process-results/kv-cache-effect:
+  en: 2cc81e434d99bdbf
+  zh: fe5748cd20fb830b
+/deepseek-ai-dsh-subprocess-remote/known-limitations-and-deferred-work:
+  en: 0ac74c6ef29daba2
+  zh: 3c759eb81a1f7fd5
+/deepseek-ai-dsh-subprocess-remote/known-limitations-and-deferred-work/dev-note:
+  en: 8aee900bf5502d00
+  zh: 05ad3c306b45bfee

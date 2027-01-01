@@ -9,7 +9,7 @@ import type {
   SaveImageAttachment,
   StoredImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createAssistantMessage, createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, ToolCallId, userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -374,6 +374,34 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.headers[0]?.['api-key']).toBe('test-key')
     expect(server.headers[0]?.authorization).toBe('')
   })
+
+  it('reports an HTML page at the completion endpoint as a non-retryable request error', async () => {
+    const server = await mockServer([{
+      body: '<!doctype html><html><title>Gateway console</title></html>',
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    }])
+    const adapter = adapterOf({
+      gateway: {
+        api: 'openai-completions', baseURL: server.url,
+        models: [{ id: 'test-model', contextWindow: 32768, maxTokens: 1024 }],
+      },
+    })
+    const chunks = []
+    for await (const chunk of adapter.stream({ provider: 'gateway', model: 'test-model', messages: [] })) {
+      chunks.push(chunk)
+    }
+    const finish = chunks.find(chunk => chunk.type === 'finish')
+    expect(finish).toMatchObject({
+      reason: { kind: 'error', failure: { code: 'INVALID_REQUEST' } },
+    })
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') {
+      throw new Error('请求应报告响应协议不匹配')
+    }
+    expect(finish.reason.failure?.message).toContain('text/html')
+    expect(finish.reason.failure?.message).toContain('200')
+    expect(finish.reason.failure?.message).not.toContain('Stream ended without finish_reason')
+    expect(server.paths).toEqual(['/chat/completions'])
+  }, 15000)
 
   it.each([
     [401, 'AUTH'],
@@ -1046,4 +1074,96 @@ it.each([
     auth: memoryAuth(),
   })
   expect(await adapter.listModels('deepseek')).not.toHaveLength(0)
+})
+
+describe('empty tool list wire compatibility', () => {
+  it('omits an empty tools array on an openai-completions route that opts in', async () => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        gateway: {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          omitEmptyTools: true,
+          models: [{ id: 'gateway-model', contextWindow: 65_536, maxTokens: 4096 }],
+        },
+      },
+    })
+    const callId = ToolCallId('call-1')
+    await assemble(ctx, {
+      provider: 'gateway',
+      model: 'gateway-model',
+      messages: [
+        createAssistantMessage({
+          content: [{ type: 'tool-call', id: callId, name: 'lookup', arguments: '{}' }],
+          source: { provider: 'gateway', model: 'gateway-model' },
+        }),
+        createToolResultMessage({ callId, content: [{ type: 'text', text: 'result' }], isError: false }),
+        createUserMessage({ content: [{ type: 'text', text: 'answer now' }], source: { kind: 'user' } }),
+      ],
+    })
+    expect(server.requests[0]).not.toHaveProperty('tools')
+  })
+
+  it('keeps the empty tools array for routes that do not opt in', async () => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        gateway: {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          models: [{ id: 'gateway-model', contextWindow: 65_536, maxTokens: 4096 }],
+        },
+      },
+    })
+    const callId = ToolCallId('call-1')
+    await assemble(ctx, {
+      provider: 'gateway',
+      model: 'gateway-model',
+      messages: [
+        createAssistantMessage({
+          content: [{ type: 'tool-call', id: callId, name: 'lookup', arguments: '{}' }],
+          source: { provider: 'gateway', model: 'gateway-model' },
+        }),
+        createToolResultMessage({ callId, content: [{ type: 'text', text: 'result' }], isError: false }),
+        createUserMessage({ content: [{ type: 'text', text: 'answer now' }], source: { kind: 'user' } }),
+      ],
+    })
+    expect(server.requests[0]).toHaveProperty('tools', [])
+  })
+
+  it('keeps non-empty tools on routes that opt in', async () => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        gateway: {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          omitEmptyTools: true,
+          models: [{ id: 'gateway-model', contextWindow: 65_536, maxTokens: 4096 }],
+        },
+      },
+    })
+    await assemble(ctx, {
+      provider: 'gateway',
+      model: 'gateway-model',
+      tools: [{ name: 'lookup', description: 'Look up', parameters: { type: 'object' } }],
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })
+    expect(server.requests[0]).toHaveProperty('tools')
+    expect((server.requests[0] as { tools: unknown[] }).tools).toHaveLength(1)
+    expect((server.requests[0] as { tools: { function: { name: string } }[] }).tools[0]?.function.name).toBe('lookup')
+  })
 })

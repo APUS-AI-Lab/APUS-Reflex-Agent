@@ -1,0 +1,1634 @@
+{
+  "state": "draft-not-deployable",
+  "baseline": "H0-worktrees.json",
+  "repos": {
+    "apus": {
+      "head": "f94d851fde54d1a9db335a0722a59ff196c301a6",
+      "consumption_entries": [
+        "apps/cli/lib/bin.js",
+        "packages/session/session-telemetry-autoeval/lib/mount.js",
+        "python/sdk/src/deepseek_harness/service.py",
+        "deploy/evaluation.patch.yml",
+        "deploy/evaluation-cjoff.patch.yml"
+      ],
+      "files": {
+        "Dockerfile": {
+          "current": {
+            "sha256": "704e7949c6c557c00ace5eb7a7dedfa320cbce47ff61ce3fe610c862046d9a7e"
+          },
+          "changed_from_h0": true
+        },
+        "deploy/evaluation-cjoff.patch.yml": {
+          "current": {
+            "sha256": "65cbb7e196950eefb80f27d6200bad73a50ff54f5d4f489956cb4e9306119994"
+          },
+          "changed_from_h0": true
+        },
+        "deploy/evaluation.patch.yml": {
+          "current": {
+            "sha256": "9069c5b488872de003294bd85023a671b07cf1327d85e75ff84cfc52e7a57d55"
+          },
+          "changed_from_h0": true
+        },
+        "deploy/system3/runtime.patch.yml": {
+          "current": {
+            "sha256": "2cec8e488a502c47401329a1c1c03c4391dea203eb29d5eabdb50977af846204"
+          },
+          "changed_from_h0": true
+        },
+        "docs/architecture.i18n.yaml": {
+          "current": {
+            "sha256": "3acb0ccf8343df751a9bb37697c2aa28ce447ef0d2dce55980da444fda694134"
+          },
+          "changed_from_h0": null
+        },
+        "docs/architecture.md": {
+          "current": {
+            "sha256": "9d2f1c5fa18f71a297317f29c66ab26f73010ee03512a36c4af969185cb8e80d"
+          },
+          "changed_from_h0": null
+        },
+        "docs/architecture.zh.md": {
+          "current": {
+            "sha256": "ecc3dcfc2843b78185909995a3be930eeab3bdb2468837e0e9c41b33d6db4ebc"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-10-tool-body-access.i18n.yaml": {
+          "current": {
+            "sha256": "aeead1ee4c98060e10cca6b5d11bea573514a6c262c06181a2d85e3f0ee14a9e"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-10-tool-body-access.md": {
+          "current": {
+            "sha256": "8ea9c2c4e8eac2358dfb9d53379589cb11d64c7b89e1c921d11328c1d3a36afe"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-10-tool-body-access.schema.json": {
+          "current": {
+            "sha256": "8ce8eb87857544414c3f8d26f6a01b80fd148f03d461804a0965c2781dc4cd9e"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-10-tool-body-access.zh.md": {
+          "current": {
+            "sha256": "1c39f381f466f48d7859f0cf62b00a826f95abe903a5cb0702d626d46c0051b4"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-continuum-attachment-derivations.i18n.yaml": {
+          "current": {
+            "sha256": "f47c0adb5fd684030458e589a77db7f5035918602c5df499461b2aff664675bb"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-continuum-attachment-derivations.md": {
+          "current": {
+            "sha256": "5efbb4b04aa94eb8758861d88f33af600be8b25c3dd867a3120456d90c9fc4d0"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-continuum-attachment-derivations.schema.json": {
+          "current": {
+            "sha256": "c7de5f73d7e3cec8b83b7f99544cdfb4a5babf81e5decfd54b945dbaff352185"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-continuum-attachment-derivations.zh.md": {
+          "current": {
+            "sha256": "2ef7e9daf685c1c3c83003ac21b0361ad271520d798a361a6dbcfd8358fa3ac2"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-history-replay-resume.i18n.yaml": {
+          "current": {
+            "sha256": "210409885521c3fc9d87489fe4f953dfedba95d22a14293d3bea8fe1ebee1209"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-history-replay-resume.md": {
+          "current": {
+            "sha256": "16e0436f5390bda5d2259e4c3944103bf1ede2e7a938030ed929450fa472a014"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-history-replay-resume.schema.json": {
+          "current": {
+            "sha256": "31a65642e4e2dc44ab6d761741a17bd394a15a9c7f1b9eef89835a70cdebedd7"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-history-replay-resume.zh.md": {
+          "current": {
+            "sha256": "da1c95533caf93886696f866ff5df22f201dfb5688a58de418753d89ca6943d4"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-attachment-counts.i18n.yaml": {
+          "current": {
+            "sha256": "8d07300c7f3a3554713d710b71892b3e40503f715cb3de3cce299ed2fe8f39e2"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-attachment-counts.md": {
+          "current": {
+            "sha256": "f212e193685559f73673f7ecde9e4de32265ca800b0de9b9095b3a2cc5592bbf"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-attachment-counts.schema.json": {
+          "current": {
+            "sha256": "0443f0280d90019e881fbbf59568245ac70d74f095cb1fafb39d7a708cafeec7"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-attachment-counts.zh.md": {
+          "current": {
+            "sha256": "a21bfd6d7047e04d9bb7a27de9218c1d846dc8347a08d75eb7e5a7f88c90821c"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-monitor-run.i18n.yaml": {
+          "current": {
+            "sha256": "9f88ab1b286af15146f4c09f0945db005049576c74f4743b03578163d3ed7078"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-monitor-run.md": {
+          "current": {
+            "sha256": "358812dfb23a1bb392351358f871a2a31b835c59901bb78037bd505b7a926762"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-monitor-run.schema.json": {
+          "current": {
+            "sha256": "e879975bc9d8e4ef9d93ffc076497fff8ad780221ed38480432256d016d1deb0"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-debug-replay-monitor-run.zh.md": {
+          "current": {
+            "sha256": "b6396acfe56031ab29ba66bbf65f19cb53d35d1013d1a242c4fc988725bfc555"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-native-monitor-intent.i18n.yaml": {
+          "current": {
+            "sha256": "82c1f2c98bd1a22dd2f3130ed9d7c835e2f3d5132c15c79de16bbbd04577c957"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-native-monitor-intent.md": {
+          "current": {
+            "sha256": "12faeae54b43779945fcb0bdda90a6d51dea7682a7570954946420e3c08b5e65"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-native-monitor-intent.schema.json": {
+          "current": {
+            "sha256": "617c3953f6245670d63df4642129773da2ea7c8f22b27c544fb7136f66fb1d26"
+          },
+          "changed_from_h0": null
+        },
+        "docs/persistence-changes/2026-12-11-native-monitor-intent.zh.md": {
+          "current": {
+            "sha256": "0c615c4bd887bd0e64975edc1259ca0df50fe2ad3263c88ee33195f7aa861f7a"
+          },
+          "changed_from_h0": null
+        },
+        "docs/subsystems/compaction.md": {
+          "current": {
+            "sha256": "8c1802e333c3911707901bcebffe902b8d4f049cad7557a5c4c1686ffe20336d"
+          },
+          "changed_from_h0": null
+        },
+        "docs/subsystems/compaction.zh.md": {
+          "current": {
+            "sha256": "8624ba73f5e05356d3b861e0c782ff64e89cf7ea9c9e6e48a60505b957e24e83"
+          },
+          "changed_from_h0": null
+        },
+        "docs/update/APUS-Reflex-Agent“无限记忆”和“即时决策”功能理想态.md": {
+          "current": {
+            "sha256": "63058bcb28601d542cb5b746769c0e06c15ae20d7071e1db21b630283aace96f"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/todo_list.md": {
+          "current": {
+            "sha256": "483a61d1131e092fe9baebb9084fa84ef072c13e84b49a1a7d658b7b87b8cac3"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/三项目修复改造与执行计划.md": {
+          "current": {
+            "sha256": "4e097d5d72f539ae0874c778ba11bc16729b86560fff8036df82c2f75d565a63"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/原生逐轮历史重放与压缩三项目执行计划.md": {
+          "current": {
+            "sha256": "aa7ce155350da59a8a1571a5ab4d8bd3874dee60f231163961c80689d72be012"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/存在部分问题、但可以筛选后参考的历史修改方案.md": {
+          "current": {
+            "sha256": "8edcfe4374de97ae4b9d41672fcafed191fcedc7e040ccd1e4ea2383e52b9073"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/执行方案.md": {
+          "current": {
+            "sha256": "f37b0c2efedb746f3443f84c0cc0478575e453f744c21d9161fefaaba9972a6d"
+          },
+          "changed_from_h0": false
+        },
+        "docs/update/现存问题及正确流程.md": {
+          "current": {
+            "sha256": "06329b6a4cac53e525fe92df622bed77f57104d2356db00f3b1295d80c374f43"
+          },
+          "changed_from_h0": false
+        },
+        "package.json": {
+          "current": {
+            "sha256": "ae8f6de9a927accddf0ca1d02fbc1fb2d80ea11ac0bb202ad251d38aa127d7d1"
+          },
+          "changed_from_h0": true
+        },
+        "packages/acp/acp/src/session.ts": {
+          "current": {
+            "sha256": "35714faa34f0922bcd58d2e3bd369b88dfeacd8a5937b51abfc85ec9564971bb"
+          },
+          "changed_from_h0": true
+        },
+        "packages/acp/acp/tests/bridge.spec.ts": {
+          "current": {
+            "sha256": "b1cb95475c286947123ffc30156a920213fdfc21c3eaf38439785d157acb90b6"
+          },
+          "changed_from_h0": true
+        },
+        "packages/api/session-controller/src/commands.ts": {
+          "current": {
+            "sha256": "10cce1fc0a7eb2c89aceb240e264b6c3372971d5e32b25d42d343a0cc10abbb1"
+          },
+          "changed_from_h0": true
+        },
+        "packages/api/session-controller/tests/prompt-router.host.spec.ts": {
+          "current": {
+            "sha256": "970801be985d19d85988fc16a4e607541881db23c2f5070bbb07553b0da650b9"
+          },
+          "changed_from_h0": true
+        },
+        "packages/boot/app-boot/README.i18n.yaml": {
+          "current": {
+            "sha256": "094d055f12ccd1132843e00b61bf8593b3a0cb37819dda0dfacdcf9a3bc598ae"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/README.md": {
+          "current": {
+            "sha256": "ceb057546f7ec394fd83edeabb55c7a4377807e1cfb02d90116a3e6950ee4270"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/README.zh.md": {
+          "current": {
+            "sha256": "723a23d6f57a68af37432d9051248b51b37518ec244d02d7c43e0bf0808470e1"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/src/artifact-digest.ts": {
+          "current": {
+            "sha256": "9606f5032de87a0b4f9b1baeb8e3ca3322c4158df848f1ca53009f2cfa3adb7a"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/src/index.ts": {
+          "current": {
+            "sha256": "557d270e90d3aea9cc8a5fc84c14f85ae8e49feb6a1e0d07eb89469e5ea04dd1"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/src/runtime-build-manifest.ts": {
+          "current": {
+            "sha256": "eb01c10813a93fcd9fd209fda803aa4e55821cfd51654b2d40dc1c3ae4b5447f"
+          },
+          "changed_from_h0": true
+        },
+        "packages/boot/app-boot/src/runtime-facts.ts": {
+          "current": {
+            "sha256": "b80efb508477a1922c2760cae8897e1d48f6535c83c5bd5e1d7afee09bd6453b"
+          },
+          "changed_from_h0": false
+        },
+        "packages/boot/app-boot/tests/runtime-facts.spec.ts": {
+          "current": {
+            "sha256": "853292af96b6a3c70f881aa93f10ebdb2b72a856eedd557a89440ea489f68761"
+          },
+          "changed_from_h0": false
+        },
+        "packages/bundle/headless/src/index.ts": {
+          "current": {
+            "sha256": "c6433447ad6585cab09c56af27ffaaa840feeaba7905fd62f926fe11e7628136"
+          },
+          "changed_from_h0": true
+        },
+        "packages/bundle/headless/tests/headless.spec.ts": {
+          "current": {
+            "sha256": "f845934412a795fafff19e3d457ef7483e38f625336fcbc920ed7fd446c0e3bf"
+          },
+          "changed_from_h0": true
+        },
+        "packages/compaction/compaction-basic/src/index.ts": {
+          "current": {
+            "sha256": "e03a5fd0c6308ce3afa468341c64388a9bc03f46822077208f5463c0c3d0df59"
+          },
+          "changed_from_h0": false
+        },
+        "packages/compaction/compaction/src/index.ts": {
+          "current": {
+            "sha256": "b9d1590dcad26a27adfff10b291fc09b0c4273ba842788fff47790dea9f9da69"
+          },
+          "changed_from_h0": false
+        },
+        "packages/compaction/compaction/src/types.ts": {
+          "current": {
+            "sha256": "29a61adacc3425a5761ccda6d041a8f64a04d81edc9d1ef6de224e007fcd399f"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/README.i18n.yaml": {
+          "current": {
+            "sha256": "148f403d758a2b3debfc06aa66b62ac9f7aded0c322ae6d81f8a1055915ea982"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/README.md": {
+          "current": {
+            "sha256": "d9a0c25dcd460ec5f83d71be016bfa1367d3409a2e201163ed1490efa002cadc"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/README.zh.md": {
+          "current": {
+            "sha256": "02f180d146a4d498efee57092d0ff1a19ff37c2609f9960ebd138a56bc397c92"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/src/context.ts": {
+          "current": {
+            "sha256": "eed01be8a2a348cf860b58e096cf8fbb9876f64fe80270275749afb8cd8d8690"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/src/persistence.ts": {
+          "current": {
+            "sha256": "4f9843564b85b177f5e9d9e2b27f5400a90efd860c29ac07afac0fb32dc7f127"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/src/policy.ts": {
+          "current": {
+            "sha256": "6140251d2b8d4452a71cfedc44d80bc0274ad3b7ffd84be2daa2c316f02804b0"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/src/records.ts": {
+          "current": {
+            "sha256": "c5c218bbd2853a0eac1f5dcd29e1a21bfb3c1b5c72cc10e162c155f61a3f855b"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/src/request-history.ts": {
+          "current": {
+            "sha256": "b661a890cd88184a4a43e408fa6b298d17e7899ee1abe3d49ed739656475f7e1"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/src/service.ts": {
+          "current": {
+            "sha256": "5b1e1b78dc9ed1490dfb85fa67350e9ab634db0b0119d16f5f3b03ff1d008a3a"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/tests/capacity-facts.spec.ts": {
+          "current": {
+            "sha256": "70d79c5821df3e6a0d79e496668cddafcc94d1f2b6f1130862a3c6e88ce3fcf0"
+          },
+          "changed_from_h0": null
+        },
+        "packages/context/continuum/tests/context.spec.ts": {
+          "current": {
+            "sha256": "a56a64df96580cca1d00123fa4ed78cfce8f87cdff307e26beca2b93d97827ac"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/tests/live-config.spec.ts": {
+          "current": {
+            "sha256": "60940da1b609bf09bff55e08bddb829d300efc8b99f5e59b2e451f9d31c5ce71"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/tests/persistence.spec.ts": {
+          "current": {
+            "sha256": "51bfa2e0390c78656044ac1557c053b471681c61e3b01d51a1a07e354ddca8b3"
+          },
+          "changed_from_h0": true
+        },
+        "packages/context/continuum/tests/recall-facts.spec.ts": {
+          "current": {
+            "sha256": "9032edd7533c0bf5fd182086f4882b42be108d45a0ab4f8f5b39c7b569f146f7"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/tests/records.spec.ts": {
+          "current": {
+            "sha256": "b2b9809dd05c7325f283d222568d4af635b4bcf98fdc9d416abf70e24b98cd2c"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/tests/replay-admission-recovery.spec.ts": {
+          "current": {
+            "sha256": "54a44ae6878cba43cdf82ced315b6ffbbba0f31d093e1759b5c73fc1f40bcfe1"
+          },
+          "changed_from_h0": false
+        },
+        "packages/context/continuum/tests/selector-evidence.spec.ts": {
+          "current": {
+            "sha256": "a59958156747bff6e83ecb6af81748f7a842aff0956550c628cb745f83dca5f2"
+          },
+          "changed_from_h0": null
+        },
+        "packages/context/continuum/tests/threshold-evidence.ts": {
+          "current": {
+            "sha256": "aa787099cabc7c19a3c87394629a61d392ef431b85f57a0963d78384e4226e48"
+          },
+          "changed_from_h0": false
+        },
+        "packages/core/agent-loop/src/agent.ts": {
+          "current": {
+            "sha256": "51985b2a92b6887e302bdce8a1b6749e84c6eb1725d70ecde477ae63d1df101d"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/agent-loop/src/index.ts": {
+          "current": {
+            "sha256": "bd47aa869907dfcc5eb8ce941ebceadbe0059f946edb28b8afab9e450ac81ead"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/agent-loop/tests/tool-calls.spec.ts": {
+          "current": {
+            "sha256": "772353059f14fd5bd6a5d0cf1b6cc713045345bcc95edc2c55e311695bbcc18e"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/agent/src/index.ts": {
+          "current": {
+            "sha256": "46c68c166fbe936fccf88a34c59227a0cd083a1f25eb6a2930fc3a69a7ee6946"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/session/src/index.ts": {
+          "current": {
+            "sha256": "4408dbd13beec6696215e6a715e1d1261020a624097ca95bb99383cccd515010"
+          },
+          "changed_from_h0": false
+        },
+        "packages/core/session/src/known-event-types.ts": {
+          "current": {
+            "sha256": "97644acd9b6bc850b5a132c0e27a9ef1f81181837b0a72d779ef33da71bda37a"
+          },
+          "changed_from_h0": false
+        },
+        "packages/core/session/src/request-header.ts": {
+          "current": {
+            "sha256": "f8392c5381238735307463b5bc4d18b0e88c6278d70e9e8cf64f6ef4e58d1179"
+          },
+          "changed_from_h0": false
+        },
+        "packages/core/tools/README.i18n.yaml": {
+          "current": {
+            "sha256": "912824b759f4eb5ea8e4cb6178fb73b1ea0aefa962e0c96b10000e42629efd0c"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/tools/README.md": {
+          "current": {
+            "sha256": "b6fda98e5feeb8402c3aaf62282549132771fb246b73d445d7a26799dd80ef31"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/tools/README.zh.md": {
+          "current": {
+            "sha256": "8390f4f680d93f5a5ce2951104925a29aa4526120174d0be2170b1d8db76e4b5"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/tools/src/index.ts": {
+          "current": {
+            "sha256": "7a8aa2c60dcd5b2311765813dfa04cda0287942248e6f5a0af70b50cbd4d9a30"
+          },
+          "changed_from_h0": null
+        },
+        "packages/core/tools/src/types.ts": {
+          "current": {
+            "sha256": "6fc73d41fcc4af8f390371a496e1145a7889037e4d46ab6613b8c0e6642f93cf"
+          },
+          "changed_from_h0": null
+        },
+        "packages/experimental/continuum-jev/README.i18n.yaml": {
+          "current": {
+            "sha256": "20a9e83b7ee2e895d9d51b08e4de1eae153382aacf906ddcaa4a9bd98fbd7548"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/README.md": {
+          "current": {
+            "sha256": "a17d6d9a72d6f5e682bb1af91a634ecf1817e5b3ff8fa7d7e256a111a1dfdc50"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/README.zh.md": {
+          "current": {
+            "sha256": "a65bdc05cbb09a5a3a8625bdf6c7d841e871b44b55e84a50a562d161d7073f5d"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/src/index.ts": {
+          "current": {
+            "sha256": "cec27c8223d2430a3b251ffe6b6f99e999048b6839614c8631066ba666b5e0d9"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/tests/admission.spec.ts": {
+          "current": {
+            "sha256": "b30a9ebc7c634becb0c38023cd6a52e043800925a52db7aa8b072e754461cc88"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/tests/checkpoint.spec.ts": {
+          "current": {
+            "sha256": "6fdd22e68801c26f5444d083ec1c86d7be72c7e1b017a1591668c027fda1751a"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/tests/composition.spec.ts": {
+          "current": {
+            "sha256": "d9c7ecfda61b39b17a8bbd5d4440977daaa95d332849080958ad7bfa4c5b8f98"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/tests/index.spec.ts": {
+          "current": {
+            "sha256": "7120ebf734ccacd3fff6ab006580055ad721a04329073de6cbcf133349e45d69"
+          },
+          "changed_from_h0": false
+        },
+        "packages/experimental/continuum-jev/tests/product-bundle.spec.ts": {
+          "current": {
+            "sha256": "a8a7d65280ffd71d4dff1ff418f1566a9ea2599d6313d36c34d5e722c717faea"
+          },
+          "changed_from_h0": false
+        },
+        "packages/goal/goal/README.i18n.yaml": {
+          "current": {
+            "sha256": "937dd5ada7ab2cde4cf2ad6ad4e18d0e5b668a72e1959797b12640f0c7ef2bbe"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/goal/README.md": {
+          "current": {
+            "sha256": "00d66679e0aea89d654bc50b9a03b5a260f9813f245a5a35add9a64acdded1d0"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/goal/README.zh.md": {
+          "current": {
+            "sha256": "976092eca243e3e6e4fb9c4a257adcc9cd1a4d3b2995142903e62b380ec8a723"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/goal/src/index.ts": {
+          "current": {
+            "sha256": "1dff2fca93fdf9707ed59c86d33ab3843a945eecc0bfc4ba0fa78f7a6691113a"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/goal/src/types.ts": {
+          "current": {
+            "sha256": "c0affe76b886cfda74c4a2af813f338847942a0d6a2078c2700e877ed97cdf0f"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/goal/tests/projection.spec.ts": {
+          "current": {
+            "sha256": "0ac98b7daec1b444e7200c95b29a0d858e7cd133b91ce32af3e2a27444a56d04"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/README.i18n.yaml": {
+          "current": {
+            "sha256": "20d38fa669d3ad738a30bb3ccf44440bf44b8d8e9411a6f3dc47ce0ba59ab2a7"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/README.md": {
+          "current": {
+            "sha256": "8d1989d1d7218b7d74a4e8ea0442be5e38490f61c7d0931ca1ccc1cbf69f3cd3"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/README.zh.md": {
+          "current": {
+            "sha256": "1527a75e4d7e7c4b037b48355ff742bdee69cb93155053dfaebc86329724d597"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/src/authority.ts": {
+          "current": {
+            "sha256": "15ed3c9fb61d1df7378a61d1cf1ebf7398686c154ca0c353e5f6caba1727ed92"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/src/index.ts": {
+          "current": {
+            "sha256": "ab40bb8e489a774737b0d42b491bc0d68d7f67e53ca297c30f70d76e9244d629"
+          },
+          "changed_from_h0": null
+        },
+        "packages/goal/tool-goal/tests/tool-goal.spec.ts": {
+          "current": {
+            "sha256": "0758d5f900653b77fdf1fd90b2b6672e0e5205e8a5e18074445194ad02abad31"
+          },
+          "changed_from_h0": null
+        },
+        "packages/schedule/schedule/README.i18n.yaml": {
+          "current": {
+            "sha256": "e68a2fef82287d307fcab29377a5e6707d990c20c9ec8eb73c09098177d6570a"
+          },
+          "changed_from_h0": false
+        },
+        "packages/schedule/schedule/README.md": {
+          "current": {
+            "sha256": "17713afa91cc0177eefd1a20593d78048aa9a1bce5bf39a9eea933e046155618"
+          },
+          "changed_from_h0": false
+        },
+        "packages/schedule/schedule/README.zh.md": {
+          "current": {
+            "sha256": "919dfbbf0f8a80dee32862993a7db27b02f67da4566a26eaed90b5c8711a8cfb"
+          },
+          "changed_from_h0": false
+        },
+        "packages/schedule/schedule/package.json": {
+          "current": {
+            "sha256": "97a7c159c1a93601cc6bd9e79c6ae41d97ac05eaa777dd6eedee0ce039cb1a6c"
+          },
+          "changed_from_h0": false
+        },
+        "packages/schedule/schedule/src/runtime.ts": {
+          "current": {
+            "sha256": "5d74b3d8ef26b22e978cc00ebfd7e135f3eff3de4e8dcf4dcdde55cd1fdd6efc"
+          },
+          "changed_from_h0": true
+        },
+        "packages/schedule/schedule/tests/harness.ts": {
+          "current": {
+            "sha256": "8142745396cc3342891290e322e7094c18ebb3eff2cc71a1b2e7fccdfd082ed6"
+          },
+          "changed_from_h0": false
+        },
+        "packages/schedule/schedule/tests/native-monitor.spec.ts": {
+          "current": {
+            "sha256": "71704ef507dc97867193e4582c62c25998403e7466888540e416da1f527405d3"
+          },
+          "changed_from_h0": true
+        },
+        "packages/schedule/schedule/tests/session-telemetry.spec.ts": {
+          "current": {
+            "sha256": "717a4b682349bc2344f37f1a7cb0ff9d6d1ea1d0fcdd706212bcae35e1f1aa51"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/README.i18n.yaml": {
+          "current": {
+            "sha256": "f1a93afd188563c347e72726b445d317fc6a5016d6d29ac2f770a8ed1c8f5f85"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/README.md": {
+          "current": {
+            "sha256": "980bb57c94b71e09de3f687533b531b1adb20c71538abc500097fb6afa592637"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/README.zh.md": {
+          "current": {
+            "sha256": "adb4df4306f4d66fb30f607a0e52df6ed976357b761c47d941b7cdde0584bad8"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/src/api.ts": {
+          "current": {
+            "sha256": "849670b92bc62932bec68fb28a6ce807b93adc5684b7e5e9d750f0adc84f56f2"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/src/client.ts": {
+          "current": {
+            "sha256": "2c9320f47e7e179fd528697f75702add39770a81221e0354c48eec7b7f8c8d68"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/client/tests/sdk-client.spec.ts": {
+          "current": {
+            "sha256": "d81549e353a6f5644b64155a8cf4add487c47b5ec261b5c5f96777560a4b216e"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/protocol/src/index.ts": {
+          "current": {
+            "sha256": "68b964568d303368199d06fdce7338d2285726dd36c906848d94fba97d206f5d"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/protocol/src/types.ts": {
+          "current": {
+            "sha256": "ec67a2813ca14899f0e6fbac5c88983cdaffe0a4c440be5f25a69c20ce77c2a4"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/README.i18n.yaml": {
+          "current": {
+            "sha256": "e1051ba618299d655f4bf131aece21f374264f62a4f3f33f801aa57e360fa960"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/README.md": {
+          "current": {
+            "sha256": "671bd7fc310909247cd94b1a2cef1621c7277c82681193e50e53b046fa659bdf"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/README.zh.md": {
+          "current": {
+            "sha256": "156f48c77d4fae9486a331303008abb4bafcfda3ba854b4cb3078b357b18fefd"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/package.json": {
+          "current": {
+            "sha256": "f217cca0b4e52d3339a625787b1796bc877b657458bff64daed7992143326b11"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/src/history.ts": {
+          "current": {
+            "sha256": "d519c6789d828edd30d51634deb8ec2d1a6d5db5d3ce8b3f444403c2b1d1617d"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/src/request-view.ts": {
+          "current": {
+            "sha256": "9b4b7a226165c5f2417dfb73c998771183452a40f92d491fca7cffff9519fd33"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/src/server.ts": {
+          "current": {
+            "sha256": "31f383d8cb740c6d4a8fb58943062e5048d8f8dd2dbd074013f7bf035db0e642"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/history-continuum-composition.spec.ts": {
+          "current": {
+            "sha256": "d6266526a56fd742edadb858106fc893b96a40186b8def46e8ae4c8fa1831c5a"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/history-native-pressure.spec.ts": {
+          "current": {
+            "sha256": "7e09bf48122f05fcabb6ef099c331f6d9177009d8ba31e7182da66be615e0874"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/history-native-recovery-compaction.spec.ts": {
+          "current": {
+            "sha256": "bf92d3dc719c3f294db129b48624f535089f2e9b4241741644ccbc3e3e5aaa9e"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/history-replay-memory-matrix.spec.ts": {
+          "current": {
+            "sha256": "9d74fe9fa2be199455a431943dfc8ba87295f6549078a4cf22788f08db091357"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/history-replay-recovery.spec.ts": {
+          "current": {
+            "sha256": "72ace1918e12203619c5b598b01ccbf0058f8439953d569299f81b271e79726e"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/history-server.spec.ts": {
+          "current": {
+            "sha256": "dc662e139f37d6f404f30f4fbb5f4057d5443f99b56146b74e98bf749bbb3a65"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/monitor-prompt.spec.ts": {
+          "current": {
+            "sha256": "2a1b1908b44bbaa41d79931f456d7c46f5a7f2f4bbb42205e0af2f18d71324da"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/monitor-replay-restart.spec.ts": {
+          "current": {
+            "sha256": "8e54249f891691763494f9f9c654a27b2a2d765bf1728529bc191ef725829acf"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/monitor-replay.spec.ts": {
+          "current": {
+            "sha256": "642eedde4fe9f91b64a22dd6f37802fb37447efb27c53385de9def8a60331e1f"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/monitor-status.spec.ts": {
+          "current": {
+            "sha256": "a72a80135d511b81d8ac215d0fc34168bb81e8d5d40646965275b8532d9c2be8"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/plugin-apply.spec.ts": {
+          "current": {
+            "sha256": "86c8ef3b16a0b4f8b47b8d032163f45d253ec0c3d5bbbdf8b167489199190169"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/request-view-rpc.spec.ts": {
+          "current": {
+            "sha256": "1c09364feef49f6f2c11b24c5961f10c5f2496477a693bb3a3b53b057ef8e0ef"
+          },
+          "changed_from_h0": true
+        },
+        "packages/sdk/server/tests/runtime-configuration.spec.ts": {
+          "current": {
+            "sha256": "3427ecdb91e4ee59cabe6b5e034cc05d0a949ced8836772842787be9f2fcc8f6"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/runtime-features.spec.ts": {
+          "current": {
+            "sha256": "20a1e98f8ec1c4dcd790ac070bc23a487273ab0c822ed6e914c198ecfbec9c3c"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tests/server.spec.ts": {
+          "current": {
+            "sha256": "58677fb71b96b37de069dcc73eb6d57e1471f224bbb6c2d3667a8ced5ac077ca"
+          },
+          "changed_from_h0": false
+        },
+        "packages/sdk/server/tsconfig.json": {
+          "current": {
+            "sha256": "a0b14e3f824ce1c689dadf9f1b948d0ad26fa1fea9b469fde8b1b8aeb0dc99a3"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/session-query/src/index.ts": {
+          "current": {
+            "sha256": "c8adf3c7abe950aedabcfc83904fa2394e689bea4b22e6ed0e0c3729403f6eda"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/session-query/src/request-view.ts": {
+          "current": {
+            "sha256": "c735ed8f21bae694a49c68de843ed383ce1b5fed59e7ea681f74f5bb7f4665d0"
+          },
+          "changed_from_h0": null
+        },
+        "packages/session-query/tool-history-recall/README.i18n.yaml": {
+          "current": {
+            "sha256": "66f6e14bdae5cb1f7fadcd36cacc8e6a02ee559e53eea0dc0f191d2a61b9e098"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/tool-history-recall/README.md": {
+          "current": {
+            "sha256": "cd33c715d2d81818e817475f575c73ef1ffe41e1f66d5eacb9a0bb206f10ab45"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/tool-history-recall/README.zh.md": {
+          "current": {
+            "sha256": "6200c02c074039a4f32c4a259babcedcf677ace01f05e608b271ef4d24b1e459"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/tool-history-recall/src/index.ts": {
+          "current": {
+            "sha256": "211add479c23389b384023432be2ad495f23769048c893eaa3f710e48be63715"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session-query/tool-history-recall/src/transcript.ts": {
+          "current": {
+            "sha256": "62cac5d9eb33562489cf37f8987b85822850196ad541d8ebfa9e33ae70ed2925"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session-query/tool-history-recall/tests/tool-history-recall.spec.ts": {
+          "current": {
+            "sha256": "eca17a884fffe352c603f94754556e65ffb633b479d666b6036d7528593c2d12"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/README.i18n.yaml": {
+          "current": {
+            "sha256": "4cd07ef59bbc641126a51ab7998101d2de18a69d7fed0e662c709f51b5c4daeb"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/README.md": {
+          "current": {
+            "sha256": "8d1d9ec616867cdd030d3333d3910df04068d886c55d1f1838a3a528fd4936b1"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/README.zh.md": {
+          "current": {
+            "sha256": "d3d705ea858ac56dfc7ddde196b6f3598aecfa5fa84b38ab61004c734121ae76"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/package.json": {
+          "current": {
+            "sha256": "b086e974dfa54fad8b6336c2f579b8087e0d626dd26338af3c78ca5e20f8e922"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/src/http.ts": {
+          "current": {
+            "sha256": "759ec6d897c7344884b78f9954ad842597c043c3ff0efa3cc50e80849cb101fc"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/src/index.ts": {
+          "current": {
+            "sha256": "7158907ac4a0c2a62ceb5e188d23d2bdb8489e8f352ae85db03fdde80de89026"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/src/intent.ts": {
+          "current": {
+            "sha256": "eeb31c43b4de27f232180210662a8a83a54cc451f1f7d92098ae81f780b846c2"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/src/mount.ts": {
+          "current": {
+            "sha256": "077b8d17a33123d025406063f4722f385c4f73e9b4bd3c66057524b1127a6a9b"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/src/outbox.ts": {
+          "current": {
+            "sha256": "9b3358507827b091faa53e64ac397c7acb634b6536b4f6b7e2ce8aad106f6602"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/tests/backend.spec.ts": {
+          "current": {
+            "sha256": "a78d54f6b6913840f126a66d62caac694b65b3f3450fb8bb720bd231dbe68e73"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/tests/http.spec.ts": {
+          "current": {
+            "sha256": "f17ad7bf98a13eaae461eb3a43a28b5cbfa451491f16b9181a84cf9ad653b7a7"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/tests/loader.spec.ts": {
+          "current": {
+            "sha256": "8c1fe180ccba2153cb20d36212172f6f11184e90a9b34a86560cd18313730838"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts": {
+          "current": {
+            "sha256": "857e0a9f3743f3aedce97a4de1941a6801b9dc34164984f0dd0246b8fd122048"
+          },
+          "changed_from_h0": null
+        },
+        "packages/session/session-telemetry-autoeval/tests/outbox-storage-budget.spec.ts": {
+          "current": {
+            "sha256": "8ea3868fb6bfa5b2083d0daaad2331f17f4e04fb9ee016af34a36964ead48467"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/tests/outbox.spec.ts": {
+          "current": {
+            "sha256": "4637a4d2a401d217967d5872821855f801678ea949ef5e487a3912436d35c20f"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/tests/recovery.spec.ts": {
+          "current": {
+            "sha256": "1b9bcbb9a34bdf9c18e51fea60a1eb617ce1cc57a9ee07b2731f3c63dbc8e1bc"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry-autoeval/tsconfig.json": {
+          "current": {
+            "sha256": "ec063cde7a7502bd6067e038bd5ed37f146d8cb9bcac21787b00dd264b1273df"
+          },
+          "changed_from_h0": true
+        },
+        "packages/session/session-telemetry-autoeval/tsdown.config.ts": {
+          "current": {
+            "sha256": "3fe9a42ccaf7c083276fac04e9dc8e26e6d26bee9800053bcbeb485a0fcd843f"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry/src/coordinator.ts": {
+          "current": {
+            "sha256": "f7468683bf9d3e2980a6f60e732b81343b6dd017dbe76bc649f4389a237739ab"
+          },
+          "changed_from_h0": false
+        },
+        "packages/session/session-telemetry/src/index.ts": {
+          "current": {
+            "sha256": "93abcbc48600e2f3270f6594e75cc6f827cd0f18172663bddf584676b4cead26"
+          },
+          "changed_from_h0": false
+        },
+        "packages/shell/tool-bash/src/index.ts": {
+          "current": {
+            "sha256": "2f7b3007677221aafd91596b7314e3427c4d2588d9684f61b9eaba16dda453ae"
+          },
+          "changed_from_h0": null
+        },
+        "packages/shell/tool-bash/tests/tools.spec.ts": {
+          "current": {
+            "sha256": "e4b9c3a30d01ce6004758707f343c677f64f951b40d8caee6d7d19302ec53c88"
+          },
+          "changed_from_h0": null
+        },
+        "packages/storage/storage-domain/tests/domain.spec.ts": {
+          "current": {
+            "sha256": "aff4f6a3b7713f3471012b2bb8b8cb9860c04060df4b5319a536ea4f920cfc85"
+          },
+          "changed_from_h0": false
+        },
+        "packages/storage/storage-domain/tests/helpers/memory-backend.ts": {
+          "current": {
+            "sha256": "0f4f6b9a69f3b3bf9136d76c71975ce7ff38b01ac17d39a5aca596cdefc4e80f"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage-json/src/per-record-unit.ts": {
+          "current": {
+            "sha256": "618be75e8ce4849579d7ea3fbc0344f167b5d55bf571dea702ec74c1334cb5be"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage-json/src/single-unit.ts": {
+          "current": {
+            "sha256": "ca941a67e67b4b0463f67c0f7286223a938f8d38e5c5cb9dba584c187804a91a"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage-json/tests/json-backend.spec.ts": {
+          "current": {
+            "sha256": "92f4b760b746f761bf0b245ed2e82bb23f6d0352f330bf7407b14e6a4ea0f13c"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage-sqlite/src/unit.ts": {
+          "current": {
+            "sha256": "82e5442b6e92fc0fd357132076a27776444e0fee2fa8637c97f8700d46331dca"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage/src/backend.ts": {
+          "current": {
+            "sha256": "da4601b1ef3698e8083570ee90e19dacc02732aa7f4ea3218c582afb1100cfaa"
+          },
+          "changed_from_h0": true
+        },
+        "packages/storage/storage/tests/contract.ts": {
+          "current": {
+            "sha256": "ea8a89b45f232ae019c91bccd93bf73bc38e4e664ad3bfbd3fadf09a205caa17"
+          },
+          "changed_from_h0": true
+        },
+        "packages/todo/tool-todo/README.i18n.yaml": {
+          "current": {
+            "sha256": "ffe5f19caa1b56be4fe73a049d8d21148681159842b8831bf98ee9842d9f7761"
+          },
+          "changed_from_h0": null
+        },
+        "packages/todo/tool-todo/README.md": {
+          "current": {
+            "sha256": "4c7b75f882b404c3fd93d763a92deae3b1be674a685516ed2903d95b4fb3a1c0"
+          },
+          "changed_from_h0": null
+        },
+        "packages/todo/tool-todo/README.zh.md": {
+          "current": {
+            "sha256": "e42964e47949a626bd5dd14b27d570b0c40113463a8307580dc78ad4b19ad2eb"
+          },
+          "changed_from_h0": null
+        },
+        "packages/todo/tool-todo/src/index.ts": {
+          "current": {
+            "sha256": "0e4684d9e7d091ae92e4a3210adbac7108c66e212c97590092358136c98bcc3a"
+          },
+          "changed_from_h0": null
+        },
+        "packages/todo/tool-todo/tests/integration.spec.ts": {
+          "current": {
+            "sha256": "5fac8734ea6bc40287e8aa9f41fdb4d5845d814724e1194e208a635cf9af4a63"
+          },
+          "changed_from_h0": null
+        },
+        "packages/webhook/webhook/README.i18n.yaml": {
+          "current": {
+            "sha256": "7bff67e0d5db257f3f7766570b20745c8575d37ef67bbb8d18cf954762ff0e2d"
+          },
+          "changed_from_h0": false
+        },
+        "packages/webhook/webhook/README.md": {
+          "current": {
+            "sha256": "be5f0fed5dff966629f877f207165b01f95f8f6f4835a33a79c2e843a8dba49c"
+          },
+          "changed_from_h0": false
+        },
+        "packages/webhook/webhook/README.zh.md": {
+          "current": {
+            "sha256": "e9d8696316bb101ce95b7b569e1f9c452d386a97ce3af02bdee526db4bfcf157"
+          },
+          "changed_from_h0": false
+        },
+        "packages/webhook/webhook/src/session.ts": {
+          "current": {
+            "sha256": "26d324628d214aa5de070ad9c5d28fa6e74f94723a82335a708f1f13ac53145b"
+          },
+          "changed_from_h0": true
+        },
+        "packages/webhook/webhook/tests/session.spec.ts": {
+          "current": {
+            "sha256": "026b62682ff9adbcc5e676aea9c3d7bc0d74bd06120e11c67ba13b2dfa111bd7"
+          },
+          "changed_from_h0": true
+        },
+        "packages/workspace/workspace/tests/workspace.spec.ts": {
+          "current": {
+            "sha256": "628f5de545943cd6bfe20018759c664038aaa4db2650a412b87d8e23042f1810"
+          },
+          "changed_from_h0": null
+        },
+        "pnpm-lock.yaml": {
+          "current": {
+            "sha256": "483bdce1ee140f451f317bae78d40eb32fe9098dcc1ac7370d2534ebe24cc85a"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/README.i18n.yaml": {
+          "current": {
+            "sha256": "c11656ce941f57994f850f51683a95a20f1b711a8aca3bcb646976864c940fab"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/README.md": {
+          "current": {
+            "sha256": "4079897c614838a0f3680b9e554be2ffd8192418f7fc21819ad5af878d6e8d4c"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/README.zh.md": {
+          "current": {
+            "sha256": "767c8a3d7b472b172ecbabd64b80885645089ba7a430a66dba4e7a0d9d8f6814"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/src/deepseek_harness/api.py": {
+          "current": {
+            "sha256": "7bc8ae11c28b723275b00bdefcaa9e85c5e97966469d85921bef5674610c0b25"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/src/deepseek_harness/client.py": {
+          "current": {
+            "sha256": "39b74c34699eb422a396d86ec86adfe93e7c2ece1b76ab30e2471ca539847354"
+          },
+          "changed_from_h0": false
+        },
+        "python/sdk/src/deepseek_harness/deployment_artifact.py": {
+          "current": {
+            "sha256": "6cf5ea10fe0365c4ca5074421c2b2fce86716a4c552fa82d827cf3d96a4ad7a8"
+          },
+          "changed_from_h0": false
+        },
+        "python/sdk/src/deepseek_harness/models.py": {
+          "current": {
+            "sha256": "2e637fc9a2edb614f2bacdcdb9176a5278cb04c01864a0dde4e7c8ea409f8470"
+          },
+          "changed_from_h0": false
+        },
+        "python/sdk/src/deepseek_harness/service.py": {
+          "current": {
+            "sha256": "605a04faf4b31f691808d3cd6a9a3f51859c3412aa7d05eda5b5844c1a9a3fd9"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/tests/test_batch_delivery.py": {
+          "current": {
+            "sha256": "0f2dd5a2a472a4bf83089db8cf6c50f1b54f2e11f63ee47e61238a0b2e6dfefa"
+          },
+          "changed_from_h0": false
+        },
+        "python/sdk/tests/test_client.py": {
+          "current": {
+            "sha256": "de373c7b6b2b0887cf6dd6797c190e9780c5947e76039e9f114428755c82ccb7"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/tests/test_continuum_relevance_snapshot.py": {
+          "current": {
+            "sha256": "3195d002c58d5bc6da3d8c283c673733b801ac0c61e60ad517ccf9e604d3204f"
+          },
+          "changed_from_h0": false
+        },
+        "python/sdk/tests/test_request_view_outbox_budget.py": {
+          "current": {
+            "sha256": "b1190d8e8f0620e4ba1cab6848094dbf067be94daeaa0c50ea43696de919b7d1"
+          },
+          "changed_from_h0": true
+        },
+        "python/sdk/tests/test_service.py": {
+          "current": {
+            "sha256": "460ee038fdfe2bdb87b075133d71443cff6d0b980764996176f1f87a43b2f79f"
+          },
+          "changed_from_h0": true
+        },
+        "scripts/artifact-digest.ts": {
+          "current": {
+            "sha256": "b04bb01a67a7f0287fcdd90d3bdd146564fe30a8fd713df4d2ea8caf3e2ae90d"
+          },
+          "changed_from_h0": false
+        },
+        "scripts/build.ts": {
+          "current": {
+            "sha256": "1eaaa4a0e945f88d2f292dd5e9f1bb94752b3a9d51bebb1386fd500fe12102bd"
+          },
+          "changed_from_h0": true
+        },
+        "scripts/client-build-environment.ts": {
+          "current": {
+            "sha256": "117168aadd6cc146e591598adfaacb2a09ee492c7d35a6cc6c4e185f7e330dcf"
+          },
+          "changed_from_h0": false
+        },
+        "scripts/continuum-evaluation.ts": {
+          "current": {
+            "sha256": "134883664275ae1e519aa129cf226ad9884a167c5cac821e63c529b5e8430f5c"
+          },
+          "changed_from_h0": false
+        },
+        "scripts/continuum-live-e2e.ts": {
+          "current": {
+            "sha256": "42300bbe74f9c0c8925a0af910e989b12f573af584ca5132eda1359600f78166"
+          },
+          "changed_from_h0": false
+        },
+        "scripts/runtime-build-manifest.spec.ts": {
+          "current": {
+            "sha256": "cdbfc3683bb93080e2da777ead8ae9a8522134910bf95cff45e1f53bbb254452"
+          },
+          "changed_from_h0": true
+        },
+        "scripts/runtime-build-manifest.ts": {
+          "current": {
+            "sha256": "a19e775900208740d5d2b6c3b05582f13069029f18ece50a9ee5fb2f20afb3ba"
+          },
+          "changed_from_h0": true
+        },
+        "snapshots/sdk/continuum-relevance/cordis.yml": {
+          "current": {
+            "sha256": "8cb329a07ae12a0f24b5767f475637f914d2e219590e2bd0333bb39328531331"
+          },
+          "changed_from_h0": false
+        },
+        "snapshots/sdk/continuum-relevance/notifications.current.expected.jsonl": {
+          "current": {
+            "sha256": "5a48286ef5d61af1f2f304fe496ae37733311767c7a6180454277a3f52bccd38"
+          },
+          "changed_from_h0": false
+        },
+        "snapshots/sdk/continuum-relevance/relevance-fixture.mjs": {
+          "current": {
+            "sha256": "9e65552ee954052be2ce08da2ea14b676ed3908b0b5456352598a2bf2c40bd55"
+          },
+          "changed_from_h0": false
+        },
+        "snapshots/sdk/continuum-relevance/system-prompt.expected.md": {
+          "current": {
+            "sha256": "c4c912105809ccafd8f7673fa8f1c01126c54b6573cb218521a1fa8958673567"
+          },
+          "changed_from_h0": false
+        },
+        "snapshots/sdk/continuum-relevance/tool-schemas.expected.json": {
+          "current": {
+            "sha256": "e73cce0ecf644c218df1fe6d64dafda17348698a197805eb13b0964dd5cc9851"
+          },
+          "changed_from_h0": false
+        },
+        "snapshots/sdk/continuum-relevance/writer.expected.jsonl": {
+          "current": {
+            "sha256": "65dc34b7c920cb285eb8cd5a3747ff8dec1a98c91c7fbe16cc3ce424bfb5937b"
+          },
+          "changed_from_h0": false
+        },
+        "tsconfig.base.json": {
+          "current": {
+            "sha256": "c1aee5b8461c599bc879a50c7a5ff50501edf0023abaffbc21268bee10614dac"
+          },
+          "changed_from_h0": null
+        },
+        "tsconfig.host.json": {
+          "current": {
+            "sha256": "4857ba418701a87b639c0e1cdb81f7417e350375b9b5f8a035306952c03ba482"
+          },
+          "changed_from_h0": false
+        }
+      }
+    },
+    "benchmark": {
+      "head": "8e47b4347cc87765d0196bc3f5d1e6b62caa637e",
+      "consumption_entries": [
+        "harbor_execution_bridge/response_runner.py",
+        "harbor_execution_bridge/response_job_service.py",
+        "LongMemEval-V2/pipeline_service.py"
+      ],
+      "files": {
+        "LongMemEval-V2/pipeline_service.py": {
+          "current": {
+            "sha256": "c6d1f9d7d75244fc63c53be3c69a546d7e153aabd6ba7a3058b3b5eb9f031aa5"
+          },
+          "changed_from_h0": true
+        },
+        "LongMemEval-V2/tests/test_pipeline_service.py": {
+          "current": {
+            "sha256": "faf95ca6c2e8b90404bfa7b4e721afccd3665a1b8b3d4997a840090827818f2e"
+          },
+          "changed_from_h0": true
+        },
+        "LongMemEval/tests/test_pipeline_service.py": {
+          "current": {
+            "sha256": "c7c4ae480307f4ef742a3f174ae4ad072602d0138b57f7dd222a496ca86922e8"
+          },
+          "changed_from_h0": false
+        },
+        "MemBench/tests/test_pipeline_service.py": {
+          "current": {
+            "sha256": "edf76df72c9c027618ea69e4a60592c1d878adaffaf5a2987b9df3120d47f706"
+          },
+          "changed_from_h0": false
+        },
+        "TerminalBench/tests/test_pipeline_service.py": {
+          "current": {
+            "sha256": "bcd0efe528c9e500025b0858546b3eaf8f7b888eb1038ec5c25794548780982d"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/agent.py": {
+          "current": {
+            "sha256": "7d537246b2bea2f6afb780b445ca13727662b3c17f9a55486a6adb5c7a3bf7e8"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/harbor_pipeline.py": {
+          "current": {
+            "sha256": "e56152d9e1da10e8a8675c980869c285327f62be980edc908f0e0a2b2e3ecd9c"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/response_datasets.py": {
+          "current": {
+            "sha256": "c901967d54c621092e1e5de64861c3519bea916d510ed605e4e2d8e8a9c7351e"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/response_job_service.py": {
+          "current": {
+            "sha256": "ac5db2b4d46e7ab60e0aea61e5ed0dcd65133aee959c919c6a34ec4d9992b881"
+          },
+          "changed_from_h0": true
+        },
+        "harbor_execution_bridge/response_runner.py": {
+          "current": {
+            "sha256": "32260898d664d0fdb8cae9eb44e63b110e1f178a7f6fa6208656d182bedc21f4"
+          },
+          "changed_from_h0": true
+        },
+        "harbor_execution_bridge/tests/test_native_replay_pipeline_contract.py": {
+          "current": {
+            "sha256": "f7328d54e231add100bc08e34dda574f9e7a45dbc6b3dd511beaa72e8e9fa9c3"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/tests/test_response_job_service.py": {
+          "current": {
+            "sha256": "f56711344b8c6698588b2351de3ee37b3ac471e94b1e0345f262268f498ec9ae"
+          },
+          "changed_from_h0": true
+        },
+        "harbor_execution_bridge/tests/test_terminalhorizon_agent.py": {
+          "current": {
+            "sha256": "f02cf0c11be1cd62614413c932951c3a3d6cc4530c14350d09c8ade91ed4017a"
+          },
+          "changed_from_h0": false
+        },
+        "harbor_execution_bridge/trace_identity.py": {
+          "current": {
+            "sha256": "5f14305e5afb29a506736341c762b57140496247234d51e089ab775d650558b3"
+          },
+          "changed_from_h0": false
+        }
+      }
+    },
+    "autoeval": {
+      "head": "02792b27fdfcc50d4fcaeac8a612a1f9630ad888",
+      "consumption_entries": [
+        "src/autoeval/benchmarks/hub_server.py",
+        "src/autoeval/benchmarks/event_sink.py",
+        "src/autoeval/benchmarks/evaluation_results.py"
+      ],
+      "files": {
+        ".implementation/STATE.md": {
+          "current": {
+            "sha256": "03591cab3d447cb26a7a0a1f380c21dd6032da7f38b0e3ee7b4551bab063ae89"
+          },
+          "changed_from_h0": false
+        },
+        "config/autoeval-continuum.patch.yml": {
+          "current": {
+            "sha256": "3e4cf3aab3e76fa50b1d4918f593ae1f0e6f0afa6084ed8234efc1c8ea412734"
+          },
+          "changed_from_h0": true
+        },
+        "docs/Observations/APUS/apus_observation_source_objects.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/APUS/current-symbol-delta.json": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/APUS/event-decisions.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/APUS/execution-evidence.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/APUS/task.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/APUS/tool-body-evidence.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/DSH/dsh_observation_source_objects.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/DSH/dsh_observations.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "docs/Observations/observations.md": {
+          "current": {
+            "missing": true
+          },
+          "changed_from_h0": null
+        },
+        "src/autoeval/benchmarks/evaluation_results.py": {
+          "current": {
+            "sha256": "eb2d9da893ca0bfbab319663dfc4e2a628f618bc4c2fbfaa756e02a734d951b9"
+          },
+          "changed_from_h0": true
+        },
+        "src/autoeval/benchmarks/event_sink.py": {
+          "current": {
+            "sha256": "e818300514be771bf744178941af7194108b60dcd9b7a64d79bec5313e9c84fd"
+          },
+          "changed_from_h0": true
+        },
+        "src/autoeval/benchmarks/hub_server.py": {
+          "current": {
+            "sha256": "76f533380a38dade2ea31af2f12c5bdea4b5c0e36ab70da2d1dee9de4e71be5c"
+          },
+          "changed_from_h0": true
+        },
+        "src/autoeval/benchmarks/runner.py": {
+          "current": {
+            "sha256": "f361d82600ec790c74274442f20f71a26034df2b29d2c01929758ec2149e9212"
+          },
+          "changed_from_h0": false
+        },
+        "src/autoeval/persistence/langfuse_traces.py": {
+          "current": {
+            "sha256": "9a15da8d29d047eae7176bb893638992bfca98ddcefddfdfb28b0745f4a7d56c"
+          },
+          "changed_from_h0": true
+        },
+        "src/autoeval/persistence/observation_projection.py": {
+          "current": {
+            "sha256": "f9037f1a8ab9d6918050c91bd16471372564a992c6b8ff413f2815974b189925"
+          },
+          "changed_from_h0": true
+        },
+        "tests/benchmarks/test_evaluation_results.py": {
+          "current": {
+            "sha256": "6fab568b1cfbbdff90aa2b0dd2103822f7c874c3759266bff036eae93010cfa4"
+          },
+          "changed_from_h0": true
+        },
+        "tests/benchmarks/test_event_sink.py": {
+          "current": {
+            "sha256": "36c4f179174fe13bc867cb5479dbf0baf259bbe358dc1c2193f3ab6120045828"
+          },
+          "changed_from_h0": true
+        },
+        "tests/benchmarks/test_hub_server.py": {
+          "current": {
+            "sha256": "fd11b83589e641f19047ac1d098fc690dde6013c0cab86281347d9f536117428"
+          },
+          "changed_from_h0": true
+        },
+        "tests/benchmarks/test_response_integration.py": {
+          "current": {
+            "sha256": "a3c80a850ffe28ac4f40b4ca07d81d4595460025315ea71aa00b0e6e545bce46"
+          },
+          "changed_from_h0": true
+        },
+        "tests/benchmarks/test_service_scoring.py": {
+          "current": {
+            "sha256": "143124b55bcf1561e5f0b1ea615be202ab344bb9904e092b70d85fc1c15a89ac"
+          },
+          "changed_from_h0": false
+        },
+        "tests/persistence/test_history_replay_closure_budget.py": {
+          "current": {
+            "sha256": "60574d63585acd7bb4a0998a95703c33fed42bae11662e9d09de12edf9ae2624"
+          },
+          "changed_from_h0": true
+        },
+        "tests/persistence/test_langfuse_traces.py": {
+          "current": {
+            "sha256": "71ce8b3d37bbb4b7de39def3c0e03385fb85267dbb07cfcdc07d0c3fe981f6b4"
+          },
+          "changed_from_h0": true
+        },
+        "tests/persistence/test_native_replay_compaction_projection.py": {
+          "current": {
+            "sha256": "a071d94c8a7551bebc42d4e26afec9ed0304011e6a13a1f38236c02c02d6f907"
+          },
+          "changed_from_h0": true
+        },
+        "tests/persistence/test_observation_projection.py": {
+          "current": {
+            "sha256": "8ae1370ad25ad32e9f64d5764050c0d04926060ee772bd4d4a3e8ac2b10e7508"
+          },
+          "changed_from_h0": false
+        }
+      }
+    }
+  }
+}

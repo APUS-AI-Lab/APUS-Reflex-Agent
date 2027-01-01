@@ -1,0 +1,5 @@
+--- a/run_gateway.sh
++++ b/run_gateway.sh
+@@ -46 +46 @@
+-  --request-timeout-secs 1800 \
++  --request-timeout-secs 7200 \

@@ -79,7 +79,104 @@ function percentile(sorted: readonly number[], quantile: number): number {
   return value
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]).endsWith('continuum-performance-report.ts')) {
+function list(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new Error('Expected an array of work evidence')
+  return value
+}
+
+function key(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Missing evidence identity')
+  return value
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an evidence record')
+  return Object.fromEntries(Object.entries(value))
+}
+
+function count(value: unknown): number | null {
+  if (value === null) return null
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid usage counter')
+  return value
+}
+
+/** Compare matched observations without inferring task completion from evidence visibility.
+ * @param input - Frozen case definitions, variants and one observed dispatch per case and variant.
+ * @returns One summary per split and variant. Missing usage stays unknown, including in totals.
+ */
+export function summarizeWorkComparison(input: unknown) {
+  const data = object(input)
+  const variants = list(data.variants).map(key)
+  const families = new Map<string, string>()
+  const tasks = new Map<string, string>()
+  const cases = list(data.cases).map((item) => {
+    const row = object(item)
+    const task = key(row.task)
+    const split = key(row.split)
+    const family = key(row.family)
+    if (families.has(family) && families.get(family) !== split) throw new Error('A family crosses the split boundary')
+    families.set(family, split)
+    if (tasks.has(task)) throw new Error('Duplicate work case')
+    tasks.set(task, split)
+    const required = list(row.require).map(group => list(group).map(key))
+    const dependencies = list(row.dependencies).map(pair => list(pair).map(key))
+    if (!required.length || required.some(g => !g.length) || dependencies.some(pair => pair.length !== 2)) {
+      throw new Error('Incomplete evidence requirements')
+    }
+    return { task, split, input: key(row.input), conditions: key(row.conditions), required, dependencies }
+  })
+  if (!cases.length || variants.length < 2 || new Set(variants).size !== variants.length) throw new Error('Missing comparison')
+  const cells = new Map<string, Record<string, unknown>>()
+  for (const value of list(data.observations)) {
+    const row = object(value)
+    const id = JSON.stringify([key(row.variant), key(row.task)])
+    if (cells.has(id)) throw new Error('Duplicate observation')
+    cells.set(id, row)
+  }
+  if (cells.size !== cases.length * variants.length) throw new Error('Unmatched observation count')
+  return [...new Set(tasks.values())].flatMap(split => variants.map((variant) => {
+    const times: number[] = []
+    let sufficient = 0
+    let failed = 0
+    let unknown = 0
+    let stale = 0
+    const totals: Record<'mainInput' | 'jevInput' | 'questions' | 'requests', number | null> = {
+      mainInput: 0, jevInput: 0, questions: 0, requests: 0,
+    }
+    for (const sample of cases) {
+      if (sample.split !== split) continue
+      const row = cells.get(JSON.stringify([variant, sample.task]))
+      if (!row || row.input !== sample.input || row.conditions !== sample.conditions) throw new Error('Unmatched input or conditions')
+      const visible = new Set(list(row.visible).map(key))
+      if (typeof row.endToEndMs !== 'number' || !Number.isFinite(row.endToEndMs) || row.endToEndMs < 0) {
+        throw new Error('Invalid end-to-end duration')
+      }
+      times.push(row.endToEndMs)
+      for (const field of ['mainInput', 'jevInput', 'questions', 'requests'] as const) {
+        const n = count(row[field])
+        const prior = totals[field]
+        totals[field] = n === null || prior === null ? null : count(prior + n)
+      }
+      const unsupported = sample.dependencies.some(pair => visible.has(key(pair[0])) && !visible.has(key(pair[1])))
+      if (unsupported) stale++
+      if (row.status === 'unknown') unknown++
+      else if (row.status === 'failed') failed++
+      else if (row.status !== 'complete') throw new Error('Invalid observation status')
+      else if (!unsupported && sample.required.every(group => group.some(id => visible.has(id)))) sufficient++
+    }
+    times.sort((a, b) => a - b)
+    const totalInput = totals.mainInput === null || totals.jevInput === null ? null : count(totals.mainInput + totals.jevInput)
+    return { variant, split, cases: times.length, sufficient, stale, failed, unknown, ...totals, totalInput,
+      meanMs: times.reduce((sum, n) => sum + n, 0) / times.length, p50Ms: percentile(times, 0.5), p95Ms: percentile(times, 0.95) }
+  }))
+}
+
+const launched = process.argv[1] !== undefined && resolve(process.argv[1]).endsWith('continuum-performance-report.ts')
+if (launched && process.argv[2] === '--work') {
+  const path = process.argv[3]
+  if (!path) throw new Error('Supply a local work comparison file')
+  console.log(JSON.stringify(summarizeWorkComparison(JSON.parse(await readFile(resolve(path), 'utf8'))), null, 2))
+} else if (launched) {
   const inputPath = resolve('docs/feat-continuum-memory/continuum-evaluation-results.json')
   const outputPath = resolve('docs/feat-continuum-memory/continuum-performance-report.json')
   const evidence = JSON.parse(await readFile(inputPath, 'utf8')) as Evidence

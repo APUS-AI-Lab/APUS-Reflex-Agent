@@ -803,6 +803,7 @@ function expandAssistant(
         callId: block.callId,
         ...(result !== undefined
           ? {
+            sourceSeq: result.seq,
             outputDetail: detailResult(result, t),
             outputBlocks: result.content.map(block => sourceBlock(block)),
             ...resultPreview,

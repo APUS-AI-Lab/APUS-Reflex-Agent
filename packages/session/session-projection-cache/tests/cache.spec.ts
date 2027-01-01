@@ -263,6 +263,56 @@ describe('SessionProjectionCache write policy', () => {
     expect((await storedRows(root, id))?.['cache-test/marks']?.val).toEqual({ marks: ['live'] })
   })
 
+  it('fuses concurrent write requests into one in-flight pass and finishes with the latest cut', async () => {
+    const { ctx, root, cache } = await harness({ config: { writeEveryEvents: 1, writeIntervalMs: 60_000 } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const id = SessionId('fused')
+    const session = ctx.sessions.create(id)
+    await vi.waitFor(async () => { expect(await storedRows(root, id)).toBeDefined() }, { timeout: 2_000 })
+    // Hold the first scheduled pass open, then drive many more mandatory requests.
+    const releases: (() => void)[] = []
+    const write = cache.write.bind(cache)
+    const writeSpy = vi.spyOn(cache, 'write').mockImplementation(async (target: Session) => {
+      await new Promise<void>((resolve) => { releases.push(resolve) })
+      await write(target)
+    })
+    mark(session, ['first'])
+    await vi.waitFor(() => { expect(releases.length).toBe(1) }, { timeout: 2_000 })
+    for (let index = 0; index < 20; index += 1) {
+      mark(session, [`m${index}`])
+      session.append('turn/end', { turn: index, reason: { kind: 'completed' } })
+    }
+    await Promise.resolve()
+    expect(releases.length).toBe(1)
+    releases.shift()!()
+    await vi.waitFor(() => { expect(releases.length).toBe(1) }, { timeout: 2_000 })
+    releases.shift()!()
+    await vi.waitFor(async () => {
+      expect((await storedRows(root, id))?.['cache-test/marks']?.val).toEqual({ marks: ['m19'] })
+    }, { timeout: 2_000 })
+    // 21 requests produced at most the open pass plus one fused follow-up.
+    expect(writeSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses the previous detached row for units that did not advance', async () => {
+    const { ctx, root, cache } = await harness()
+    const id = SessionId('reuse')
+    const session = ctx.sessions.create(id)
+    const checkpoint = vi.spyOn(ctx.sessionProjections, 'checkpoint')
+    await cache.write(session)
+    const first = await storedRows(root, id)
+    // The second cut must offer the last cut as reuse evidence instead of asking
+    // the registry to clone every unit again.
+    await cache.write(session)
+    expect(checkpoint).toHaveBeenCalledTimes(2)
+    expect(checkpoint.mock.calls[1]?.[1]).toEqual(first)
+    expect((await storedRows(root, id))?.['cache-test/marks']).toEqual(first?.['cache-test/marks'])
+    // An advancing mark must reach the store rather than reuse a stale value.
+    mark(session, ['advanced'])
+    await cache.write(session)
+    expect((await storedRows(root, id))?.['cache-test/marks']?.val).toEqual({ marks: ['advanced'] })
+  })
+
   it('flushes when the in-turn event count reaches the configured threshold', async () => {
     const { ctx, root } = await harness({ config: { writeEveryEvents: 3, writeIntervalMs: 60_000 } })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

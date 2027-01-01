@@ -1,0 +1,4329 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "SessionHeader",
+      "kind": "header",
+      "digest": "2f59bdc20b513c0b072ce0f0f3d6421bfe88bd6b866dccfbae315090081b2d63",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "agentPreset",
+                "type": 1,
+                "optional": true
+              },
+              {
+                "name": "createdAt",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "cwd",
+                "type": 1,
+                "optional": true
+              },
+              {
+                "name": "delegationDepth",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "id",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "isSeeded",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "parentSession",
+                "type": 1,
+                "optional": true
+              },
+              {
+                "name": "version",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "literal",
+            "value": "subagent"
+          },
+          {
+            "kind": "literal",
+            "value": 6
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-budgeted",
+      "kind": "event",
+      "event": "continuum/memory-budgeted",
+      "surface": false,
+      "digest": "c7cb8181869073311bd4e61d8642d9a07f5bb5ee295c770afe43562418365a69",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 15,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "bytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "dropped",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "droppedRecords",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "stage",
+                "type": 12,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "array",
+            "element": 4
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "id",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 6,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "union",
+            "types": [
+              7,
+              8,
+              9,
+              10,
+              11
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "byte-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "excerpt-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "jev-k2"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query-match"
+          },
+          {
+            "kind": "literal",
+            "value": "candidate-limit"
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              14
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "recall"
+          },
+          {
+            "kind": "literal",
+            "value": "selection"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-budgeted"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-decision",
+      "kind": "event",
+      "event": "continuum/memory-decision",
+      "surface": false,
+      "digest": "7ded49db3d85af3e663e3d7741b34143068866d030b9c56948a87dc5d6f23a07",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 33,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 88,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "baselineIds",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "confidence",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "evaluation",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "failure",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "mode",
+                "type": 81,
+                "optional": false
+              },
+              {
+                "name": "outcome",
+                "type": 84,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "selectedIds",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 80,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 3
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "l1Gate",
+                "type": 6,
+                "optional": true
+              },
+              {
+                "name": "l1Route",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "limits",
+                "type": 20,
+                "optional": true
+              },
+              {
+                "name": "phase",
+                "type": 29,
+                "optional": false
+              },
+              {
+                "name": "policy",
+                "type": 32,
+                "optional": true
+              },
+              {
+                "name": "preparedSeq",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "questionBindings",
+                "type": 37,
+                "optional": true
+              },
+              {
+                "name": "rankedIds",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 42,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "request",
+                "type": 50,
+                "optional": false
+              },
+              {
+                "name": "response",
+                "type": 69,
+                "optional": true
+              },
+              {
+                "name": "routing",
+                "type": 75,
+                "optional": true
+              },
+              {
+                "name": "strategy",
+                "type": 79,
+                "optional": false
+              },
+              {
+                "name": "unscoredIds",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 80,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "candidateCount",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "excludedIds",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "outcome",
+                "type": 7,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              8,
+              9,
+              10
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unavailable"
+          },
+          {
+            "kind": "literal",
+            "value": "filtered"
+          },
+          {
+            "kind": "literal",
+            "value": "empty-categories"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "compensated",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "matched",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "offered",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "rows",
+                "type": 12,
+                "optional": false
+              },
+              {
+                "name": "status",
+                "type": 17,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 13
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "compensation",
+                "type": 14,
+                "optional": false
+              },
+              {
+                "name": "fusedRank",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "fusedScore",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "matchSpan",
+                "type": 15,
+                "optional": true
+              },
+              {
+                "name": "matchedTags",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "revision",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "routeContributions",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "end",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "start",
+                "type": 4,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 3,
+                "value": 4
+              }
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              8,
+              18,
+              19
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "ranked"
+          },
+          {
+            "kind": "literal",
+            "value": "empty"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "admission",
+                "type": 21,
+                "optional": false
+              },
+              {
+                "name": "candidatePool",
+                "type": 25,
+                "optional": false
+              },
+              {
+                "name": "maxCandidates",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "maxExcerptBytes",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "maxPool",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "maxRerankCandidates",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "maxTotalBytes",
+                "type": 4,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              22,
+              23,
+              24
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "explicit"
+          },
+          {
+            "kind": "literal",
+            "value": "compaction"
+          },
+          {
+            "kind": "union",
+            "types": [
+              26,
+              27,
+              28
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "lexical"
+          },
+          {
+            "kind": "literal",
+            "value": "all"
+          },
+          {
+            "kind": "literal",
+            "value": "hybrid"
+          },
+          {
+            "kind": "union",
+            "types": [
+              30,
+              31
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "prepared"
+          },
+          {
+            "kind": "literal",
+            "value": "settled"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "maxCandidates",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "maxRerankCandidates",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "minRelevance",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "minRouteProbability",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "protectLexicalRecall",
+                "type": 33,
+                "optional": true
+              },
+              {
+                "name": "routeAbove",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "selection",
+                "type": 34,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "union",
+            "types": [
+              35,
+              36
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "rank"
+          },
+          {
+            "kind": "literal",
+            "value": "threshold"
+          },
+          {
+            "kind": "array",
+            "element": 38
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "candidateId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "key",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "stage",
+                "type": 39,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              40,
+              41
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "relevance"
+          },
+          {
+            "kind": "literal",
+            "value": "routing"
+          },
+          {
+            "kind": "union",
+            "types": [
+              18,
+              19,
+              30,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "privacy-denied"
+          },
+          {
+            "kind": "literal",
+            "value": "provider-error"
+          },
+          {
+            "kind": "literal",
+            "value": "provider-unavailable"
+          },
+          {
+            "kind": "literal",
+            "value": "request-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "invalidated"
+          },
+          {
+            "kind": "literal",
+            "value": "off"
+          },
+          {
+            "kind": "literal",
+            "value": "persistence-unavailable"
+          },
+          {
+            "kind": "union",
+            "types": [
+              51,
+              68
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "effort",
+                "type": 52,
+                "optional": true
+              },
+              {
+                "name": "model",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "providerId",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "questions",
+                "type": 55,
+                "optional": false
+              },
+              {
+                "name": "state",
+                "type": 65,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              53,
+              54
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "low"
+          },
+          {
+            "kind": "literal",
+            "value": "high"
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 3,
+                "value": 56
+              }
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              57,
+              59,
+              62
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "criteria",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "instructions",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "type",
+                "type": 58,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "score"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "criteria",
+                "type": 60,
+                "optional": false
+              },
+              {
+                "name": "instructions",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "type",
+                "type": 61,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 3,
+                "value": 3
+              }
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "choice"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "criteria",
+                "type": 63,
+                "optional": true
+              },
+              {
+                "name": "instructions",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "type",
+                "type": 64,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "false",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "true",
+                "type": 3,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "noul"
+          },
+          {
+            "kind": "union",
+            "types": [
+              3,
+              4,
+              14,
+              66,
+              67,
+              68
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 3,
+                "value": 65
+              }
+            ]
+          },
+          {
+            "kind": "array",
+            "element": 65
+          },
+          {
+            "kind": "primitive",
+            "type": "null"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "answers",
+                "type": 70,
+                "optional": false
+              },
+              {
+                "name": "model",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "usage",
+                "type": 16,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [],
+            "indices": [
+              {
+                "key": 3,
+                "value": 71
+              }
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              72,
+              73,
+              74
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "choice",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "confidence",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "probabilities",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 61,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "confidence",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "legend",
+                "type": 60,
+                "optional": false
+              },
+              {
+                "name": "probabilities",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "score",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 58,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "noul",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 64,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "batches",
+                "type": 76,
+                "optional": true
+              },
+              {
+                "name": "request",
+                "type": 50,
+                "optional": false
+              },
+              {
+                "name": "response",
+                "type": 69,
+                "optional": true
+              },
+              {
+                "name": "tags",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "taxonomy",
+                "type": 78,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 77
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "preparedSeq",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "request",
+                "type": 51,
+                "optional": false
+              },
+              {
+                "name": "response",
+                "type": 69,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "sha256",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 3,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "batch-relevance"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "union",
+            "types": [
+              48,
+              82,
+              83
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "shadow"
+          },
+          {
+            "kind": "literal",
+            "value": "active"
+          },
+          {
+            "kind": "union",
+            "types": [
+              48,
+              85,
+              86,
+              87
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "baseline"
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": "jev"
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-decision"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-recall-decision",
+      "kind": "event",
+      "event": "continuum/memory-recall-decision",
+      "surface": false,
+      "digest": "f37a97c9118cf9d96bf6e41b23d10a6c00041a35d634699e0f1a56e01593138d",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 96,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 97,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "activeRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "alreadyPresentRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "candidateRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "failureCode",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "injectedRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "outcome",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "queryChars",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "queryFacts",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "queryOrigin",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "querySource",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "reason",
+                "type": 37,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "resultMessageId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "selectionFacts",
+                "type": 51,
+                "optional": true
+              },
+              {
+                "name": "step",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "turn",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "selector-required"
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6,
+              7
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "failed"
+          },
+          {
+            "kind": "literal",
+            "value": "injected"
+          },
+          {
+            "kind": "literal",
+            "value": "skipped"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "goalObjective",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "lengthUtf16",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "lookupPolicy",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "queryText",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "requestMessages",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "selectedSource",
+                "type": 18,
+                "optional": true
+              },
+              {
+                "name": "sourceChecks",
+                "type": 22,
+                "optional": false
+              },
+              {
+                "name": "sourceLocation",
+                "type": 33,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 34,
+                "optional": false
+              },
+              {
+                "name": "surfaceMessages",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "sourcePriority",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "textRule",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 9
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              14,
+              15
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "execution-text"
+          },
+          {
+            "kind": "literal",
+            "value": "latest-user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "session-goal"
+          },
+          {
+            "kind": "array",
+            "element": 17
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "role",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "sourceKind",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "text",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              19,
+              21
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 20,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "goal_projection"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 23
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 24,
+                "optional": false
+              },
+              {
+                "name": "result",
+                "type": 28,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              20,
+              25,
+              26,
+              27
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "pre_step_messages"
+          },
+          {
+            "kind": "literal",
+            "value": "session_surface"
+          },
+          {
+            "kind": "literal",
+            "value": "surface_execution_text"
+          },
+          {
+            "kind": "union",
+            "types": [
+              29,
+              30,
+              31,
+              32
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "empty"
+          },
+          {
+            "kind": "literal",
+            "value": "not_consulted"
+          },
+          {
+            "kind": "literal",
+            "value": "selected"
+          },
+          {
+            "kind": "literal",
+            "value": "absent"
+          },
+          {
+            "kind": "union",
+            "types": [
+              20,
+              25,
+              26
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              35,
+              36
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "no_query"
+          },
+          {
+            "kind": "literal",
+            "value": "resolved"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "empty-store"
+          },
+          {
+            "kind": "literal",
+            "value": "error"
+          },
+          {
+            "kind": "literal",
+            "value": "no-candidates"
+          },
+          {
+            "kind": "literal",
+            "value": "no-controller"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query-match"
+          },
+          {
+            "kind": "literal",
+            "value": "no-store"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-empty"
+          },
+          {
+            "kind": "literal",
+            "value": "stale"
+          },
+          {
+            "kind": "literal",
+            "value": "step-rejected"
+          },
+          {
+            "kind": "literal",
+            "value": "cancelled"
+          },
+          {
+            "kind": "literal",
+            "value": "unavailable"
+          },
+          {
+            "kind": "literal",
+            "value": "consumer-inactive"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "actualSelectedCount",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "appliedOrder",
+                "type": 52,
+                "optional": false
+              },
+              {
+                "name": "appliedSource",
+                "type": 56,
+                "optional": true
+              },
+              {
+                "name": "coverage",
+                "type": 60,
+                "optional": false
+              },
+              {
+                "name": "duplicateSelections",
+                "type": 62,
+                "optional": false
+              },
+              {
+                "name": "eligible",
+                "type": 64,
+                "optional": false
+              },
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "excluded",
+                "type": 66,
+                "optional": false
+              },
+              {
+                "name": "invalidSelections",
+                "type": 80,
+                "optional": false
+              },
+              {
+                "name": "maxTotalBytes",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "renderedBytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "type": 83,
+                "optional": false
+              },
+              {
+                "name": "selectionPath",
+                "type": 85,
+                "optional": false
+              },
+              {
+                "name": "selectorResult",
+                "type": 89,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "topKApplied",
+                "type": 95,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 53
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "appliedRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fusedRank",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "fusedScore",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "recordEventSeq",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "recordSessionId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "revision",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "routeContributions",
+                "type": 55,
+                "optional": true
+              },
+              {
+                "name": "snapshotVersion",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "2",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "3",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "4",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "5",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "6",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "7",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "8",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "l1",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "metadata",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              57,
+              58,
+              59
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "jev"
+          },
+          {
+            "kind": "literal",
+            "value": "baseline"
+          },
+          {
+            "kind": "literal",
+            "value": "off"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "complete",
+                "type": 61,
+                "optional": false
+              },
+              {
+                "name": "missingEvidence",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "array",
+            "element": 63
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "retainedInputIndex",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "selectedInputIndex",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 65
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              },
+              {
+                "name": "score",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 67
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "reason",
+                "type": 68,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              43,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "excerpt-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "index-prefilter"
+          },
+          {
+            "kind": "literal",
+            "value": "jev-k2"
+          },
+          {
+            "kind": "literal",
+            "value": "l1-gate"
+          },
+          {
+            "kind": "literal",
+            "value": "no-fusion-contribution"
+          },
+          {
+            "kind": "literal",
+            "value": "route-capacity"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-duplicate"
+          },
+          {
+            "kind": "literal",
+            "value": "byte-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-unknown-id"
+          },
+          {
+            "kind": "literal",
+            "value": "unsettled"
+          },
+          {
+            "kind": "literal",
+            "value": "candidate-limit"
+          },
+          {
+            "kind": "array",
+            "element": 81
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "reason",
+                "type": 82,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "selectedInputIndex",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "outside_fresh_candidates"
+          },
+          {
+            "kind": "array",
+            "element": 84
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "finalRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              86,
+              87,
+              88
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "controller_without_selector"
+          },
+          {
+            "kind": "literal",
+            "value": "direct_store"
+          },
+          {
+            "kind": "literal",
+            "value": "controller_with_selector"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "baselineIds",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "failure",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "mode",
+                "type": 90,
+                "optional": false
+              },
+              {
+                "name": "outcome",
+                "type": 93,
+                "optional": false
+              },
+              {
+                "name": "selectedIds",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              59,
+              91,
+              92
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "active"
+          },
+          {
+            "kind": "literal",
+            "value": "shadow"
+          },
+          {
+            "kind": "union",
+            "types": [
+              57,
+              58,
+              59,
+              94
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": false
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-recall-decision"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-retrieval",
+      "kind": "event",
+      "event": "continuum/memory-retrieval",
+      "surface": false,
+      "digest": "278375be88b7be675955b58994ed9549709c6ffddb2b971f92e785c132d250ec",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 29,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 117,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "activeRecords",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "candidatePool",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "candidateRecords",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "filterFacts",
+                "type": 7,
+                "optional": true
+              },
+              {
+                "name": "limits",
+                "type": 54,
+                "optional": false
+              },
+              {
+                "name": "matchedRecords",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "query",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "queryChars",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "queryFacts",
+                "type": 55,
+                "optional": true
+              },
+              {
+                "name": "queryOrigin",
+                "type": 57,
+                "optional": true
+              },
+              {
+                "name": "querySource",
+                "type": 59,
+                "optional": false
+              },
+              {
+                "name": "queryTruncated",
+                "type": 46,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "retrievalFacts",
+                "type": 81,
+                "optional": true
+              },
+              {
+                "name": "scopes",
+                "type": 47,
+                "optional": true
+              },
+              {
+                "name": "selectorMounted",
+                "type": 46,
+                "optional": false
+              },
+              {
+                "name": "terms",
+                "type": 47,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "union",
+            "types": [
+              4,
+              5,
+              6
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "all"
+          },
+          {
+            "kind": "literal",
+            "value": "hybrid"
+          },
+          {
+            "kind": "literal",
+            "value": "lexical"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "alreadyPresentCount",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "candidates",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "comparisonMessages",
+                "type": 13,
+                "optional": false
+              },
+              {
+                "name": "comparisonRule",
+                "type": 41,
+                "optional": false
+              },
+              {
+                "name": "comparisonScope",
+                "type": 44,
+                "optional": false
+              },
+              {
+                "name": "coverage",
+                "type": 45,
+                "optional": false
+              },
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "excluded",
+                "type": 48,
+                "optional": false
+              },
+              {
+                "name": "kept",
+                "type": 51,
+                "optional": false
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 53,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 9
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fusedRank",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "fusedScore",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "recordEventSeq",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "recordId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "recordSessionId",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "revision",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "routeContributions",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "snapshotVersion",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "2",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "3",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "4",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "5",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "6",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "7",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "8",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "l1",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "metadata",
+                "type": 2,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 14
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "content",
+                "type": 15,
+                "optional": false
+              },
+              {
+                "name": "messageId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "role",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "sourceKind",
+                "type": 11,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 16
+          },
+          {
+            "kind": "union",
+            "types": [
+              17,
+              19,
+              21,
+              31,
+              34,
+              36,
+              38
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "toolName",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 18,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "tool-removal"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "arguments",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "id",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "name",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 20,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "tool-call"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachment",
+                "type": 22,
+                "optional": false
+              },
+              {
+                "name": "offloaded",
+                "type": 29,
+                "optional": true
+              },
+              {
+                "name": "type",
+                "type": 30,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachmentId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "bytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "height",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "mediaType",
+                "type": 23,
+                "optional": false
+              },
+              {
+                "name": "name",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "originalDimensions",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "width",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              24,
+              25,
+              26,
+              27
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "image/gif"
+          },
+          {
+            "kind": "literal",
+            "value": "image/jpeg"
+          },
+          {
+            "kind": "literal",
+            "value": "image/png"
+          },
+          {
+            "kind": "literal",
+            "value": "image/webp"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "height",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "width",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "image"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachment",
+                "type": 32,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 33,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attachmentId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "bytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "name",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "file"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "text",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 35,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "reasoning"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "text",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 37,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "text"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "tool",
+                "type": 39,
+                "optional": true
+              },
+              {
+                "name": "toolName",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 40,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "never"
+          },
+          {
+            "kind": "literal",
+            "value": "tool-addition"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "caseSensitive",
+                "type": 29,
+                "optional": false
+              },
+              {
+                "name": "joinSeparator",
+                "type": 42,
+                "optional": false
+              },
+              {
+                "name": "match",
+                "type": 43,
+                "optional": false
+              },
+              {
+                "name": "textBlocksOnly",
+                "type": 29,
+                "optional": false
+              },
+              {
+                "name": "trimMessageText",
+                "type": 29,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "\n"
+          },
+          {
+            "kind": "literal",
+            "value": "full_record_substring"
+          },
+          {
+            "kind": "literal",
+            "value": "pre_step_messages"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "complete",
+                "type": 46,
+                "optional": false
+              },
+              {
+                "name": "missingEvidence",
+                "type": 47,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "array",
+            "element": 11
+          },
+          {
+            "kind": "array",
+            "element": 49
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "matchedMessageId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 50,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "already_in_pre_step_messages"
+          },
+          {
+            "kind": "array",
+            "element": 52
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "outputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "completed"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "maxCandidates",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "maxExcerptBytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "maxPool",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "maxTotalBytes",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "goalObjective",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "lengthUtf16",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "lookupPolicy",
+                "type": 56,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 57,
+                "optional": true
+              },
+              {
+                "name": "queryText",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "requestMessages",
+                "type": 61,
+                "optional": false
+              },
+              {
+                "name": "selectedSource",
+                "type": 63,
+                "optional": true
+              },
+              {
+                "name": "sourceChecks",
+                "type": 67,
+                "optional": false
+              },
+              {
+                "name": "sourceLocation",
+                "type": 77,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 78,
+                "optional": false
+              },
+              {
+                "name": "surfaceMessages",
+                "type": 61,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "sourcePriority",
+                "type": 47,
+                "optional": false
+              },
+              {
+                "name": "textRule",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              58,
+              59,
+              60
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "execution-text"
+          },
+          {
+            "kind": "literal",
+            "value": "latest-user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "session-goal"
+          },
+          {
+            "kind": "array",
+            "element": 62
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "role",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "sourceKind",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "text",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              64,
+              66
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 65,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "goal_projection"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 68
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 69,
+                "optional": false
+              },
+              {
+                "name": "result",
+                "type": 72,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              44,
+              65,
+              70,
+              71
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "session_surface"
+          },
+          {
+            "kind": "literal",
+            "value": "surface_execution_text"
+          },
+          {
+            "kind": "union",
+            "types": [
+              73,
+              74,
+              75,
+              76
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "absent"
+          },
+          {
+            "kind": "literal",
+            "value": "empty"
+          },
+          {
+            "kind": "literal",
+            "value": "not_consulted"
+          },
+          {
+            "kind": "literal",
+            "value": "selected"
+          },
+          {
+            "kind": "union",
+            "types": [
+              44,
+              65,
+              70
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              79,
+              80
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "no_query"
+          },
+          {
+            "kind": "literal",
+            "value": "resolved"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "candidates",
+                "type": 82,
+                "optional": false
+              },
+              {
+                "name": "coverage",
+                "type": 45,
+                "optional": false
+              },
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "excluded",
+                "type": 84,
+                "optional": false
+              },
+              {
+                "name": "handoff",
+                "type": 97,
+                "optional": false
+              },
+              {
+                "name": "participants",
+                "type": 98,
+                "optional": false
+              },
+              {
+                "name": "retrievalPolicy",
+                "type": 100,
+                "optional": false
+              },
+              {
+                "name": "routes",
+                "type": 101,
+                "optional": false
+              },
+              {
+                "name": "snapshotVersion",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 53,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 83
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "score",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 85
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "reason",
+                "type": 86,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              87,
+              88,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94,
+              95,
+              96
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "byte-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "candidate-limit"
+          },
+          {
+            "kind": "literal",
+            "value": "excerpt-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "index-prefilter"
+          },
+          {
+            "kind": "literal",
+            "value": "jev-k2"
+          },
+          {
+            "kind": "literal",
+            "value": "l1-gate"
+          },
+          {
+            "kind": "literal",
+            "value": "no-fusion-contribution"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query-match"
+          },
+          {
+            "kind": "literal",
+            "value": "route-capacity"
+          },
+          {
+            "kind": "literal",
+            "value": "unsettled"
+          },
+          {
+            "kind": "array",
+            "element": 10
+          },
+          {
+            "kind": "array",
+            "element": 99
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "matchedTerms",
+                "type": 47,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "score",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "candidatePool",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "matchRule",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "maxCandidates",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "maxExcerptBytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "maxTotalBytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "orderRule",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 102
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "index",
+                "type": 103,
+                "optional": false
+              },
+              {
+                "name": "method",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "query",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "routeId",
+                "type": 107,
+                "optional": false
+              },
+              {
+                "name": "scopes",
+                "type": 47,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              104,
+              105,
+              106
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "disposable_lexical_index"
+          },
+          {
+            "kind": "literal",
+            "value": "none"
+          },
+          {
+            "kind": "literal",
+            "value": "sqlite_bm25"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              108,
+              109,
+              110,
+              111,
+              112,
+              113,
+              114,
+              115,
+              116
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "2"
+          },
+          {
+            "kind": "literal",
+            "value": "3"
+          },
+          {
+            "kind": "literal",
+            "value": "4"
+          },
+          {
+            "kind": "literal",
+            "value": "l1"
+          },
+          {
+            "kind": "literal",
+            "value": "metadata"
+          },
+          {
+            "kind": "literal",
+            "value": "5"
+          },
+          {
+            "kind": "literal",
+            "value": "6"
+          },
+          {
+            "kind": "literal",
+            "value": "7"
+          },
+          {
+            "kind": "literal",
+            "value": "8"
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-retrieval"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-write-result",
+      "kind": "event",
+      "event": "continuum/memory-write-result",
+      "surface": false,
+      "digest": "96c8b7b92b8fcb6b433675f2bc9240524c0d11a3fa6bf0784f8eb1cf11781f38",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 52,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 53,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attemptResults",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "candidateResults",
+                "type": 32,
+                "optional": false
+              },
+              {
+                "name": "indexEventRefs",
+                "type": 42,
+                "optional": false
+              },
+              {
+                "name": "missingEvidence",
+                "type": 47,
+                "optional": false
+              },
+              {
+                "name": "nativeWriteDecisionRef",
+                "type": 27,
+                "optional": true
+              },
+              {
+                "name": "origin",
+                "type": 22,
+                "optional": false
+              },
+              {
+                "name": "partialFailures",
+                "type": 47,
+                "optional": false
+              },
+              {
+                "name": "recordEventRefs",
+                "type": 48,
+                "optional": false
+              },
+              {
+                "name": "reportedCounts",
+                "type": 49,
+                "optional": true
+              },
+              {
+                "name": "triggerRef",
+                "type": 50,
+                "optional": true
+              },
+              {
+                "name": "version",
+                "type": 51,
+                "optional": false
+              },
+              {
+                "name": "writeId",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 3
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "appendStatus",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "attemptId",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "candidateId",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "failure",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "indexStatus",
+                "type": 14,
+                "optional": false
+              },
+              {
+                "name": "l1Status",
+                "type": 18,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 22,
+                "optional": false
+              },
+              {
+                "name": "proposedRecordId",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "recordEventRef",
+                "type": 27,
+                "optional": true
+              },
+              {
+                "name": "storeStatus",
+                "type": 29,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6,
+              7
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "rejected"
+          },
+          {
+            "kind": "literal",
+            "value": "unverifiable"
+          },
+          {
+            "kind": "literal",
+            "value": "accepted"
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "code",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "message",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "stage",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              11,
+              12,
+              13
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "store"
+          },
+          {
+            "kind": "literal",
+            "value": "append"
+          },
+          {
+            "kind": "literal",
+            "value": "index"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              15,
+              16,
+              17
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "not_attempted"
+          },
+          {
+            "kind": "literal",
+            "value": "observed"
+          },
+          {
+            "kind": "literal",
+            "value": "queued"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              19,
+              20,
+              21
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "not_applicable"
+          },
+          {
+            "kind": "literal",
+            "value": "added"
+          },
+          {
+            "kind": "literal",
+            "value": "failed"
+          },
+          {
+            "kind": "union",
+            "types": [
+              23,
+              24,
+              25,
+              26
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "compaction"
+          },
+          {
+            "kind": "literal",
+            "value": "execution"
+          },
+          {
+            "kind": "literal",
+            "value": "explicit"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "seq",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              30,
+              31
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": "created"
+          },
+          {
+            "kind": "array",
+            "element": 33
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "attemptId",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "candidateId",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "reason",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "record",
+                "type": 34,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 36,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fusedRank",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "fusedScore",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "recordEventSeq",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "recordId",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "recordSessionId",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "revision",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "routeContributions",
+                "type": 35,
+                "optional": true
+              },
+              {
+                "name": "snapshotVersion",
+                "type": 28,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "2",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "3",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "4",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "5",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "6",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "7",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "8",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "l1",
+                "type": 28,
+                "optional": true
+              },
+              {
+                "name": "metadata",
+                "type": 28,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6,
+              15,
+              21,
+              37,
+              38,
+              39,
+              40,
+              41
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "not_offered"
+          },
+          {
+            "kind": "literal",
+            "value": "record_accepted"
+          },
+          {
+            "kind": "literal",
+            "value": "already_exists"
+          },
+          {
+            "kind": "literal",
+            "value": "cancelled"
+          },
+          {
+            "kind": "literal",
+            "value": "create_attempted"
+          },
+          {
+            "kind": "array",
+            "element": 43
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "kind",
+                "type": 44,
+                "optional": false
+              },
+              {
+                "name": "seq",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              45,
+              46
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "l1"
+          },
+          {
+            "kind": "literal",
+            "value": "lexical"
+          },
+          {
+            "kind": "array",
+            "element": 8
+          },
+          {
+            "kind": "array",
+            "element": 27
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "candidateRecords",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "writtenRecords",
+                "type": 28,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "eventSeq",
+                "type": 28,
+                "optional": false
+              },
+              {
+                "name": "eventType",
+                "type": 8,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-write-result"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

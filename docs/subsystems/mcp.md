@@ -48,6 +48,10 @@ The [native Cua Driver provider](../../packages/experimental/computer-use-cua-dr
 
 -----
 
+<a id="mcpconnectionfact"></a>
+
+The client emits `mcp/connection` with a [`McpConnectionFact`](../../packages/mcp/mcp-client/src/connection.ts) for a successful handshake, a failed attempt or a decision to stop retrying. The fact identifies the configured server and transport, reports the consecutive failure count and retry limit, and carries handshake details on success or an error on failure. The connection can span sessions, so observers receive this notification outside the Session log.
+
 <a id="protocol-and-results"></a>
 ## Protocol and results
 
@@ -136,6 +140,27 @@ register(server: string, provider: McpResourceProvider): () => void
 ```
 
 Source: [`packages/mcp/mcp-resources/src/index.ts`](../../packages/mcp/mcp-resources/src/index.ts)
+
+<a id="mcp-events"></a>
+
+### `mcp/*` events
+
+<a id="mcpconnection--emit"></a>
+
+#### `mcp/connection` — emit
+
+One MCP connection lifecycle fact.
+
+```ts cordis-catalog
+/**
+ * One MCP connection lifecycle fact.
+ * @param fact - server identity, status, attempt budget and failure text.
+ * @mode emit
+ */
+'mcp/connection'(fact: McpConnectionFact): void
+```
+
+Source: [`packages/mcp/mcp-client/src/connection.ts`](../../packages/mcp/mcp-client/src/connection.ts)
 
 <a id="mcp-client-events"></a>
 

@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 Browsers reach the web GUI over HTTP through `dsh-host-webserver`: a `node:http` server where other plugins register named routes, upgrade routes, index startup inputs, and one fallback handler. It knows no harness concepts and serves no files — the `/api` bridge, plugin bundles, the HMR event stream, and the SPA dist belong to the plugins that register them. Route matching is fixed: exact over the whole table, then longest prefix, then the fallback handler. It serves browsers only; Electron loads dist over `file://` and carries fetch over an IPC bridge.
 
+Only the public Web host listens for browser connections. A Web worker launched with `DSH_WEB_WORKER=1` and `DSH_WEB_ROOT_SESSION` registers services without binding an HTTP port.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

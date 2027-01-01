@@ -17,6 +17,8 @@ interface TableStatements {
   upsert: StatementSync
   remove: StatementSync
   selectAll: StatementSync
+  selectKeys: StatementSync
+  selectOne: StatementSync
 }
 
 /**
@@ -50,6 +52,8 @@ export class SqliteKvUnit implements KvUnit {
         ),
         remove: db.prepare(`DELETE FROM "${physical}" WHERE key = ?`),
         selectAll: db.prepare(`SELECT key, value FROM "${physical}"`),
+        selectKeys: db.prepare(`SELECT key FROM "${physical}"`),
+        selectOne: db.prepare(`SELECT value FROM "${physical}" WHERE key = ?`),
       })
     }
     this.globalUpsert = descriptor.hasGlobal
@@ -83,6 +87,17 @@ export class SqliteKvUnit implements KvUnit {
     })
   }
 
+  getRecord(table: string, key: string): Promise<unknown> {
+    return this.settle(() => {
+      const row = this.statementsFor(table).selectOne.get(key) as { value: string } | undefined
+      return row === undefined ? undefined : this.parseValue(row.value, `table '${table}' key '${key}'`)
+    })
+  }
+
+  listRecordKeys(table: string): Promise<readonly string[]> {
+    return this.settle(() => (this.statementsFor(table).selectKeys.all() as Array<{ key: string }>).map(({ key }) => key))
+  }
+
   /** Parse one stored value column, mapping bad JSON to `malformed-medium`. */
   private parseValue(text: string, slot: string): unknown {
     try {
@@ -94,6 +109,14 @@ export class SqliteKvUnit implements KvUnit {
         { cause: error },
       )
     }
+  }
+
+  getGlobal(): Promise<unknown> {
+    return this.settle(() => {
+      if (this.globalSelect === undefined) return null
+      const row = this.globalSelect.get(this.descriptor.name) as { value: string } | undefined
+      return row === undefined ? null : this.parseValue(row.value, 'global slot')
+    })
   }
 
   putRecord(table: string, key: string, value: unknown): Promise<void> {

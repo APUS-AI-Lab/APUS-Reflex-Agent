@@ -33,7 +33,7 @@ kind: "package-reference"
 
 存在已存储目录错误的提供商仍显示诊断以及编辑、删除入口。添加操作只面向已注册的 settings 命名空间，因此不可用的命名空间不会留下无法打开编辑器的按钮。保存被拒绝时，编辑器保持打开并展示 Host 诊断。
 
-Host 配置 `credentialOnboarding` 默认为 `true`；`welcomeNotice` 同样默认为 `true`，自带介绍的部署可用 `welcomeNotice: false` 去掉欢迎须知。远程浏览器只在页面内存中记录已确认须知，因此开启时每次加载页面都会再次出现。Electron preload 标记只抑制 Web 欢迎须知；[账号插件](../ui-settings-account/README.zh.md#desktop-onboarding)负责 Desktop 引导，并为 Desktop 凭据步骤选择路线。其他原生壳可以通过 `credentialOnboarding: false` 仅禁用凭证步骤。Host 通过 `webserver/index-inject` 发布这个公开的布尔值，Client 在注册弹窗前校验它。它是页面初始化数据，不是持久化的完成标记。
+Host 配置 `credentialOnboarding` 默认为 `true`；`welcomeNotice` 同样默认为 `true`，自带介绍的部署可用 `welcomeNotice: false` 去掉欢迎须知。凡通过浏览器信任围栏与浏览器会话的页面都把已确认须知记录到 Host 设置文档，刷新后仍然有效；只有设置通道不可用的页面才保留在页面内存中。Electron preload 标记只抑制 Web 欢迎须知；[账号插件](../ui-settings-account/README.zh.md#desktop-onboarding)负责 Desktop 引导，并为 Desktop 凭据步骤选择路线。其他原生壳可以通过 `credentialOnboarding: false` 仅禁用凭证步骤。Host 通过 `webserver/index-inject` 发布这个公开的布尔值，Client 在注册弹窗前校验它。它是页面初始化数据，不是持久化的完成标记。
 
 ### API 密钥
 
@@ -85,7 +85,7 @@ Models 页面包含 **模型服务账号**（`deepseek-account`，英文为 **Mo
 
 ### 引导协调器
 
-声明步骤在 `src/client/locales.ts` 中持有精确文案，并在 `src/onboarding-copy.ts` 中持有确认版本；回环时它通过既有 settings API 比较并写入 `ui-settings-general.welcomeNoticeVersion`，且只有显式点击「继续」才会记录当前版本。非回环浏览器无法使用这个仅限宿主的 namespace，因此确认只保留在进程内，刷新后声明会再次出现。DeepSeek 步骤面向 `llm-deepseek` 中的 `deepseek-official`，在共享引导模态框内以仅凭据模式渲染既有 `ProviderEditor`；`credentials.set` 仍是唯一的机密写入，且不改变任何提供商设置。
+声明步骤在 `src/client/locales.ts` 中持有精确文案，并在 `src/onboarding-copy.ts` 中持有确认版本；它通过共享配置表单比较并写入 `ui-settings-general.welcomeNoticeVersion`，且只有显式点击「继续」才会记录当前版本。凡通过浏览器信任围栏与浏览器会话的页面都使用该 namespace，因此确认在刷新后仍然有效；只有设置通道不可用的页面才退回到进程内确认。DeepSeek 步骤面向 `llm-deepseek` 中的 `deepseek-official`，在共享引导模态框内以仅凭据模式渲染既有 `ProviderEditor`；`credentials.set` 仍是唯一的机密写入，且不改变任何提供商设置。
 
 </details>
 

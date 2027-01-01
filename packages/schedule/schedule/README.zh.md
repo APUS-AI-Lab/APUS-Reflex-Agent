@@ -64,6 +64,8 @@ cron 输入携带 `expression` 和 `time_zone`。表达式是标准五字段 Vix
 
 投递通过 `sessionController.resolveAgent` 解析原会话。插件来源的 `followup()` 同步将消息追加到会话收件箱；会话 flush 成功后确认持久投递。随后一次任务行 put 更新 `lastDelivery`，将实际回执与已发送提示文本快照追加到 `deliveryHistory.records`，并保存单次任务的 `inactive` 状态或周期任务的下一目标时间。回执包含发生时点 `scheduledAt`、确认时间 `deliveredAt` 和 `messageId`；它确认收件箱投递，不表示模型执行。flush 或任务 put 失败均不发布新的已保存记录。会话持久化与任务 put 是两次独立的持久写入；会话 flush 后崩溃或任务写入失败可能留下未记入发送记录的已投递消息，并再次投递相同提醒。
 
+如果宿主挂载原生监控且目标会话空闲，调度器在投递前登记这条提醒。监控在认领该提醒的轮次结束时收口，不把入队确认当作执行完成。会话忙碌或监控登记失败时，提醒仍按原规则投递。
+
 版本 1 的可选 `deliveryHistory` 保留在任务行中，其从旧到新排列的 `records` 和 `earlierRecordsUnavailable` 标志与状态及目标时间共同提交。新任务的记录为空，标志为 false。读取没有历史的任务时，仅呈现其已有的 `lastDelivery`（若存在），不含提示文本快照，标志为 true；读取不重写任务，也不从会话日志或当前提示文本重建缺失的投递或提示文本。后续追加保留 true 标志及已有回执。存储历史拒绝重复消息 id，以及与 `lastDelivery` 不一致的最新回执。
 
 可选的 `earlierRecordsPruned` 标志记录追加时确实删除过旧记录的事实，在后续投递和重启后保持为 true，不从 `earlierRecordsUnavailable` 推断。已有任务行缺少此标志时，裁剪情况视为未确认。历史接口返回该标志及当前宿主保留上限；读取不裁剪记录。

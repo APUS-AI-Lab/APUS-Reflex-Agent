@@ -1,5 +1,6 @@
 /** Archive and verify complete Session format references through the current writer. */
 
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -16,7 +17,7 @@ const CURRENT_DOCUMENT = 'docs/persistence-catalog.md'
 const CURRENT_SCHEMA = 'docs/persistence-schema.json'
 
 /** Historical checkout that supplies a format's complete declared persistence inventory. */
-export type PersistenceFormatSource = { readonly tag: string } | { readonly pullRequest: number }
+export type PersistenceFormatSource = { readonly tag: string } | { readonly pullRequest: number } | { readonly archiveSha256: string }
 
 /** One complete format reference; the current catalog follows the historical entries. */
 export interface PersistenceFormatEntry {
@@ -48,7 +49,7 @@ function fields(value: unknown, expected: readonly string[], label: string): Rec
 }
 
 function machineBlock(document: string, label: string): string {
-  if (/\.[cm]?[jt]sx?(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)/u.test(document)) {
+  if (/\.[cm]?[jt]sx?(?::\d+(?::\d+)?|#L\d+(?![\w$])(?:-L\d+)?)/u.test(document)) {
     throw new Error(`${label}: historical source references must omit line numbers`)
   }
   const frontmatter = /^---\n([\s\S]*?)\n---(?:\n|$)/u.exec(document)?.[1]
@@ -66,6 +67,14 @@ function parseSource(source: unknown, label: string): PersistenceFormatSource {
     const tag = fields(source, ['tag'], `${label} source`).tag
     if (typeof tag !== 'string' || !/^dsh-[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tag)) throw new Error(`${label}: invalid source tag`)
     return { tag }
+  }
+  if (source !== null && typeof source === 'object' && 'archiveSha256' in source) {
+    const { archiveSha256 } = fields(source, ['archiveSha256'], `${label} source`)
+    // V5 was archived locally, without a release tag or pull request. Pin the original snapshot independently.
+    if (label !== 'v5' || archiveSha256 !== '45a7bd089fa713e9149852f487143484f3bd7d4a38114ca4793ffaa52235d0d3') {
+      throw new Error(`${label}: unrecognized persistence archive`)
+    }
+    return { archiveSha256 }
   }
   const pullRequest = fields(source, ['pullRequest'], `${label} source`).pullRequest
   if (!Number.isSafeInteger(pullRequest) || (pullRequest as number) <= 0) throw new Error(`${label}: source pullRequest must be a positive integer`)
@@ -165,6 +174,9 @@ export function loadPersistenceFormats(root: string): PersistenceFormats {
       const block = machineBlock(english, document)
       if (block !== machineBlock(chinese, document.replace(/\.md$/u, '.zh.md'))) throw new Error(`v${version}: bilingual machine records differ`)
       record = parseRecord(block, version)
+      if ('archiveSha256' in record.source && createHash('sha256').update(readFileSync(join(root, schemaPath))).digest('hex') !== record.source.archiveSha256) {
+        throw new Error(`v${version}: archived schema digest mismatch`)
+      }
     }
     const inventory = (current ? parsePersistenceSnapshot : parseHistoricalPersistenceSnapshot)(JSON.parse(read(schemaPath)))
     validateInventory(inventory, version, current)

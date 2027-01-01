@@ -391,17 +391,20 @@ export class SessionProjectionRegistry extends Service {
    * every subsequent snapshot and frame through it (plain JSON by the unit
    * contract, so the clone is total).
    * @param session - the session whose unit states are checkpointed.
+   * @param reuse - previously detached rows by key; a row whose `ver` and `seq`
+   *   still match the live unit is returned as-is instead of cloned again. The
+   *   caller must already hold that value durably; this method does not verify its origin.
    * @returns one row per registered key.
    */
-  checkpoint(session: Session): ProjectionCheckpoint {
+  checkpoint(session: Session, reuse?: Readonly<Record<string, ProjectionCheckpoint[string]>>): ProjectionCheckpoint {
     const rows: ProjectionCheckpoint = {}
     for (const registration of this.registrations.values()) {
+      const key = registration.def.key
+      const kept = reuse?.[key]
       const cell = this.cellFor(registration, session)
-      rows[registration.def.key] = {
-        ver: registration.def.stateVersion,
-        seq: cell.observedSeq,
-        val: structuredClone(cell.state),
-      }
+      rows[key] = kept !== undefined && kept.ver === registration.def.stateVersion && kept.seq === cell.observedSeq
+        ? kept
+        : { ver: registration.def.stateVersion, seq: cell.observedSeq, val: structuredClone(cell.state) }
     }
     return rows
   }

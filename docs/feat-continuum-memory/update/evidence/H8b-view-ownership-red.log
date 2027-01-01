@@ -1,0 +1,85 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/sdk/server/tests/request-view-rpc.spec.ts (3 tests | 1 failed | 2 skipped) 116ms
+     × lists a session's recorded dispatches and rebuilds exactly one 114ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/request-view-rpc.spec.ts > SDK server request views > lists a session's recorded dispatches and rebuilds exactly one
+AssertionError: promise resolved "{ sessionId: 'view-session', …(8) }" instead of rejecting
+
+- Expected
++ Received
+
+- Error {
+-   "message": "rejected promise",
++ {
++   "dispatchSeq": 17,
++   "header": {
++     "config": {
++       "model": "mock",
++       "provider": "mock",
++     },
++   },
++   "messages": [
++     {
++       "content": [
++         {
++           "text": "You are an AI agent powered by APUS Reflex Harness.",
++           "type": "text",
++         },
++       ],
++       "id": "d66949fd-4a38-4a9a-a88c-5c91a6f60468",
++       "role": "system",
++       "source": {
++         "kind": "system-prompt",
++       },
++     },
++     {
++       "content": [
++         {
++           "text": "hello request view",
++           "type": "text",
++         },
++       ],
++       "id": "83498875-96dd-4b53-891b-2d3bcb5c564f",
++       "role": "user",
++       "source": {
++         "kind": "user",
++       },
++     },
++   ],
++   "prefixEnd": 9,
++   "projectionTypes": [
++     "image/offload",
++     "reflex/context-projection",
++   ],
++   "sessionId": "view-session",
++   "step": 1,
++   "toolHistory": {
++     "tools": [],
++     "updates": [],
++   },
++   "turn": 1,
+  }
+
+ ❯ packages/sdk/server/tests/request-view-rpc.spec.ts:145:9
+    143|       await expect(SessionQuery.buildRequestView(ctx, {
+    144|         sessionId: agent.session.id, dispatchSeq: falseDispatch.seq, p…
+    145|       })).rejects.toMatchObject({ code: 'PREFIX_UNAVAILABLE' })
+       |         ^
+    146|     } finally {
+    147|       await ctx.fiber.dispose()
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 skipped (3)
+   Start at  17:52:29
+   Duration  1.97s (transform 1.37s, setup 278ms, import 1.43s, tests 116ms, environment 0ms)
+

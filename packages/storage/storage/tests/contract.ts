@@ -58,6 +58,31 @@ export function runKvBackendContract(label: string, create: () => Promise<KvBack
       await reopened.close()
     })
 
+    it('reads the selected record after reopen and distinguishes missing keys from null', async () => {
+      const harness = await create()
+      const unit = await harness.backend.kv!.open(DESCRIPTOR)
+      await unit.putRecord('alpha', 'k', { value: 1 })
+      await unit.putRecord('beta', 'k', null)
+      await harness.backend.close()
+
+      const reopened = await harness.reopen()
+      try {
+        const reader = await reopened.kv!.open(DESCRIPTOR)
+        await expect(reader.getRecord('alpha', 'k')).resolves.toEqual({ value: 1 })
+        await expect(reader.getRecord('beta', 'k')).resolves.toBeNull()
+        await expect(reader.getRecord('alpha', 'missing')).resolves.toBeUndefined()
+        await expect(reader.listRecordKeys('alpha')).resolves.toEqual(['k'])
+        await expect(reader.listRecordKeys('beta')).resolves.toEqual(['k'])
+        await expect(reader.listRecordKeys('undeclared')).rejects.toThrow()
+        await expect(reader.getRecord('undeclared', 'k')).rejects.toThrow()
+        await reader.close()
+        await expect(reader.listRecordKeys('alpha')).rejects.toMatchObject({ code: 'closed' })
+        await expect(reader.getRecord('alpha', 'k')).rejects.toMatchObject({ code: 'closed' })
+      } finally {
+        await reopened.close()
+      }
+    })
+
     it('putRecord overwrites and deleteRecord is idempotent', async () => {
       const { backend } = await create()
       const unit = await backend.kv!.open(DESCRIPTOR)

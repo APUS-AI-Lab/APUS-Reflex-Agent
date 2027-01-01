@@ -24,6 +24,14 @@ Web 访问 seam 是一个[能力 seam](../../.agents/notes/implemented/architect
 interface WebSearchRequest {
   readonly query: string
   /**
+   * Tool call this search runs for, when the caller knows it.
+   *
+   * The seam records a provider-selection fact per execution; without the call
+   * id that fact cannot be attached to the tool call that caused it, and a
+   * parallel batch shows N selections beside N calls instead of inside them.
+   */
+  readonly callId?: string
+  /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
    * result-count control (Exa's `numResults`) should apply it at the request
@@ -78,6 +86,8 @@ interface WebSearchSource {
  * belong outside safe retrieval.
  */
 interface WebFetchRequest {
+  /** Tool call this retrieval runs for, when the caller knows it. */
+  readonly callId?: string
   readonly url: string
 }
 ```
@@ -123,6 +133,54 @@ type WebFetchBody =
 提供方的 `available(): boolean` 是一个廉价的本地检查（凭证是否存在、配置是否可解析），**禁止发起网络调用**。它是执行时选择提供方的输入，而不是健康检查系统：`search()`／`fetch()` 会读取它来选择可用的提供方。选择失败时，调用方会收到可据以分支处理的结构化 `WebError`；其错误代码和消息会说明缺失的 id 或存在歧义的候选集。
 
 选择从不依赖注册顺序、配置顺序或 HMR（热模块替换）顺序：一项能力要么有显式的提供方 id（配置 `searchProvider`／`fetchProvider`，或填充同一字段的对应环境变量），要么在恰好只有一个可用提供方注册时自动选择；如果存在多个可用提供方却未配置 id，则抛出 `WEB_PROVIDER_AMBIGUOUS`，而不会选用最先注册的提供方。
+
+## 提供方选择记录
+
+所选提供方结算后，每次 `search()` 或 `fetch()` 调用都会向发起方 agent 的会话追加一个仅记录日志的 `tool/provider-selected` 事件。没有发起方的调用不记录任何内容，追加失败也不会改变调用的结果或错误。事件记录能力、实际运行的提供方 ID、选择方式、总耗时、结果，以及调用方提供的工具调用 ID。只有 LSP 记录单独的选择耗时与回退候选。它不携带 surface 元数据，也从不进入模型历史；操作结果或抛出的 `WebError` 仍是权威。
+
+```ts type-equiv
+/** How a capability resolved its provider. */
+type ToolProviderSelectionMode =
+  | 'configured'
+  | 'auto-single'
+  | 'extension-route'
+```
+
+```ts type-equiv
+/**
+ * Log-only record that one `web` execution resolved a provider.
+ *
+ * The tool layer records what the model asked; this records which provider the
+ * seam ran it through and whether it settled. The two answer different
+ * questions, so the seam keeps its own fact rather than leaving a reader to
+ * infer selection from the tool call.
+ */
+interface ToolProviderSelectedEventData {
+  /** Capability that ran: a search fan-out, a URL retrieval, or a language query. */
+  readonly capability: ToolProviderSelectedCapability
+  /** Tool call this execution served, when the caller supplied one. */
+  readonly callId?: string
+  /** Lsp query operation whose provider was selected; lsp records only. */
+  readonly operation?: string
+  /** Registered id of the provider that ran. */
+  readonly providerId: string
+  /** How selection chose it: an explicit config id, the single usable provider, or the file's extension. */
+  readonly selectionMode: ToolProviderSelectionMode
+  /** Milliseconds from entering the seam to settling, success or failure. */
+  readonly latencyMs: number
+  /** Whether the provider call resolved or threw. */
+  readonly outcome: 'completed' | 'failed'
+  /** Language id the lsp seam derived from the extension mapping; lsp only. */
+  readonly languageId?: string
+  /** Milliseconds from entering lsp selection until the route was chosen; lsp only. */
+  readonly selectionMs?: number
+  /**
+   * Seam-level fallback candidates the lsp route considered, in order; lsp only.
+   * Empty means the seam had exactly one candidate, which is its normal state.
+   */
+  readonly fallbackChain?: readonly string[]
+}
+```
 
 ## 抓取网络策略
 
@@ -179,6 +237,15 @@ registerSearchProvider(provider: WebSearchProvider): () => void
  * @returns the disposer that unregisters the provider.
  */
 registerFetchProvider(provider: WebFetchProvider): () => void
+
+/**
+ * Which search provider a call made now would use, or `undefined` when none
+ * can serve it. Exposes the same resolution `search()` performs, so a caller
+ * observing an execution can name the provider without re-deriving the
+ * selection rules or reaching into private state.
+ * @returns the resolved provider id, or `undefined` when selection would throw.
+ */
+resolvedSearchProviderId(): string | undefined
 
 /**
  * Run one search through the selected provider. Resolves the provider at call

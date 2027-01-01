@@ -24,6 +24,14 @@ Each seam request carries exactly one `query`. The `dsh-tool-web` consumer accep
 interface WebSearchRequest {
   readonly query: string
   /**
+   * Tool call this search runs for, when the caller knows it.
+   *
+   * The seam records a provider-selection fact per execution; without the call
+   * id that fact cannot be attached to the tool call that caused it, and a
+   * parallel batch shows N selections beside N calls instead of inside them.
+   */
+  readonly callId?: string
+  /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
    * result-count control (Exa's `numResults`) should apply it at the request
@@ -78,6 +86,8 @@ interface WebSearchSource {
  * belong outside safe retrieval.
  */
 interface WebFetchRequest {
+  /** Tool call this retrieval runs for, when the caller knows it. */
+  readonly callId?: string
   readonly url: string
 }
 ```
@@ -123,6 +133,54 @@ type WebFetchBody =
 A provider's `available(): boolean` is a cheap LOCAL check (credential presence, parseable config) and **must not make network calls**. It is an input to execution-time selection, not a health system: `search()`/`fetch()` read it to pick a usable provider, and a selection failure surfaces as the structured `WebError` the caller routes on — which carries the branchable detail (the missing id or ambiguous candidate set) in its code and message.
 
 Selection never depends on registration, config, or HMR order: a capability has an explicit provider id (config `searchProvider`/`fetchProvider`, or the matching env var feeding the same field), or auto-selects when exactly one usable provider is registered; multiple usable providers with no configured id is `WEB_PROVIDER_AMBIGUOUS`, not first-wins.
+
+## Provider selection record
+
+After the selected provider settles, each `search()` or `fetch()` call appends one log-only `tool/provider-selected` event to the initiating agent's session. A call with no initiator logs nothing, and a failed append cannot change the call's result or error. The event records the capability, the registered provider ID, selection mode, elapsed time, outcome and any supplied tool call ID. Selection time and fallback candidates apply only to LSP. It carries no surface metadata and never enters model history; the operation's result or thrown `WebError` stays authoritative.
+
+```ts type-equiv
+/** How a capability resolved its provider. */
+type ToolProviderSelectionMode =
+  | 'configured'
+  | 'auto-single'
+  | 'extension-route'
+```
+
+```ts type-equiv
+/**
+ * Log-only record that one `web` execution resolved a provider.
+ *
+ * The tool layer records what the model asked; this records which provider the
+ * seam ran it through and whether it settled. The two answer different
+ * questions, so the seam keeps its own fact rather than leaving a reader to
+ * infer selection from the tool call.
+ */
+interface ToolProviderSelectedEventData {
+  /** Capability that ran: a search fan-out, a URL retrieval, or a language query. */
+  readonly capability: ToolProviderSelectedCapability
+  /** Tool call this execution served, when the caller supplied one. */
+  readonly callId?: string
+  /** Lsp query operation whose provider was selected; lsp records only. */
+  readonly operation?: string
+  /** Registered id of the provider that ran. */
+  readonly providerId: string
+  /** How selection chose it: an explicit config id, the single usable provider, or the file's extension. */
+  readonly selectionMode: ToolProviderSelectionMode
+  /** Milliseconds from entering the seam to settling, success or failure. */
+  readonly latencyMs: number
+  /** Whether the provider call resolved or threw. */
+  readonly outcome: 'completed' | 'failed'
+  /** Language id the lsp seam derived from the extension mapping; lsp only. */
+  readonly languageId?: string
+  /** Milliseconds from entering lsp selection until the route was chosen; lsp only. */
+  readonly selectionMs?: number
+  /**
+   * Seam-level fallback candidates the lsp route considered, in order; lsp only.
+   * Empty means the seam had exactly one candidate, which is its normal state.
+   */
+  readonly fallbackChain?: readonly string[]
+}
+```
 
 ## Fetch network policy
 
@@ -179,6 +237,15 @@ registerSearchProvider(provider: WebSearchProvider): () => void
  * @returns the disposer that unregisters the provider.
  */
 registerFetchProvider(provider: WebFetchProvider): () => void
+
+/**
+ * Which search provider a call made now would use, or `undefined` when none
+ * can serve it. Exposes the same resolution `search()` performs, so a caller
+ * observing an execution can name the provider without re-deriving the
+ * selection rules or reaching into private state.
+ * @returns the resolved provider id, or `undefined` when selection would throw.
+ */
+resolvedSearchProviderId(): string | undefined
 
 /**
  * Run one search through the selected provider. Resolves the provider at call

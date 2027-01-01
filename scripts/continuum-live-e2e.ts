@@ -11,17 +11,20 @@ async function main(): Promise<void> {
   if (endpoint === undefined || apiKey === undefined || model === undefined) {
     throw new Error('continuum-live-e2e requires CONTINUUM_JEV_ENDPOINT, CONTINUUM_JEV_API_KEY, and CONTINUUM_JEV_MODEL')
   }
+  // An OpenAI-compatible deployment (vLLM) serves chat completions rather than the OpenJev `/v1/systemone` route.
+  const protocol = process.env.CONTINUUM_JEV_PROTOCOL === 'chat-completions' ? 'chat-completions' as const : 'openjev' as const
   const context = new Context()
   try {
     await context.plugin(Jev, {
       endpoint,
       model,
+      protocol,
       effort: 'low',
       timeoutMs: 30_000,
       apiKeyEnv: 'CONTINUUM_JEV_API_KEY',
     })
     const startedAt = performance.now()
-    const result = await selectContinuumMemory(context.jev, { mode: 'active', timeoutMs: 30_000, maxRequestBytes: 32_768, sessionDataClasses: ['workspace'],
+    const result = await selectContinuumMemory(context.jev, { mode: 'active', selection: 'threshold', timeoutMs: 30_000, maxRequestBytes: 32_768, sessionDataClasses: ['workspace'],
       privacyPolicy: { mode: 'controlled', approvedRemoteIds: ['system-one'], approvedRemoteDataClasses: ['workspace'] } }, {
       query: 'Choose the migration schedule memory.',
       candidates: [

@@ -57,6 +57,38 @@ import type {
   SessionRequestId,
 } from './types.ts'
 
+type WorkspaceTarget = Pick<Workspace, 'id' | 'path' | 'sessionIds' | 'attachSession'>
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    webWorkspaces: {
+      list(): Promise<readonly WorkspaceTarget[]>
+      archived(): Promise<readonly SessionId[]>
+    }
+    /** Destination assigned by the Web host before the fork opens a writer. */
+    webForkRoot: SessionId
+  }
+}
+
+interface WebTraceIdentity {
+  readonly traceUserId: string
+  readonly traceUserIdSource: 'account-hour' | 'hour-only'
+}
+
+interface WebTraceAccount {
+  getPlatformSession(): Promise<{ readonly userId: string | null } | null>
+}
+
+interface WebRunMonitor {
+  trackTurn(session: Agent['session'], identity: WebTraceIdentity & {
+    runId: string
+    triggerKind: 'manual'
+    traceScope: 'session'
+    requestId?: string
+  }, messageId: string): Promise<void>
+  finish?(runId: string, status: 'failed' | 'cancelled'): Promise<void>
+}
+
 interface SessionReadState {
   readonly id: SessionId
   readonly header: SessionHeader
@@ -112,9 +144,11 @@ export class SessionCommandController {
       throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
     }
     const sessionId = request.sessionId ?? brandString<SessionId>(`session-${randomUUID()}`)
-    let workspace: Workspace | undefined
+    let workspace: WorkspaceTarget | undefined
     if (request.workspaceId !== undefined) {
-      workspace = this.ctx.workspaceRegistry.get(request.workspaceId)
+      const host = this.ctx.get('webWorkspaces')
+      workspace = host ? (await host.list()).find(item => item.id === request.workspaceId)
+        : this.ctx.workspaceRegistry.get(request.workspaceId)
       if (workspace === undefined) {
         throw new RemoteError('workspace/not-found', `workspace "${request.workspaceId}" not found`, {
           workspaceId: request.workspaceId,
@@ -270,7 +304,7 @@ export class SessionCommandController {
       )
     }
     const seed = buildForkSeed(source.events, boundary)
-    let workspace: Workspace | undefined
+    let workspace: WorkspaceTarget | undefined
     try {
       workspace = await this.forkWorkspace(source.header)
     } catch (error) {
@@ -280,7 +314,7 @@ export class SessionCommandController {
         {},
       )
     }
-    const childId = brandString<SessionId>(`session-${randomUUID()}`)
+    const childId = this.ctx.get('webForkRoot') ?? brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
@@ -357,9 +391,19 @@ export class SessionCommandController {
     const source: MessageSource = {
       kind: 'user',
       rpcId: request.requestId,
+      entrypoint: 'web',
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
     }
     const hasImage = request.content.some(part => part.type === 'image')
+    const monitor = request.mode === 'queue' && agent.session.header.origin !== 'subagent'
+      ? this.ctx.get('sessionNativeMonitor') as WebRunMonitor | undefined : undefined
+    const assertLive = (signal?: AbortSignal): void => {
+      signal?.throwIfAborted()
+      if (this.ctx.agents.get(agent.id) !== agent) {
+        throw new RemoteError('session/not-found', `session "${agent.id}" was disposed during prompt admission`,
+          { sessionId: agent.id })
+      }
+    }
     let routedMessage: UserMessage | undefined
     const admit = async (signal?: AbortSignal, select?: () => void): Promise<SessionPromptValue> => {
       let acceptedMessage: UserMessage | undefined
@@ -381,19 +425,28 @@ export class SessionCommandController {
         )
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
         const message: UserMessage = routedMessage ?? createUserMessage({ content, source })
-        if (this.ctx.agents.get(agent.id) !== agent) {
-          throw new RemoteError(
-            'session/not-found',
-            `session "${agent.id}" was disposed during prompt admission`,
-            { sessionId: agent.id },
-          )
-        }
-        signal?.throwIfAborted()
+        assertLive(signal)
         const duplicate = replayText()
         if (duplicate !== undefined) return await duplicate
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
-        if (request.mode === 'steer') agent.steer(message)
-        else agent.followup(message)
+        const runId = String(message.id)
+        if (monitor?.trackTurn !== undefined) {
+          const traceIdentity = await this.resolveWebTraceIdentity()
+          assertLive(signal)
+          await monitor.trackTurn(agent.session, {
+            runId, triggerKind: 'manual', traceScope: 'session', ...traceIdentity,
+            requestId: String(request.requestId),
+          }, runId)
+        }
+        try {
+          assertLive(signal)
+          if (request.mode === 'steer') agent.steer(message)
+          else agent.followup(message)
+        } catch (error: unknown) {
+          await monitor?.finish?.(runId, signal?.aborted === true ? 'cancelled' : 'failed')
+            .catch((failure: unknown) => { this.ctx.logger.warn(`session: could not settle the native monitor: ${String(failure)}`) })
+          throw error
+        }
         select?.()
         binding.commit()
         acceptedMessage = message
@@ -420,9 +473,26 @@ export class SessionCommandController {
         baseline: this.agents.selectionFor(agent).current,
       }, admit)
     }
-    return hasImage || this.promptRouting !== undefined
+    return hasImage || this.promptRouting !== undefined || monitor !== undefined
       ? this.agents.serializeImageAdmission(agent, routeAndAdmit)
       : admit()
+  }
+
+  private async resolveWebTraceIdentity(): Promise<WebTraceIdentity> {
+    const hour = new Date().toISOString().slice(0, 13).replace(/[^0-9]/g, '')
+    const account = this.ctx.get('deepseekAccount') as WebTraceAccount | undefined
+    try {
+      const userId = (await account?.getPlatformSession())?.userId
+      if (userId?.trim()) {
+        const traceUserId = `${userId}-${hour}`
+        if (Array.from(traceUserId).length <= 256 && !/[\u0000-\u001f\u007f]/.test(traceUserId)) {
+          return { traceUserId, traceUserIdSource: 'account-hour' }
+        }
+      }
+    } catch {
+      this.ctx.logger.warn('session: cannot resolve the account ID for trace grouping')
+    }
+    return { traceUserId: hour, traceUserIdSource: 'hour-only' }
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {
@@ -614,8 +684,9 @@ export class SessionCommandController {
     return { id: inspected.meta.id, header: inspected.meta, events: inspected.events }
   }
 
-  private async forkWorkspace(source: SessionHeader): Promise<Workspace | undefined> {
-    const workspaces = this.ctx.workspaceRegistry.list()
+  private async forkWorkspace(source: SessionHeader): Promise<WorkspaceTarget | undefined> {
+    const host = this.ctx.get('webWorkspaces')
+    const workspaces = host ? await host.list() : this.ctx.workspaceRegistry.list()
     const direct = workspaces.find(workspace => workspace.sessionIds.includes(source.id))
     if (direct !== undefined || source.origin !== 'subagent') return direct
     const lineage = await this.ctx.sessionQuery.traceSession(source.id)

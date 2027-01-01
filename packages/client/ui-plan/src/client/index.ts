@@ -1,5 +1,6 @@
 /** Plan-mode control, persistent Chat cards, and Session-backed sidebar previews. */
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only: pulls the ui-conversation SlotMap merge (the input.plan seat).
@@ -55,7 +56,7 @@ export const inject = ['slots', 'remote', 'remote.commands', 'remote.session', '
  * Register plan controls, permanent Chat cards, and sidebar document reading.
  * @param ctx - client root context.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: ClientContext & { sessions: ISessions }): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-plan: dictionaries')
 
   const previewId = '@deepseek-ai/dsh-client-ui-plan'

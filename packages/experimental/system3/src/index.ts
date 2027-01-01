@@ -316,6 +316,14 @@ export default class System3 extends Service implements System3Service {
     })]).default(false),
     processSupervision: z.union([z.const(false), z.object({
       mode: z.union([z.const('observe'), z.const('advise')]).required(),
+      longTask: z.union([z.const(false), z.object({
+        budgetMs: z.number().step(1).min(1).required(),
+        reserveMs: z.number().step(1).min(1).required(),
+      })]).default(false),
+      autoCommit: z.union([z.const(false), z.object({
+        intervalSteps: z.number().step(1).min(1).required(),
+        timeoutMs: z.number().step(1).min(1).required(),
+      })]).default(false),
       repeatedError: z.number().step(1).min(1).required(),
       failedAttempts: z.number().step(1).min(1).required(),
       stalledSteps: z.number().step(1).min(1).required(),
@@ -355,6 +363,7 @@ export default class System3 extends Service implements System3Service {
       maxRefusals: z.number().step(1).min(1).required(),
       evidenceCalls: z.number().step(1).min(1).required(),
       resultChars: z.number().step(1).min(1).required(),
+      matchRequirements: z.boolean().default(false),
     })]).default(false),
     frontLoadedDecisions: z.boolean().default(true).volatile(),
     prefetch: z.union([z.const(false), z.object({

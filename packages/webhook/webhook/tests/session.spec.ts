@@ -14,6 +14,7 @@ interface HarnessOptions {
   failAt?: 'permission-resolve' | 'preset-resolve' | 'standing' | 'workspace' | 'agent' | 'attach' | 'permission-set' | 'title' | 'followup'
   failDetach?: boolean
   failDispose?: boolean
+  monitor?: 'ready' | 'failed' | 'abort'
   abortAt?: 'workspace' | 'agent'
 }
 
@@ -74,6 +75,20 @@ function harness(options: HarnessOptions = {}): SessionHarness {
     },
   }
   const fake = {
+    get(name: string) {
+      if (name !== 'sessionNativeMonitor' || options.monitor === undefined) return undefined
+      return {
+        async trackTurn(_session: unknown, identity: { runId: string; triggerKind: string; traceUserId: string }, messageId: string) {
+          calls.push(`monitor:${identity.triggerKind}:${identity.traceUserId}`)
+          expect(identity.runId).toBe(messageId)
+          if (options.monitor === 'failed') throw new Error('fixture monitor failed')
+          if (options.monitor === 'abort') controller.abort(new Error('abort after monitor registration'))
+        },
+        async finish(_runId: string, status: string) {
+          calls.push(`monitor-finish:${status}`)
+        },
+      }
+    },
     logger: { warn: vi.fn() },
     permissionPresets: {
       resolve(name: string) {
@@ -193,6 +208,36 @@ function modelRequestListener(test: SessionHarness): (
 }
 
 describe('webhook Session creation', () => {
+  it('registers the condition before delivery', async () => {
+    const test = harness({ monitor: 'ready' })
+    await create(test)
+    expect(test.calls.filter(call => call.startsWith('monitor:'))).toEqual(['monitor:condition:1970010100'])
+    expect(test.calls.indexOf('monitor:condition:1970010100')).toBeLessThan(test.calls.indexOf('followup'))
+    expect(test.messages).toHaveLength(1)
+    expect(test.calls).not.toContain('detach')
+  })
+
+  it('does not deliver the webhook when monitor registration fails', async () => {
+    const test = harness({ monitor: 'failed' })
+    await expect(create(test)).rejects.toThrow('fixture monitor failed')
+    expect(test.calls).toContain('monitor:condition:1970010100')
+    expect(test.calls).not.toContain('followup')
+    expect(test.messages).toEqual([])
+    expect(test.calls.slice(-2)).toEqual(['detach', 'dispose'])
+  })
+
+  it('rolls back without delivering when a registered condition is cancelled', async () => {
+    const test = harness({ monitor: 'abort' })
+    await expect(create(test)).rejects.toThrow('abort after monitor registration')
+    expect(test.messages).toEqual([])
+    expect(test.calls.slice(-3)).toEqual(['monitor-finish:cancelled', 'detach', 'dispose'])
+  })
+
+  it('reports a delivery failure without replacing the original failure', async () => {
+    const test = harness({ monitor: 'ready', failAt: 'followup' })
+    await expect(create(test)).rejects.toThrow('followup failed')
+    expect(test.calls.slice(-3)).toEqual(['monitor-finish:failed', 'detach', 'dispose'])
+  })
   it('preflights, mounts, attaches, configures, titles, and prompts in order', async () => {
     const test = harness()
     await create(test)

@@ -39,6 +39,8 @@ ctx.sessions.list()              // every live session, in creation order
 
 ### 追加与派生
 
+`session.containsEvent(event)` 核对事件对象本身，而不只看序号。副本或其他会话同一位置的事件不能证明本次访问。`session.executionEndpoint` 返回继承范围之后本会话最后声明的非空 `exec/endpoint`。本会话没有声明时，远程提供方各自使用部署配置中的默认地址。
+
 `session.append(type, data, opts?)` 提交一个类型化事件——它先快照并冻结载荷、校验其为无损 JSON，再通知观察者。`session.deriveMessages()` 把日志投影为模型看到的 `Message[]`，采用增量且有缓存的方式：
 
 ```text
@@ -48,6 +50,10 @@ session.deriveMessages()         // the derived model history
 ```
 
 表层事件（`system/message`、`developer/message`、`user/message`、`assistant/message`、`tool/result`）在类型化事件与追加输入中都必须带有 `surfaceOp`。替换操作仅接受 `{ op: 'replace', startSeq, endSeq }`，端点为包含边界的 `SessionSeq`，按当前 surface 顺序解释。assistant 消息会嵌入精确、紧凑的提供方流，并禁止 `sourceEventSeqs`。已知仅日志事件禁止这两个元数据字段，且从不产生消息。
+
+`turn/pre-step` 记录每个拟进入步骤的处置——`entered`、`rejected` 或 `cancelled`——以及为其领取的收件箱消息和获准入或被跳过的消息标识。与循环默认批次（已领取消息加投影后的运行时上下文）不同的已进入批次还会携带新增与移除的标识，以及前后摘要。`turn/end` 在拒绝监听器提供原因时原样重复其 `blockedReason`。`tool/result` 可携带产出工具定义声明的 `pluginOwner` 与 `executionBackend`；两者均为仅日志字段，定义未声明时缺失，分派前被跳过的调用也不携带。
+
+`RequestHistory` 是可选的请求历史视图服务。`NativeRequestHistory.project(session, messages)` 原样返回已经派生的消息，不追加或修改 Session。实现可以追加仅日志的投影证据，但不得修改既有事件或消息对象。`allowsSummaryCompaction(session)` 告知自动压力／溢出恢复机制，用摘要替换历史是否与所选视图兼容；原生提供方返回 true。`assertRequestFits(request, contextWindow)` 在完整请求组装后、流启动前执行；原生提供方保持提供方负责的溢出处理不变。AgentLoop 在未挂载该服务时直接使用 `deriveMessages()`。
 
 `developer/message` 存储工具添加名称，以及指向更早 `request/header` 的 `headerSeq` 引用。仅在存在添加块时必须携带该引用，每个名称必须在所引用的请求头中恰好对应一个完整模式。移除块仅记录工具名称，不携带请求头引用。重启、fork 和 surface 替换保留历史请求头；较早添加的定义不由当前注册表或最新请求头决定。`sourceEventSeqs` 继续描述派生来源及被替换节点。
 
@@ -89,7 +95,7 @@ session.deriveMessages()         // the derived model history
 
 ### 请求头
 
-`request/header` 存储非历史请求封装的完整规范快照，原因为 `initial`、`resume`、`change` 或 `series`。显式消息序列起点、表层替换或插件拥有的消息变更会在请求封装不变时写入 `series` 快照；同时发生变化时使用 `startsSeries: true`。同一序列内的步骤、重试与普通后续轮次继承最新快照。`adapterDefaults` 区分由适配器解析的值与显式设置，`foldRequestHeader()` 选择最新快照。这种自包含记录以每个消息序列增加存储为代价，支持局部窗口渲染与精确重建；细节由[可重建请求 Agent Note](../../../.agents/notes/implemented/architecture/2026-07-05-reconstructable-requests.zh.md)负责。
+`request/header` 存储非历史请求封装的完整规范快照，原因为 `initial`、`resume`、`change` 或 `series`。显式消息序列起点、表层替换或插件拥有的消息变更会在请求封装不变时写入 `series` 快照；同时发生变化时使用 `startsSeries: true`。同一序列内的步骤、重试与普通后续轮次继承最新快照。`adapterDefaults` 区分由适配器解析的值与显式设置，`foldRequestHeader()` 选择最新快照。快照还可以携带 `configRewrites`（请求 waterfall 改动的调用配置字段，按字段聚合且不记录监听器身份）与 `omittedSections`（渲染为空的组装段）。这种自包含记录以每个消息序列增加存储为代价，支持局部窗口渲染与精确重建；细节由[可重建请求 Agent Note](../../../.agents/notes/implemented/architecture/2026-07-05-reconstructable-requests.zh.md)负责。
 
 ### 源码地图
 
@@ -113,7 +119,7 @@ session.deriveMessages()         // the derived model history
 
 ### 请求头
 
-循环在每个循环实例边界及变更时记录完整规范 `request/header` 快照（调用配置、适配器默认值、组装后的工具 schema——渲染后的系统提示词是 `system/message` surface 节点，不是 header 状态）；`foldRequestHeader(events)` 通过选择最新快照来重建它，使每个对话请求都成为日志的纯函数。路由元数据（`request/context`）是独立的已记录状态，仅在提供方、模型、容量或 `systemPromptUpdate` 模式变化时追加；它在提示词与用户消息准入之后记录实际已准备调用的模式，而非提供准入决策。
+循环在每个循环实例边界及变更时记录完整规范 `request/header` 快照（调用配置、适配器默认值、组装后的工具 schema——渲染后的系统提示词是 `system/message` surface 节点，不是 header 状态）；`foldRequestHeader(events)` 通过选择最新快照来重建它，使每个对话请求都成为日志的纯函数。路由元数据（`request/context`）是独立的已记录状态，仅在提供方、模型、容量或 `systemPromptUpdate` 模式变化时追加；它在提示词与用户消息准入之后记录实际已准备调用的模式，而非提供准入决策。该次追加还会为该请求快照渲染后的提示词段摘要与组装后的工具 schema 摘要；`requestContext()` 只折叠路由字段，因此组装事实不会进入路由比较。
 
 </details>
 

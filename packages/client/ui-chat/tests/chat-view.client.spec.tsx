@@ -5,7 +5,7 @@ import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useEffect } from 'react'
+import { useEffect, type ComponentProps } from 'react'
 import type {
   AssistantMessageNode, ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot,
   ChatViewSlotProps, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
@@ -2110,6 +2110,34 @@ describe('ChatView', () => {
     const cancelledDisclosure = view.container.querySelector('details') as HTMLDetailsElement
     expect(cancelledDisclosure.dataset.active).toBeUndefined()
     expect(within(cancelledDisclosure).getByRole('status').textContent).toContain('重试已取消')
+  })
+
+  it('labels a model timeout in the turn control and the terminal failure row', () => {
+    const snapshot = chatSnapshotFixture({
+      nodes: [assistant(2, 'working')], turnTimings: new Map([[1, { startTime: 1000 }]]),
+    })
+    const h = makeHarness({ nodes: [user(1, 'try'), turnError(2, 'TIMEOUT')] })
+    const terminal = render(<h.ChatView {...h.props} />)
+    expect(terminal.getByText('模型响应超时')).toBeTruthy()
+    expect(terminal.queryByText('API key is invalid')).toBeNull()
+    terminal.unmount()
+
+    const node = snapshot.nodes.values().find(
+      (candidate): candidate is ComponentProps<typeof TurnProcessNodeView>['node'] => candidate.kind === 'turn-process',
+    )
+    if (node === undefined) throw new Error('missing process control')
+    const props: ComponentProps<typeof TurnProcessNodeView> = {
+      ...h.props,
+      renderMessageImages: () => null,
+      __renders: undefined,
+      useTurnData: () => { throw new Error('not used by the process view') },
+      useDisclosure: () => { throw new Error('not used by the process view') },
+      node: { ...node, data: { ...node.data, timeoutRetry: { retry: 2, maxRetries: 5, started: true } } },
+      turnProcess: { foldable: false, open: true, hasContent: true, spec: node.data, setOpen: vi.fn() },
+    }
+    const view = render(<TurnProcessNodeView {...props} />)
+    expect(view.getByRole('status').textContent).toBe('模型响应超时，正在重试（2/5）')
+    expect(view.queryByText('深度思考中')).toBeNull()
   })
 
   it('renders every terminal failure inline with neutral quota copy and no transient notice', () => {

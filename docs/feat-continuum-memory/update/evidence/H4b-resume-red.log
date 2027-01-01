@@ -1,0 +1,42 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/sdk/server/tests/history-continuum-composition.spec.ts (4 tests | 1 failed | 3 skipped) 125ms
+     × uses the APUS memory configuration for 'unconfirmed Continuum index' 122ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/history-continuum-composition.spec.ts > two-phase history through a real Loader composition > uses the APUS memory configuration for 'unconfirmed Continuum index'
+AssertionError: expected { Object (replayId, sessionId, ...) } to match object { canPrompt: true, …(2) }
+(14 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+    "admittedRecords": 3,
+-   "canPrompt": true,
+-   "indexPersistence": "durable",
++   "canPrompt": false,
++   "indexPersistence": "unverified",
+  }
+
+ ❯ packages/sdk/server/tests/history-continuum-composition.spec.ts:168:28
+    166|         const retry = await server.handleRequest('debug/session/replay…
+    167|         if (indexConfirmed) expect(retry).toEqual(replay)
+    168|         else expect(retry).toMatchObject({ canPrompt: true, indexPersi…
+       |                            ^
+    169|         expect(context.agents.get(sessionId)).toBe(replayedAgent)
+    170|         const conflictingSessionId = `${String(sessionId)}-conflict`
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 skipped (4)
+   Start at  15:18:54
+   Duration  2.48s (transform 1.62s, setup 263ms, import 1.95s, tests 125ms, environment 0ms)
+

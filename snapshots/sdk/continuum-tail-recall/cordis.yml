@@ -42,5 +42,16 @@
         enabled: true
         admission: user-message
         candidatePool: lexical
+        workContext:
+          mode: active
+          maxRefs: 16
+          maxBytes: 4096
+          maxAgeMs: 60000
+          advice: false
+          turnMemory:
+            mode: active
+            root: !!js dshHomePath('turn-work')
+            recentTurnCount: 2
+            revisitAfterSteps: 5
     - id: continuum-request-check
       name: ./request-check.mjs

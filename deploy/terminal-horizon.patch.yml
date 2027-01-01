@@ -1,0 +1,56 @@
+# TerminalHorizon preset: one bash tool, nothing that can spend the budget elsewhere.
+#
+# A TH continuation declares a tool-call budget (17–25 calls). The deployed
+# `benchmark-task` preset also mounts file and filesystem-search tools, and each
+# of those is a model-visible action the budget would not count. This preset
+# keeps the same isolated remote shell and task filesystem the deploy already
+# uses, but exposes only `bash`, so the budget and the tool calls match one to
+# one.
+#
+# This file is applied as an extra DSH patch layer
+# (`DSH_PATCHES=...:terminal-horizon.patch.yml`). It replaces the default preset
+# for TH runs; it does not change any other deployment.
+- insert:
+    - id: preset-terminal-horizon-task
+      name: /workspace/packages/preset/agent-preset/lib/index.js
+      config:
+        id: terminal-horizon-task
+        name: TerminalHorizon continuation
+        description: >-
+          Long-history continuation tasks that execute commands only.
+        order: 10
+        plugins:
+          - id: terminal-horizon-task-io
+            name: cordis:group
+            group: true
+            isolate:
+              fs: true
+              shell: true
+              subprocess: true
+            config:
+              - id: subprocess-remote
+                name: /workspace/packages/subprocess/subprocess-remote/lib/index.js
+                config:
+                  endpoint: !!js 'process.env.PIPELINE_EXEC_ENDPOINT?.trim()'
+                  token: !!js 'process.env.PIPELINE_API_TOKEN?.trim()'
+              - id: fs-remote
+                name: /workspace/packages/fs/fs-remote/lib/index.js
+                config:
+                  endpoint: !!js 'process.env.PIPELINE_EXEC_ENDPOINT?.trim()'
+                  token: !!js 'process.env.PIPELINE_API_TOKEN?.trim()'
+                  timeoutSec: !!js 'Number(process.env.PIPELINE_FS_TIMEOUT_SEC || 120)'
+              - id: bash-remote
+                name: /workspace/packages/shell/bash-remote/lib/index.js
+                config:
+                  timeoutMs: !!js 'Number(process.env.PIPELINE_EXEC_TIMEOUT_MS || 600000)'
+                  maxTimeoutMs: !!js 'Number(process.env.PIPELINE_EXEC_MAX_TIMEOUT_MS || 3600000)'
+              # The one model-visible tool. No tool-fs, tool-fs-search or
+              # skill-filesystem: a TH continuation has no other budgeted path.
+              - id: tool-bash
+                name: '@deepseek-ai/dsh-tool-bash'
+              # Task context reads stay Agent-scoped through the same remote fs.
+              - id: agent-instructions
+                name: '@deepseek-ai/dsh-agent-instructions'
+                config:
+                  instructionFileCandidates: ['AGENTS.md', 'CLAUDE.md']
+                  maxBytes: 32768

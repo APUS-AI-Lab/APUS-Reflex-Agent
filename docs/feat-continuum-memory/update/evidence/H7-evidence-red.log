@@ -1,0 +1,221 @@
+.FFFFFF                                                                  [100%]
+=================================== FAILURES ===================================
+_____ test_invalid_progress_does_not_claim_a_native_bracket[source_prefix] _____
+
+invalid_reference = 'source_prefix'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+>           assert _observation_field(nodes[4], "replayId") is None
+E           AssertionError: assert 'replay-a' is None
+E            +  where 'replay-a' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f43380>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:173: AssertionError
+____ test_invalid_progress_does_not_claim_a_native_bracket[foreign_intent] _____
+
+invalid_reference = 'foreign_intent'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+>           assert _observation_field(nodes[4], "replayId") is None
+E           AssertionError: assert 'another-replay' is None
+E            +  where 'another-replay' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f43f80>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:173: AssertionError
+_______ test_invalid_progress_does_not_claim_a_native_bracket[wrong_end] _______
+
+invalid_reference = 'wrong_end'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+>           assert _observation_field(nodes[4], "replayId") is None
+E           AssertionError: assert 'replay-a' is None
+E            +  where 'replay-a' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f844d0>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:173: AssertionError
+________ test_invalid_progress_does_not_claim_a_native_bracket[failed] _________
+
+invalid_reference = 'failed'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+>           assert _observation_field(nodes[4], "replayId") is None
+E           AssertionError: assert 'replay-a' is None
+E            +  where 'replay-a' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f84f20>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:173: AssertionError
+______ test_invalid_progress_does_not_claim_a_native_bracket[wrong_range] ______
+
+invalid_reference = 'wrong_range'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+>           assert _observation_field(nodes[4], "replayId") is None
+E           AssertionError: assert 'replay-a' is None
+E            +  where 'replay-a' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f85be0>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:173: AssertionError
+____ test_invalid_progress_does_not_claim_a_native_bracket[missing_summary] ____
+
+invalid_reference = 'missing_summary'
+
+    @pytest.mark.parametrize("invalid_reference", ["compaction_id", "source_prefix", "foreign_intent", "wrong_end", "failed", "wrong_range", "missing_summary"])
+    def test_invalid_progress_does_not_claim_a_native_bracket(invalid_reference: str) -> None:
+        events = [
+            _event("debug/history-replay-intent", 0, version=1, replayId="replay-a",
+                   fingerprint="fixture-fingerprint", messageCount=2),
+            *_historical_compaction(1, 1, "c1"),
+        ]
+        if invalid_reference == "compaction_id":
+            events[-1]["data"]["compactionId"] = "different-compaction"
+        elif invalid_reference == "source_prefix":
+            events[-1]["data"]["throughSeq"] = 6
+        elif invalid_reference == "foreign_intent":
+            events[-1]["data"]["replayId"] = "another-replay"
+        elif invalid_reference == "wrong_end":
+            events[-1]["data"]["compactionThroughSeq"] = 5
+        elif invalid_reference == "failed":
+            events[-1]["data"]["pressureOutcome"] = "failed"
+        elif invalid_reference == "wrong_range":
+            events[4]["data"]["shadowedRange"]["start"] = 1
+        else:
+            events.pop(4)
+    
+        nodes = _observations(events)
+    
+        if invalid_reference != "missing_summary":
+            assert nodes[4].name.startswith("compaction_summary")
+            assert _observation_field(nodes[4], "replayId") is None
+>       assert _observation_field(nodes[6], "replayId") is None
+E       AssertionError: assert 'replay-a' is None
+E        +  where 'replay-a' = _observation_field(<persistence.test_observation_projection._Node object at 0x7fb797f86c90>, 'replayId')
+
+tests/persistence/test_native_replay_compaction_projection.py:174: AssertionError
+=========================== short test summary info ============================
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[source_prefix]
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[foreign_intent]
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[wrong_end]
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[failed]
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[wrong_range]
+FAILED tests/persistence/test_native_replay_compaction_projection.py::test_invalid_progress_does_not_claim_a_native_bracket[missing_summary]
+6 failed, 1 passed, 12 deselected in 0.17s

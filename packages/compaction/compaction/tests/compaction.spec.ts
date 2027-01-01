@@ -27,6 +27,9 @@ declare module '@deepseek-ai/dsh-llm' {
  * declaration merge.
  */
 class StubCompactionEngine extends CompactionEngine {
+  declare assessPressure?: never
+  declare replayPressurePolicyIdentity?: never
+
   /** Records the signal handed to the most recent call, to prove it threads through. */
   lastSignal: AbortSignal | undefined
 

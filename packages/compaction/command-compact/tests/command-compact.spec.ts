@@ -29,6 +29,9 @@ const RESULT: CompactionResult = {
 }
 
 class StubCompactionEngine extends CompactionEngine {
+  declare assessPressure?: never
+  declare replayPressurePolicyIdentity?: never
+
   result: CompactionResult | null = RESULT
   failure: unknown
   operation: (() => Promise<CompactionResult | null>) | undefined

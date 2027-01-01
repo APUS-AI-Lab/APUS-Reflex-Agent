@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling==1.30.1"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dsh-continuum-normalization"
+version = "0.1.0"
+description = "Continuum text windows and corpus ranking worker"
+requires-python = ">=3.11"
+dependencies = ["regex==2026.12.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dsh_continuum_normalization"]

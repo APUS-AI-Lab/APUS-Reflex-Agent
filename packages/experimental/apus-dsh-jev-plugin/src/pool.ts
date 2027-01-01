@@ -43,7 +43,7 @@ export function createPooledFetch(ctx: Context, keepAliveMs: number, http2: bool
     let response: Awaited<ReturnType<typeof pooledFetch>>
     try {
       response = await pooledFetch(request.url, {
-        method: request.method, headers: [...request.headers], signal: request.signal,
+        method: request.method, headers: [...request.headers], signal: request.signal, redirect: request.redirect,
         // proxy-exempt: reached only when proxyRouteFor reports a direct route for this URL.
         dispatcher: agent,
         ...request.body === null ? {} : { body: await request.arrayBuffer() },

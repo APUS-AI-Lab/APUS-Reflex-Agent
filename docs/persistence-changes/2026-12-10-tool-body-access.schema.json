@@ -1,0 +1,211 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:tool/body-execution",
+      "kind": "event",
+      "event": "tool/body-execution",
+      "surface": false,
+      "digest": "94d59b546a149df3a5558d4773e23c30702710559eafc3d6068f077b6dc57a8a",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 15,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 13,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 13,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "arguments",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "callId",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "invocationId",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "outcome",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "parentCallId",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "phase",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "proposalSeq",
+                "type": 13,
+                "optional": false
+              },
+              {
+                "name": "receiverId",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "rootCallId",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "sessionReadSeqs",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "sessionWriteSeqs",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "symbolRef",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "symbolStatus",
+                "type": 5,
+                "optional": true
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              3,
+              6
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "reason",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "status",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": "unavailable"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "status",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "value",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "recorded"
+          },
+          {
+            "kind": "opaque",
+            "reason": "unknown"
+          },
+          {
+            "kind": "union",
+            "types": [
+              10,
+              11,
+              12
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "entered"
+          },
+          {
+            "kind": "literal",
+            "value": "returned"
+          },
+          {
+            "kind": "literal",
+            "value": "threw"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "array",
+            "element": 13
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "tool/body-execution"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

@@ -108,7 +108,11 @@ export type ContextFormed =
  * producer's kind, and consumers fall through unknown kinds.
  */
 export interface MessageSourceMap {
-  user: { kind: 'user' }
+  user: {
+    kind: 'user'
+    /** Trusted submission channel; older records and sources without a channel omit it. */
+    readonly entrypoint?: 'web' | 'sdk'
+  }
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource

@@ -1,0 +1,451 @@
+Local diagnostic: tiktoken 0.14.0; network restricted to loopback
+....FF                                                                   [100%]
+=================================== FAILURES ===================================
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-launcher-events-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f35bc0ae150>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1512/test_membench_real_http_chain_4')
+result_first = False, target = 'APUS', launcher = True
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target, launcher", [("APUS", False), ("DSH", False), ("APUS", True)],
+                             ids=["APUS", "DSH", "APUS-launcher"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target, launcher
+    ) -> None:
+        if launcher:
+            root = os.environ.get("MEMBENCH_TEST_DATA_ROOT")
+            if not root:
+                pytest.skip("请设置 MEMBENCH_TEST_DATA_ROOT 以测试真实数据文件的启动路径")
+            source = (Path(root) / "ThirdAgent" / "comparative.json").resolve(strict=True)
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        if not launcher:
+            source = tmp_path / "participation.json"
+            source.write_text(json.dumps(raw), encoding="utf-8")
+        content = source.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(source.parent))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            if launcher:
+                cli_root = Path(__file__).resolve().parents[2]
+                run_dir = tmp_path / "launcher"
+                child_env = {
+                    name: os.environ[name]
+                    for name in (
+                        "AUTOEVAL_PIPELINE_ENDPOINTS", "AUTOEVAL_PIPELINE_TOKEN", "AUTOEVAL_HUB_ENDPOINT",
+                        "AUTOEVAL_CALLBACK_TOKEN", "AUTOEVAL_RUN_USER", "AUTOEVAL_RESPONSE_JOB_MODE",
+                        "AUTOEVAL_DATASET_VERSION",
+                    )
+                }
+                child_env.update(PATH=os.defpath, HOME=str(tmp_path), PYTHONDONTWRITEBYTECODE="1",
+                                 AUTOEVAL_ROOT=str(cli_root), DATA_ROOT=str(source), RUN_DIR=str(run_dir))
+                launch = subprocess.run(
+                    ["bash", str(MEMBENCH / "evaluate.sh"), "1"], cwd=tmp_path,
+                    env=child_env, capture_output=True, text=True, timeout=20, check=False,
+                )
+                assert launch.returncode == 0, launch.stdout + launch.stderr
+                receipt_path = run_dir / "summary-shard-0.json"
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                assert (receipt["status"], receipt["original_count"], receipt["dataset_sha256"]) == (
+                    "submitted", 1, digest,
+                )
+                case_id, = receipt["pending_cases"]
+                job_id = receipt["case_receipts"][case_id]["job_id"]
+                evaluation_id = receipt["evaluation_id"]
+            else:
+                case_id = "membench:0"
+                scored = submit_response_jobs(
+                    "membench", [{"question_id": case_id}], target=target,
+                    dataset_sha256=digest, receipt_path=receipt_path,
+                )
+                evaluation_id = scored.evaluation_id
+                job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+    
+>           resumed = submit_response_jobs(
+                "membench", [{"question_id": case_id}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+
+tests/benchmarks/test_response_integration.py:428: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+benchmark = 'membench', cases = [{'question_id': 'membench:17'}]
+target = 'APUS'
+dataset_sha256 = '4388930408453e7b83d22bf6dc04f2410767a66cd69dec62b1d90d15c244af71'
+receipt_path = PosixPath('/tmp/pytest-of-root/pytest-1512/test_membench_real_http_chain_4/launcher/summary-shard-0.json')
+
+    def submit_response_jobs(
+        benchmark: str,
+        cases: list[dict[str, Any]],
+        *,
+        target: str,
+        dataset_sha256: str = "",
+        receipt_path: Path | None = None,
+    ) -> BenchmarkScore:
+        """Submit response benchmarks once; verdicts arrive through the result callback."""
+        from autoeval.transport.evaluation_services import (
+            PipelineClient,
+            ServiceError,
+            ServiceRejected,
+            ServiceUnavailable,
+            register_evaluation,
+        )
+    
+        if benchmark not in RESPONSE_BENCHMARKS:
+            raise ContractError(f"{benchmark} is not a response benchmark")
+        # The response path serves whichever Harness the deployment declares; the
+        # callers that pick the endpoint remain responsible for target accuracy.
+        if target not in {"APUS", "DSH"}:
+            raise ContractError(f"响应型评测不支持 target {target!r}")
+        endpoint = _service_endpoint(benchmark)
+        if endpoint is None:
+            raise ContractError(f"no response job service configured for {benchmark}")
+        run_user = _required_run_user()
+        expected_case_ids = [str(case["question_id"]) for case in cases]
+        evaluation_id = _evaluation_id_for(benchmark, run_user)
+        dataset_version = os.environ.get("AUTOEVAL_DATASET_VERSION", "").strip()
+        if benchmark == "membench" and dataset_sha256:
+            evaluation_id += f":{dataset_sha256[:16]}"
+        client = PipelineClient(endpoint, os.environ.get("AUTOEVAL_PIPELINE_TOKEN", ""))
+        previous = _read_response_journal(receipt_path, evaluation_id)
+        if previous is None:
+            case_identities: dict[str, dict[str, str]] = {}
+            for case_id in expected_case_ids:
+                request_id = uuid.uuid4().hex
+                case_identities[case_id] = {
+                    "request_id": request_id, "session_id": f"session-{request_id}",
+                }
+            case_receipts: dict[str, dict[str, Any]] = {}
+        else:
+            if (
+                previous.get("expected_case_ids") != expected_case_ids
+                or previous.get("target") != target
+                or previous.get("dataset_sha256", "") != dataset_sha256
+                or set(previous["case_identities"]) != set(expected_case_ids)
+            ):
+>               raise ContractError("response shard identity does not match the selected evaluation")
+E               autoeval.kernel.errors.ContractError: response shard identity does not match the selected evaluation
+
+src/autoeval/benchmarks/runner.py:641: ContractError
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "[35m[1mPOST /v1/events HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "POST /v1/evaluations/eval-integration:membench:4388930408453e7b/results HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:00] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-launcher-result-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f3598f2a8a0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1512/test_membench_real_http_chain_5')
+result_first = True, target = 'APUS', launcher = True
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target, launcher", [("APUS", False), ("DSH", False), ("APUS", True)],
+                             ids=["APUS", "DSH", "APUS-launcher"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target, launcher
+    ) -> None:
+        if launcher:
+            root = os.environ.get("MEMBENCH_TEST_DATA_ROOT")
+            if not root:
+                pytest.skip("请设置 MEMBENCH_TEST_DATA_ROOT 以测试真实数据文件的启动路径")
+            source = (Path(root) / "ThirdAgent" / "comparative.json").resolve(strict=True)
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        if not launcher:
+            source = tmp_path / "participation.json"
+            source.write_text(json.dumps(raw), encoding="utf-8")
+        content = source.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(source.parent))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            if launcher:
+                cli_root = Path(__file__).resolve().parents[2]
+                run_dir = tmp_path / "launcher"
+                child_env = {
+                    name: os.environ[name]
+                    for name in (
+                        "AUTOEVAL_PIPELINE_ENDPOINTS", "AUTOEVAL_PIPELINE_TOKEN", "AUTOEVAL_HUB_ENDPOINT",
+                        "AUTOEVAL_CALLBACK_TOKEN", "AUTOEVAL_RUN_USER", "AUTOEVAL_RESPONSE_JOB_MODE",
+                        "AUTOEVAL_DATASET_VERSION",
+                    )
+                }
+                child_env.update(PATH=os.defpath, HOME=str(tmp_path), PYTHONDONTWRITEBYTECODE="1",
+                                 AUTOEVAL_ROOT=str(cli_root), DATA_ROOT=str(source), RUN_DIR=str(run_dir))
+                launch = subprocess.run(
+                    ["bash", str(MEMBENCH / "evaluate.sh"), "1"], cwd=tmp_path,
+                    env=child_env, capture_output=True, text=True, timeout=20, check=False,
+                )
+                assert launch.returncode == 0, launch.stdout + launch.stderr
+                receipt_path = run_dir / "summary-shard-0.json"
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                assert (receipt["status"], receipt["original_count"], receipt["dataset_sha256"]) == (
+                    "submitted", 1, digest,
+                )
+                case_id, = receipt["pending_cases"]
+                job_id = receipt["case_receipts"][case_id]["job_id"]
+                evaluation_id = receipt["evaluation_id"]
+            else:
+                case_id = "membench:0"
+                scored = submit_response_jobs(
+                    "membench", [{"question_id": case_id}], target=target,
+                    dataset_sha256=digest, receipt_path=receipt_path,
+                )
+                evaluation_id = scored.evaluation_id
+                job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+    
+>           resumed = submit_response_jobs(
+                "membench", [{"question_id": case_id}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+
+tests/benchmarks/test_response_integration.py:428: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+benchmark = 'membench', cases = [{'question_id': 'membench:17'}]
+target = 'APUS'
+dataset_sha256 = '4388930408453e7b83d22bf6dc04f2410767a66cd69dec62b1d90d15c244af71'
+receipt_path = PosixPath('/tmp/pytest-of-root/pytest-1512/test_membench_real_http_chain_5/launcher/summary-shard-0.json')
+
+    def submit_response_jobs(
+        benchmark: str,
+        cases: list[dict[str, Any]],
+        *,
+        target: str,
+        dataset_sha256: str = "",
+        receipt_path: Path | None = None,
+    ) -> BenchmarkScore:
+        """Submit response benchmarks once; verdicts arrive through the result callback."""
+        from autoeval.transport.evaluation_services import (
+            PipelineClient,
+            ServiceError,
+            ServiceRejected,
+            ServiceUnavailable,
+            register_evaluation,
+        )
+    
+        if benchmark not in RESPONSE_BENCHMARKS:
+            raise ContractError(f"{benchmark} is not a response benchmark")
+        # The response path serves whichever Harness the deployment declares; the
+        # callers that pick the endpoint remain responsible for target accuracy.
+        if target not in {"APUS", "DSH"}:
+            raise ContractError(f"响应型评测不支持 target {target!r}")
+        endpoint = _service_endpoint(benchmark)
+        if endpoint is None:
+            raise ContractError(f"no response job service configured for {benchmark}")
+        run_user = _required_run_user()
+        expected_case_ids = [str(case["question_id"]) for case in cases]
+        evaluation_id = _evaluation_id_for(benchmark, run_user)
+        dataset_version = os.environ.get("AUTOEVAL_DATASET_VERSION", "").strip()
+        if benchmark == "membench" and dataset_sha256:
+            evaluation_id += f":{dataset_sha256[:16]}"
+        client = PipelineClient(endpoint, os.environ.get("AUTOEVAL_PIPELINE_TOKEN", ""))
+        previous = _read_response_journal(receipt_path, evaluation_id)
+        if previous is None:
+            case_identities: dict[str, dict[str, str]] = {}
+            for case_id in expected_case_ids:
+                request_id = uuid.uuid4().hex
+                case_identities[case_id] = {
+                    "request_id": request_id, "session_id": f"session-{request_id}",
+                }
+            case_receipts: dict[str, dict[str, Any]] = {}
+        else:
+            if (
+                previous.get("expected_case_ids") != expected_case_ids
+                or previous.get("target") != target
+                or previous.get("dataset_sha256", "") != dataset_sha256
+                or set(previous["case_identities"]) != set(expected_case_ids)
+            ):
+>               raise ContractError("response shard identity does not match the selected evaluation")
+E               autoeval.kernel.errors.ContractError: response shard identity does not match the selected evaluation
+
+src/autoeval/benchmarks/runner.py:641: ContractError
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "[35m[1mPOST /v1/events HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "POST /v1/evaluations/eval-integration:membench:4388930408453e7b/results HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 02:47:02] "GET /v1/evaluations/eval-integration:membench:4388930408453e7b HTTP/1.1" 200 -
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-launcher-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-launcher-result-first]
+2 failed, 4 passed, 2 deselected in 9.53s

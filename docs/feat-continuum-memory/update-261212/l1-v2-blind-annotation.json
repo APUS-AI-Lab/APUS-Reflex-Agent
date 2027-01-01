@@ -1,0 +1,405 @@
+{
+  "schemaVersion": 1,
+  "datasetRoot": "/home/Data/ContinueMemory/longmemeval-v2",
+  "instructions": [
+    "从 queryPath 读取 current_user_query，只检查列出的分段。判断证据时不要看参考答案、候选标签、排序和模型分数。",
+    "只标记能直接回答查询或为回答提供必要事实的原话。证据编号是分段的 firstMessageIndex 加分段内从零开始的位置，并且必须在 eligibleMessageIndices 中。",
+    "找到证据填 evidence_found；确认读入范围没有证据填 no_evidence_in_read_scope；依据不足填 inconclusive；未开始保持 pending。后两种情况不填造出的证据位置。",
+    "这三个样本都未读完整历史。读入范围没有证据不代表完整历史没有证据。标签分类不得从标注摘录生成。"
+  ],
+  "cases": [
+    {
+      "caseId": "small:3fd81278",
+      "partition": "development",
+      "queryPath": "cases/small:3fd81278.json",
+      "querySha256": "355c27b2b13e71047baf0c2be7a76011dbfcf7cef1a069ab26f3b38134453b74",
+      "wholeHistory": false,
+      "segments": [
+        {
+          "path": "segments/f224a4eb.json",
+          "sha256": "7025fea6c915f87e392c3794d1f8245a88c078814af5075d55ff585bd1617d9f",
+          "firstMessageIndex": 0,
+          "messageCount": 21
+        },
+        {
+          "path": "segments/1f2793bd.json",
+          "sha256": "92a6d413d5fa1aaa75c67f4ee28c5c3075f6b1a18d19225ebf2eaa8be488647e",
+          "firstMessageIndex": 21,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/132da65a.json",
+          "sha256": "64a01fe80c2c2fd41fe49e3238b3cee34a92160ea1cc42166ce7bd6d53fb5de9",
+          "firstMessageIndex": 116,
+          "messageCount": 19
+        },
+        {
+          "path": "segments/77502b3f.json",
+          "sha256": "9fa3ad9a1c5b178c74a238c4a36cb60d3ce7ccc3369853ca5fe667dda100823d",
+          "firstMessageIndex": 135,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/1d03b25f.json",
+          "sha256": "16b1e8988c6eead55543e93ef9c111b8533fbdd2bcb0d6457d4f3223a5a83561",
+          "firstMessageIndex": 208,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/2ae5ac35.json",
+          "sha256": "7813f5edff0c5010dd82a9ff2ecb666ec041d0ede22da4c2ce2c6e700b5ae751",
+          "firstMessageIndex": 451,
+          "messageCount": 9
+        }
+      ],
+      "eligibleMessageIndices": [
+        0,
+        1,
+        3,
+        5,
+        7,
+        9,
+        11,
+        13,
+        15,
+        17,
+        19,
+        21,
+        22,
+        24,
+        26,
+        116,
+        117,
+        119,
+        121,
+        123,
+        125,
+        127,
+        129,
+        131,
+        133,
+        135,
+        136,
+        138,
+        140,
+        208,
+        209,
+        211,
+        213,
+        451,
+        452,
+        454,
+        456,
+        458
+      ],
+      "review": {
+        "status": "pending",
+        "evidenceMessageIndices": [],
+        "note": ""
+      }
+    },
+    {
+      "caseId": "medium:f1f9de44",
+      "partition": "development",
+      "queryPath": "cases/medium:f1f9de44.json",
+      "querySha256": "43e04371fca6500db586b63be19a08dc344ba30e57bb615ad06b45964d53e92e",
+      "wholeHistory": false,
+      "segments": [
+        {
+          "path": "segments/db962508.json",
+          "sha256": "ce17697106c1d9c2f5d4449cbe65e97656a42a0ebe17226d46be20c61ae0d2ca",
+          "firstMessageIndex": 1346,
+          "messageCount": 23
+        },
+        {
+          "path": "segments/14825d3a.json",
+          "sha256": "3060c7511cad7ca9e3b24fda9a4482202dd10e2d796f5ec73239f4522d1939a2",
+          "firstMessageIndex": 1628,
+          "messageCount": 9
+        },
+        {
+          "path": "segments/ff612bd6.json",
+          "sha256": "19f11e69a0225530b4448421002f50276beb5c7f4f7347f09febc86f3e75952b",
+          "firstMessageIndex": 4056,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/77502b3f.json",
+          "sha256": "9fa3ad9a1c5b178c74a238c4a36cb60d3ce7ccc3369853ca5fe667dda100823d",
+          "firstMessageIndex": 13877,
+          "messageCount": 7
+        }
+      ],
+      "eligibleMessageIndices": [
+        1346,
+        1347,
+        1349,
+        1351,
+        1353,
+        1355,
+        1357,
+        1359,
+        1361,
+        1363,
+        1365,
+        1367,
+        1628,
+        1629,
+        1631,
+        1633,
+        1635,
+        4056,
+        4057,
+        4059,
+        4061,
+        13877,
+        13878,
+        13880,
+        13882
+      ],
+      "review": {
+        "status": "pending",
+        "evidenceMessageIndices": [],
+        "note": ""
+      }
+    },
+    {
+      "caseId": "medium:c3dbec17",
+      "partition": "holdout",
+      "queryPath": "cases/medium:c3dbec17.json",
+      "querySha256": "2b4a9db06091a7f915edc26b7ef7a8b6555881a9eb08ec471c9b1b5f0e90c54a",
+      "wholeHistory": false,
+      "segments": [
+        {
+          "path": "segments/a4274c1d.json",
+          "sha256": "91e1fd1614106af82a098da84a14498695c26f78b33d545534159c6a765f39d7",
+          "firstMessageIndex": 323,
+          "messageCount": 11
+        },
+        {
+          "path": "segments/9f454659.json",
+          "sha256": "e43a3d2721bb8cc657e531616d608b3fb14b13f4720c8ffb8b2733a997c28bfe",
+          "firstMessageIndex": 389,
+          "messageCount": 17
+        },
+        {
+          "path": "segments/5db1e8b6.json",
+          "sha256": "8848b46f93767638020a015b09ea29494401db83aa170e010f4ee1f743e1b8c5",
+          "firstMessageIndex": 1101,
+          "messageCount": 33
+        }
+      ],
+      "eligibleMessageIndices": [
+        323,
+        324,
+        326,
+        328,
+        330,
+        332,
+        389,
+        390,
+        392,
+        394,
+        396,
+        398,
+        400,
+        402,
+        404,
+        1101,
+        1102,
+        1104,
+        1106,
+        1108,
+        1110,
+        1112,
+        1114,
+        1116,
+        1118,
+        1120,
+        1122,
+        1124,
+        1126,
+        1128,
+        1130,
+        1132
+      ],
+      "review": {
+        "status": "pending",
+        "evidenceMessageIndices": [],
+        "note": ""
+      }
+    },
+    {
+      "caseId": "small:6cb8ce37",
+      "partition": "holdout",
+      "queryPath": "cases/small:6cb8ce37.json",
+      "querySha256": "743c797b239f82404617b7fc7b832d1931e463d0c4a16f518d7ec1699cf63d69",
+      "wholeHistory": false,
+      "segments": [
+        {
+          "path": "segments/f224a4eb.json",
+          "sha256": "7025fea6c915f87e392c3794d1f8245a88c078814af5075d55ff585bd1617d9f",
+          "firstMessageIndex": 0,
+          "messageCount": 21
+        },
+        {
+          "path": "segments/1f2793bd.json",
+          "sha256": "92a6d413d5fa1aaa75c67f4ee28c5c3075f6b1a18d19225ebf2eaa8be488647e",
+          "firstMessageIndex": 21,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/132da65a.json",
+          "sha256": "64a01fe80c2c2fd41fe49e3238b3cee34a92160ea1cc42166ce7bd6d53fb5de9",
+          "firstMessageIndex": 116,
+          "messageCount": 19
+        },
+        {
+          "path": "segments/77502b3f.json",
+          "sha256": "9fa3ad9a1c5b178c74a238c4a36cb60d3ce7ccc3369853ca5fe667dda100823d",
+          "firstMessageIndex": 135,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/1d03b25f.json",
+          "sha256": "16b1e8988c6eead55543e93ef9c111b8533fbdd2bcb0d6457d4f3223a5a83561",
+          "firstMessageIndex": 208,
+          "messageCount": 7
+        },
+        {
+          "path": "segments/2ae5ac35.json",
+          "sha256": "7813f5edff0c5010dd82a9ff2ecb666ec041d0ede22da4c2ce2c6e700b5ae751",
+          "firstMessageIndex": 451,
+          "messageCount": 9
+        }
+      ],
+      "eligibleMessageIndices": [
+        0,
+        1,
+        3,
+        5,
+        7,
+        9,
+        11,
+        13,
+        15,
+        17,
+        19,
+        21,
+        22,
+        24,
+        26,
+        116,
+        117,
+        119,
+        121,
+        123,
+        125,
+        127,
+        129,
+        131,
+        133,
+        135,
+        136,
+        138,
+        140,
+        208,
+        209,
+        211,
+        213,
+        451,
+        452,
+        454,
+        456,
+        458
+      ],
+      "review": {
+        "status": "pending",
+        "evidenceMessageIndices": [],
+        "note": ""
+      }
+    },
+    {
+      "caseId": "medium:63a1b94b",
+      "partition": "holdout",
+      "queryPath": "cases/medium:63a1b94b.json",
+      "querySha256": "08275fe5e6f8bbd09f5879358e65665df7dd45f35c954fc8bdc6a13366a36197",
+      "wholeHistory": false,
+      "segments": [
+        {
+          "path": "segments/c40b036f.json",
+          "sha256": "c8d9fb09d6d454b3a0225b1e07e56246422ab84ea236c14b363def9dc1b93f9b",
+          "firstMessageIndex": 0,
+          "messageCount": 25
+        },
+        {
+          "path": "segments/0861502b.json",
+          "sha256": "afa0cb12241bb6428012d3e6f49e1afd93571db3dcd7791e57c0552a3485d987",
+          "firstMessageIndex": 25,
+          "messageCount": 13
+        },
+        {
+          "path": "segments/8a64a1f4.json",
+          "sha256": "9a65637ccdb988575a9ef95e5cede685ca96dbcc22fe2d558861d3047045c8a4",
+          "firstMessageIndex": 117,
+          "messageCount": 13
+        },
+        {
+          "path": "segments/dce5a79b.json",
+          "sha256": "d3b826cb29cb1ac6caf2a255d6fe03ff7b1506f4d759f4cf604df8916893a48d",
+          "firstMessageIndex": 342,
+          "messageCount": 9
+        },
+        {
+          "path": "segments/0e1b359a.json",
+          "sha256": "89a215b78704073c959e390dfcf7fc37af137c9d8d31f7ad4dc05a5eab535ff8",
+          "firstMessageIndex": 868,
+          "messageCount": 7
+        }
+      ],
+      "eligibleMessageIndices": [
+        0,
+        1,
+        3,
+        5,
+        7,
+        9,
+        11,
+        13,
+        15,
+        17,
+        19,
+        21,
+        23,
+        25,
+        26,
+        28,
+        30,
+        32,
+        34,
+        36,
+        117,
+        118,
+        120,
+        122,
+        124,
+        126,
+        128,
+        342,
+        343,
+        345,
+        347,
+        349,
+        868,
+        869,
+        871,
+        873
+      ],
+      "review": {
+        "status": "pending",
+        "evidenceMessageIndices": [],
+        "note": ""
+      }
+    }
+  ]
+}

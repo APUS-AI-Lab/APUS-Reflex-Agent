@@ -71,6 +71,18 @@ class SingleJsonUnit implements KvUnit {
     return { tables, global: this.state.global }
   }
 
+  // oxlint-disable-next-line typescript/require-await -- the closed and table guards reject through the async contract.
+  async getRecord(table: string, key: string): Promise<unknown> {
+    this.assertOpen()
+    return this.records(table).get(key)
+  }
+
+  // oxlint-disable-next-line typescript/require-await -- the closed and table guards reject through the async contract.
+  async listRecordKeys(table: string): Promise<readonly string[]> {
+    this.assertOpen()
+    return [...this.records(table).keys()]
+  }
+
   async putRecord(table: string, key: string, value: unknown): Promise<void> {
     this.assertOpen()
     const records = this.records(table)
@@ -109,6 +121,12 @@ class SingleJsonUnit implements KvUnit {
       this.state.global = previous
       throw error
     })
+  }
+
+  // oxlint-disable-next-line typescript/require-await -- the closed guard rejects through the async contract.
+  async getGlobal(): Promise<unknown> {
+    this.assertOpen()
+    return this.descriptor.hasGlobal ? this.state.global : null
   }
 
   /* jscpd:ignore-start -- the two unit classes are standalone; the drain/guard lifecycle mirrors the shared KvUnit contract */

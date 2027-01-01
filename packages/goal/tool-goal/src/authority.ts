@@ -29,6 +29,7 @@ function reject(message: string, code = 'GOAL_TOOL_AUTHORITY_REQUIRED'): never {
 function openTurnEvents(
   ctx: Context,
   agent: Agent,
+  exec: ToolRunContext,
 ): Pick<GoalToolExecution, 'events' | 'openTurnStartSeq'> {
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
   const events = agent.session.snapshotEvents()
@@ -36,6 +37,8 @@ function openTurnEvents(
   if (boundary === undefined || boundary.openTurnStartSeq === null) {
     reject('goal tools require an open model turn', 'GOAL_TOOL_DRIVER_REQUIRED')
   }
+  const start = events[boundary.openTurnStartSeq]
+  if (start?.type === 'turn/start') exec.recordSessionRead?.(start)
   return { events, openTurnStartSeq: boundary.openTurnStartSeq }
 }
 
@@ -57,7 +60,7 @@ export function goalToolExecution(ctx: Context, exec: ToolRunContext): GoalToolE
       'GOAL_TOOL_DRIVER_REQUIRED',
     )
   }
-  return { agent, ...openTurnEvents(ctx, agent) }
+  return { agent, ...openTurnEvents(ctx, agent, exec) }
 }
 
 /** Whether the captured open turn contains an event accepted by `predicate`. */

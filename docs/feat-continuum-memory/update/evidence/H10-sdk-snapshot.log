@@ -1,0 +1,28 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ snapshots/sdk/sdk.snapshot.ts (39 tests | 1 failed | 38 skipped) 1199ms
+     × replays continuum-relevance through dsh --profile sdk 1197ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  snapshots/sdk/sdk.snapshot.ts > TypeScript SDK snapshots over the jsonrpc runtime > replays continuum-relevance through dsh --profile sdk
+AssertionError: continuum-relevance: final response; [{"type":"turn/end","seq":46,"time":1797101227957,"data":{"turn":2,"reason":{"kind":"error","error":{"message":"Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ [\n+   'AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\\n' +\n+     '+ actual - expected\\n' +\n+     '\\n' +\n+     '+ [\\n' +\n+     \"+   'a',\\n\" +\n+     \"+   'b'\\n\" +\n+     '+ ]\\n' +\n+     '- []\\n'\n+ ]\n- []\n","code":"UNKNOWN"}}}}]: expected '' to be 'PIN 7319; Friday.' // Object.is equality
+
+- Expected
++ Received
+
+- PIN 7319; Friday.
+
+ ❯ snapshots/sdk/sdk.snapshot.ts:1168:169
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 38 skipped (39)
+   Start at  18:47:05
+   Duration  2.97s (transform 1.08s, setup 273ms, import 1.35s, tests 1.20s, environment 0ms)
+

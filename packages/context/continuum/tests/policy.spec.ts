@@ -16,6 +16,23 @@ describe('Continuum switch, permission, and stop lifecycle', () => {
     expect(resolveContinuumMemorySwitch({ enabled: true, mode: 'off', reflexMounted: true })).toEqual({ enabled: false, mode: 'off', reason: 'disabled' })
   })
 
+  it('admits only the exact indexed local revision for an authorized source readback', () => {
+    const records = store()
+    const config = { enabled: true, mode: 'active' as const, reflexMounted: true }
+    const ctrl = new ContinuumMemoryController(records, config)
+    const ticket = ctrl.beginRead({ scopes: ['workspace'] })!
+    const source = records.get(MemoryId('workspace-fact'))!
+    const pending = records.create({ ...source, id: MemoryId('pending') })
+    expect(ctrl.isIndexedSource?.(ticket, source)).toBe(true)
+    expect(ctrl.isIndexedSource(ticket, pending)).toBe(false)
+    expect(ctrl.isIndexedSource(ticket, { ...source, content: 'changed' })).toBe(false)
+    expect(ctrl.isIndexedSource(ticket, records.get(MemoryId('private-fact'))!)).toBe(false)
+    const hybrid = new ContinuumMemoryController(records, config, { legacyIndex: false })
+    expect(hybrid.isIndexedSource(hybrid.beginRead({ scopes: ['workspace'] })!, source)).toBe(false)
+    ctrl.invalidate()
+    expect(ctrl.isIndexedSource(ticket, source)).toBe(false)
+  })
+
   it('filters records by exact authorized scope', () => {
     const controller = new ContinuumMemoryController(store(), { enabled: true, mode: 'shadow', reflexMounted: true })
     const ticket = controller.beginRead({ scopes: ['workspace'] })

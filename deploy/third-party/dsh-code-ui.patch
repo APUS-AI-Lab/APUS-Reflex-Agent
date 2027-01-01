@@ -1,0 +1,337 @@
+--- a/package.json
++++ b/package.json
+@@ -27,7 +27,6 @@
+     "lib",
+     "cordis.patch.yml",
+     "icon.svg",
+-    "README.md",
+     "LICENSE"
+   ],
+   "engines": {
+@@ -48,38 +47,12 @@
+     }
+   },
+   "peerDependencies": {
+-    "@deepseek-ai/cordis": "^4.0.1",
+-    "@deepseek-ai/dsh": ">=0.1.5-rc.1 <0.3.0",
+-    "@deepseek-ai/dsh-typert-protocol": ">=0.1.5-rc.1 <0.3.0",
+-    "@deepseek-ai/dsh-tools": ">=0.1.5-rc.1 <0.3.0",
+-    "@deepseek-ai/dsh-settings": ">=0.1.0-rc.7 <0.3.0",
+-    "react": "^18.2.0"
+-  },
+-  "peerDependenciesMeta": {
+-    "@deepseek-ai/dsh-typert-protocol": {
+-      "optional": true
+-    },
+-    "@deepseek-ai/dsh-tools": {
+-      "optional": true
+-    },
+-    "@deepseek-ai/dsh-settings": {
+-      "optional": true
+-    }
++    "@deepseek-ai/cordis": "workspace:~"
+   },
+   "dependencies": {
+-    "@deepseek-ai/schemastery": "^3.18.1"
+-  },
+-  "devDependencies": {
+-    "@deepseek-ai/dsh-typert-protocol": "^0.2.0-rc.2",
+-    "@types/node": "^26.2.0",
+-    "@types/react": "~18.3.1",
+-    "react": "^18.3.1",
+-    "tsdown": "^0.22.14",
+-    "typescript": "^7.0.2"
+-  },
+-  "scripts": { "test": "node --test tools/*.test.mjs" },
+-  "publishConfig": {
+-    "registry": "https://registry.npmjs.org/"
++    "@deepseek-ai/dsh-tools": "workspace:*",
++    "@deepseek-ai/schemastery": "workspace:~",
++    "@deepseek-ai/dsh-typert-protocol": "workspace:*"
+   },
+   "license": "MIT",
+   "keywords": [
+@@ -90,5 +63,6 @@
+     "code-ui",
+     "plugin"
+   ],
+-  "packageManager": "pnpm@11.23.0+sha512.f00082e5b283a199b74e079da28d155c008fe232f44c8a06ea7ddfa014ecf719fc362f790ecc67b28106ddac2afb24c49a9a079159da560b2ce7d1e98efd11af"
++  "packageManager": "pnpm@11.23.0+sha512.f00082e5b283a199b74e079da28d155c008fe232f44c8a06ea7ddfa014ecf719fc362f790ecc67b28106ddac2afb24c49a9a079159da560b2ce7d1e98efd11af",
++  "private": true
+ }
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -8,13 +8,12 @@
+ import { defineTool } from "@deepseek-ai/dsh-tools";
+ import z from "@deepseek-ai/schemastery";
+ import { spawn } from "node:child_process";
+-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
++import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
++import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+
+ // 引用与备注：模块级内存存储，由 RPC 读写。
+-const references = [];
+-const notes = [];
++const annotations = new Map();
+ let idSeq = 1;
+
+ // 会话「最近一条消息」的引用批次（sessionId → [{ seq, line }]）：发送时由 use-references
+@@ -755,6 +754,22 @@
+   for (const p of [...fileWatchers.keys()]) unwatchFilePath(p);
+ }
+
++// [APUS boundary hardening] Canonicalize existing prefix (realpath) and keep trailing new components,
++// so symlink escapes and `..` traversal resolve to their real target before containment checks.
++function __codeUiCanonical(p) {
++  const full = resolve(String(p));
++  // A dangling link is not a new file. Refuse it instead of following it on write.
++  if (lstatSync(full, { throwIfNoEntry: false })) return realpathSync(full);
++  const parent = dirname(full);
++  if (parent === full) return full;
++  return join(__codeUiCanonical(parent), basename(full));
++}
++
++function __codeUiWithinRoot(rootReal, candidate) {
++  const rel = relative(rootReal, candidate);
++  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
++}
++
+ function rpcHandler(ctx) {
+   // fs 服务延迟获取：插件 apply 可能早于 base bundle 的 fs-sandbox 行挂载，
+   // apply 时一次性 ctx.get("fs") 会永久取到 undefined（0.2.0-rc.2 实测：
+@@ -798,7 +813,6 @@
+     },
+   };
+   const getFs = () => fsSvc || nativeFsShim;
+-  let currentRootRef = detectWorkspaceRoot(ctx); // 最近一次解析的根：list-dir 的兜底
+   // 每会话根目录记忆：sessionId -> 手动设置的根（「以此文件夹为根」）。
+   // 按会话隔离——手动根只影响设置它的那个会话，不再全局污染其它会话的自动解析；
+   // 重启 DSH 即清空，各会话回到各自 cwd 解析。自动解析结果不缓存（会话 cwd 可变，保持实时）。
+@@ -833,51 +847,31 @@
+
+   return async (endpoint, payload, _signal) => {
+     try {
+-      const args = payload && typeof payload === "object" ? payload : {};
+-
+-      if (endpoint === "get-root") {
+-        // 优先级（按会话隔离）：该会话手动设置的根 > 该会话的 agent cwd（agent 已启动，
+-        // agent/session id 共享，agents.get 可查）> 该会话的 SessionHeader.cwd（新会话未发
+-        // 消息时 agents 里还没有记录，但会话创建时 cwd 已从所选工作区写入不可变 header，
+-        // 经 sessions 服务可查）> initiator 会话 cwd > 部署回退根 > 进程 cwd。
+-        // 手动根仅对本会话生效，其它会话不受污染。
+-        const sid = args.sessionId ? String(args.sessionId) : "";
+-        let root = sid ? sessionRoots.get(sid) || null : null;
+-        if (!root && sid) {
+-          const agentsSvc = ctx.get("agents");
+-          if (agentsSvc) {
+-            try {
+-              const a = agentsSvc.get(sid);
+-              if (a && a.session && a.session.header && a.session.header.cwd) {
+-                root = a.session.header.cwd;
+-              }
+-            } catch (_) {}
+-          }
++      const args = payload && typeof payload === "object" ? { ...payload } : {};
++      const sid = typeof args.sessionId === "string" ? args.sessionId : "";
++      const { references, notes } = annotations.get(sid) || { references: [], notes: [] };
++      const refuse = () => ok({ error: "path-outside-workspace: 拒绝访问会话工作区之外的路径" });
++      if (["get-root", "set-root", "list-dir", "stat-path", "read-file", "write-file", "watch-file", "unwatch-file", "fs-mkdir", "fs-createfile", "fs-delete", "fs-rename", "fs-reveal", "add-reference"].includes(endpoint)) {
++        // A missing named session must not redirect the operation to the process cwd.
++        let root = sid ? ctx.get("sessions")?.get(sid)?.header.cwd : detectWorkspaceRoot(ctx);
++        if (sid && !root) root = (await ctx.get("sessionController")?.inspect(sid, _signal))?.meta.cwd;
++        if (!root || !isAbsolute(root)) return refuse();
++        const rootReal = realpathSync(root);
++        if (endpoint === "get-root") {
++          const selected = sessionRoots.get(sid);
++          if (selected && __codeUiWithinRoot(rootReal, __codeUiCanonical(selected))) return ok({ root: selected });
++          return ok({ root });
++        }
++        if (endpoint === "list-dir" && !args.path) args.path = sessionRoots.get(sid) || root;
++        for (const field of endpoint === "fs-rename" ? ["from", "to"] : ["path"]) {
++          const raw = args[field];
++          if (typeof raw !== "string" || !raw || raw.includes("\0")) return refuse();
++          const absolute = resolve(root, raw);
++          const target = __codeUiCanonical(absolute);
++          if (!__codeUiWithinRoot(root, absolute) || !__codeUiWithinRoot(rootReal, target)) return refuse();
++          if (target === rootReal && ["fs-delete", "fs-rename"].includes(endpoint)) return refuse();
++          args[field] = absolute;
+         }
+-        // 新会话（尚未发消息、agent 未启动）：从会话存储取 SessionHeader.cwd
+-        if (!root && sid) {
+-          const sessionsSvc = ctx.get("sessions");
+-          if (sessionsSvc && typeof sessionsSvc.get === "function") {
+-            try {
+-              const s = sessionsSvc.get(sid);
+-              if (s && s.header && s.header.cwd) root = s.header.cwd;
+-            } catch (_) {}
+-          }
+-        }
+-        // 会话已持久化但未在内存存储（如重启 DSH 后重开旧对话、agent 尚未恢复）：
+-        // 经 sessionController.inspect 读持久化 header（官方语义：不激活 agent）
+-        if (!root && sid) {
+-          const sc = ctx.get("sessionController");
+-          if (sc && typeof sc.inspect === "function") {
+-            try {
+-              const r = await sc.inspect(sid);
+-              if (r && r.meta && r.meta.cwd) root = r.meta.cwd;
+-            } catch (_) {}
+-          }
+-        }
+-        if (!root) root = detectWorkspaceRoot(ctx);
+-        if (root) currentRootRef = root;
+-        return ok({ root });
+       }
+
+       if (endpoint === "set-root") {
+@@ -885,13 +879,12 @@
+         // 手动根按会话记录：只影响发起设置的会话；无会话上下文时退化为全局兜底
+         const path = String(args.path);
+         const sid = args.sessionId ? String(args.sessionId) : "";
+-        if (sid) sessionRoots.set(sid, path);
+-        currentRootRef = path;
++        sessionRoots.set(sid, path);
+         return ok({ root: path });
+       }
+
+       if (endpoint === "list-dir") {
+-        const path = args.path || currentRootRef;
++        const path = args.path;
+         if (!path) return ok({ error: "no-root" });
+         const fsvc = getFs();
+         const target = await fsvc.resolve(path);
+@@ -959,9 +952,6 @@
+         if (typeof args.content !== "string") return ok({ error: "no-content" });
+         try {
+           writeSuppress.set(args.path, Date.now() + 1500); // 自己的保存不进事件队列（回声抑制）
+-          // 原生写入：code UI 的 Ctrl+S 是用户显式编辑动作，不受会话沙箱限制
+-          // （与文件树右键新建/重命名/删除一致；沙箱 fs 只允许写会话工作区，
+-          //  工作区之外的文件会报 file access denied under workspace-write mode）
+           writeFileSync(args.path, args.content, "utf8");
+           return ok({ ok: true });
+         } catch (err) {
+@@ -1073,6 +1063,7 @@
+           used: false, // 一次性消耗标记：随消息发送后由 use-references 置 true（chip 清空，记录保留）
+           createdAt: now(),
+         };
++        annotations.set(sid, { references, notes });
+         references.push(ref);
+         return ok({ id, count: references.length, reference: ref });
+       }
+@@ -1120,6 +1111,7 @@
+           note: args.note || "",
+           createdAt: now(),
+         };
++        annotations.set(sid, { references, notes });
+         notes.push(n);
+         return ok({ id, note: n });
+       }
+@@ -1244,6 +1236,7 @@
+       }
+
+       if (endpoint === "check-update") {
++        return ok({ error: "deployment-lock: online check-update disabled for preinstalled dsh-code-ui" });
+         const out = { current: SELF_VERSION, latest: null, updateAvailable: false, notPublished: false, registryUsed: null, error: null };
+         // 主源 = 设置里的 updateRegistry（默认官方源，镜像有同步滞后）；主源不可达时用另一个兜底做「检查」
+         const primary = selfSettings.updateRegistry || REGISTRY_DEFAULT;
+@@ -1267,6 +1260,7 @@
+       }
+
+       if (endpoint === "perform-update") {
++        return ok({ error: "deployment-lock: self-update disabled for preinstalled dsh-code-ui" });
+         if (updateRun.active) return ok({ error: "已有更新任务在进行中" });
+         const profileRoot = findProfileRoot();
+         if (!profileRoot) return ok({ error: "未找到 profile 根目录（package.json 缺少 dsh.profile.bundles），无法自动更新" });
+@@ -1298,6 +1292,7 @@
+       }
+
+       if (endpoint === "uninstall-self") {
++        return ok({ error: "deployment-lock: self-uninstall disabled for preinstalled dsh-code-ui" });
+         if (uninstallRun.active) return ok({ error: "卸载任务已在进行中" });
+         const profileRoot = findProfileRoot();
+         if (!profileRoot) {
+@@ -1415,10 +1410,10 @@
+           return [{ type: "text", text: "共 " + refs.length + " 条标记：\n\n" + parts.join("\n\n") }];
+         },
+       },
+-      async execute(args) {
+-        const kind = args && args.kind;
+-        let list = references;
+-        if (kind && kind !== "all") list = references.filter((r) => r.kind === kind);
++      async execute(args, exec) {
++        const sid = exec.agent?.session.header.id;
++        const records = sid ? annotations.get(sid)?.references : undefined;
++        const list = (records || []).filter(r => r.used && (!args.kind || args.kind === "all" || r.kind === args.kind));
+         return { count: list.length, references: list };
+       },
+     }),
+@@ -1460,13 +1455,13 @@
+   const invoke = rpcHandler(ctx);
+   ctx.effect(() => {
+     const service = new CodeUiService(invoke);
+-    const dispose = ctx.root.reflect.provide("dsh-code-ui", service);
++    const dispose = ctx.reflect.provide("dsh-code-ui", service);
+     console.log("[dsh-code-ui] Typert Remote 服务已注册（/api 通道）：dsh-code-ui");
+     return () => { Promise.resolve(dispose()).catch(() => {}); };
+   }, "dsh-code-ui: typert remote service");
+
+   // 文件监听随插件卸载清理
+-  ctx.effect(() => () => unwatchAllFiles(), "dsh-code-ui: file watchers");
++  ctx.effect(() => () => { unwatchAllFiles(); annotations.clear(); lastRefBatches.clear(); }, "dsh-code-ui: session state");
+ }
+
+ export default apply;
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -28,6 +28,7 @@
+     // 端点名映射：方法只收单个 args 对象（Typert Remote SRC 约定：参数名即 wire 字段名），
+     // 所以 payload 再包一层 { args: payload } 作为 wire 字段的值。
+     function callHost(endpoint, payload) {
++      if (store.sessionId && !payload?.sessionId) payload = { ...payload, sessionId: store.sessionId }
+       return rpc.call('/api', 'dsh-code-ui/' + endpoint, { args: payload === undefined ? {} : { args: payload } })
+         .then((res) => {
+           if (!res || typeof res !== 'object') return { error: 'RPC 返回异常' }
+@@ -907,6 +908,8 @@
+       store.rootPath = saved && saved.rootPath ? saved.rootPath : null
+       store.activeNotes = []
+       store.sessionId = nextSid
++      store.references = []
++      void loadReferences()
+       emit()
+       if (store.activePath) loadNotes(store.activePath)
+       refresh()
+@@ -919,6 +922,7 @@
+       // 自动=该会话 cwd；手动=宿主 sessionRoots 里该会话记忆的根
+       if (!store.rootPath || (sid && sid !== store.rootSessionId)) {
+         const r = await callHost('get-root', sid ? { sessionId: sid } : {})
++        if (sid !== store.sessionId) return
+         const root = (r && r.root) || null
+         if (!root) {
+           // 透出真实失败原因（transport failure / RPC 协议错误），不再只给笼统红字：
+@@ -1171,11 +1175,15 @@
+     }
+     // —— 引用 / 备注 读取 ——
+     async function loadNotes(path) {
++      const sid = store.sessionId
+       const res = await callHost('list-notes', { path })
++      if (sid !== store.sessionId) return
+       if (res && res.notes) { store.activeNotes = res.notes; emit() }
+     }
+     async function loadReferences() {
++      const sid = store.sessionId
+       const res = await callHost('list-references')
++      if (sid !== store.sessionId) return
+       if (res && res.references) { store.references = res.references; emit() }
+     }
+
+@@ -1237,7 +1245,9 @@
+       }
+     }
+     async function doTranslate(sel) {
++      const sid = store.inputSessionId
+       const res = await callHost('add-reference', { path: sel.path, language: sel.language, lineStart: sel.lineStart, lineEnd: sel.lineEnd, text: sel.text, kind: 'translate' })
++      if (sid !== store.inputSessionId) return
+       if (res && res.reference) {
+         if (!store.references.some((x) => x.id === res.reference.id)) store.references.push(res.reference)
+         emit()

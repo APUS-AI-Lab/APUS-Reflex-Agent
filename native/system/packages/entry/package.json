@@ -34,6 +34,9 @@
     "node": ">=20"
   },
   "license": "BSD-3-Clause",
+  "dependencies": {
+    "detect-libc": "2.1.2"
+  },
   "publishConfig": {
     "access": "public"
   },

@@ -1,0 +1,84 @@
+FFF                                                                      [100%]
+=================================== FAILURES ===================================
+____ test_a_new_formal_event_requires_request_and_run_identity[request_id] _____
+
+missing = 'request_id'
+
+    @pytest.mark.parametrize("missing", ["request_id", "run_id"])
+    def test_a_new_formal_event_requires_request_and_run_identity(missing: str) -> None:
+        from autoeval.benchmarks.evaluation_results import EvaluationResults
+    
+        store = EvaluationResults()
+        store.start(
+            "eval-formal", benchmark="membench", target="APUS", dataset_sha256="d" * 64,
+            expected_case_ids=("membench:0",),
+            case_identities={"membench:0": {"request_id": "req-0", "session_id": "session-root"}},
+            run_user="batch-user",
+        )
+        client, sink = _formal_app(store)
+        packet = {
+            "evaluation_id": "eval-formal", "case_id": "membench:0",
+            "source_session_id": "session-root", "root_session_id": "session-root",
+            "request_id": "req-0", "run_id": "run-actual", "run_user": "batch-user", "trace_user_id": "batch-user",
+            "harness": "APUS", "dataset_sha256": "d" * 64,
+            "seq": 1, "event": {"type": "run/start", "seq": 1},
+        }
+        del packet[missing]
+        response = client.post("/v1/events", json=packet)
+>       assert response.status_code == 409
+E       assert 202 == 409
+E        +  where 202 = <WrapperTestResponse streamed [202 ACCEPTED]>.status_code
+
+tests/benchmarks/test_hub_server.py:1209: AssertionError
+______ test_a_new_formal_event_requires_request_and_run_identity[run_id] _______
+
+missing = 'run_id'
+
+    @pytest.mark.parametrize("missing", ["request_id", "run_id"])
+    def test_a_new_formal_event_requires_request_and_run_identity(missing: str) -> None:
+        from autoeval.benchmarks.evaluation_results import EvaluationResults
+    
+        store = EvaluationResults()
+        store.start(
+            "eval-formal", benchmark="membench", target="APUS", dataset_sha256="d" * 64,
+            expected_case_ids=("membench:0",),
+            case_identities={"membench:0": {"request_id": "req-0", "session_id": "session-root"}},
+            run_user="batch-user",
+        )
+        client, sink = _formal_app(store)
+        packet = {
+            "evaluation_id": "eval-formal", "case_id": "membench:0",
+            "source_session_id": "session-root", "root_session_id": "session-root",
+            "request_id": "req-0", "run_id": "run-actual", "run_user": "batch-user", "trace_user_id": "batch-user",
+            "harness": "APUS", "dataset_sha256": "d" * 64,
+            "seq": 1, "event": {"type": "run/start", "seq": 1},
+        }
+        del packet[missing]
+        response = client.post("/v1/events", json=packet)
+>       assert response.status_code == 409
+E       assert 202 == 409
+E        +  where 202 = <WrapperTestResponse streamed [202 ACCEPTED]>.status_code
+
+tests/benchmarks/test_hub_server.py:1209: AssertionError
+__________ test_an_official_result_waits_for_a_verified_producing_run __________
+
+    def test_an_official_result_waits_for_a_verified_producing_run() -> None:
+        client = _ScoreStorageClient()
+        client.visible = True
+        lookup = _RunLookup(client)
+        lookup.traces["membench:0"] = "trace-0"
+        store = _response_store(lookup)
+        try:
+            store.accept(_response_result(run_id="run-actual", resolved=False, reward=0.0))
+>           assert client.submitted == []
+E           AssertionError: assert [{'name': 'ac...a1e0af', ...}] == []
+E             
+E             Left contains one more item: {'name': 'accuracy', 'value': 0, 'trace_id': 'trace-0', 'score_id': '2edd08e39248530c9a9e531fe2a1e0af', ...}
+E             Use -v to get more diff
+
+tests/benchmarks/test_evaluation_results.py:1592: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_hub_server.py::test_a_new_formal_event_requires_request_and_run_identity[request_id]
+FAILED tests/benchmarks/test_hub_server.py::test_a_new_formal_event_requires_request_and_run_identity[run_id]
+FAILED tests/benchmarks/test_evaluation_results.py::test_an_official_result_waits_for_a_verified_producing_run
+3 failed, 106 deselected in 0.45s

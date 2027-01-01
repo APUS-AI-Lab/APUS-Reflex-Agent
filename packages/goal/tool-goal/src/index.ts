@@ -17,7 +17,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { GenericCallView } from '@deepseek-ai/dsh-tools'
+import type { GenericCallView, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import {
   completionAuthority,
   goalToolExecution,
@@ -172,6 +172,11 @@ function goalValue(goal: GoalView | undefined): GoalToolValue {
   }
 }
 
+function reportGoalWrite(ctx: Context, exec: ToolRunContext, goal: GoalView): void {
+  const event = ctx.goals.committedEvent(goal)
+  if (event !== undefined) exec.recordSessionWrite?.(event)
+}
+
 /** Reusable canonical output declaration for all three goal controls. */
 const GOAL_OUTPUT = {
   schema: GOAL_VALUE_SCHEMA,
@@ -199,7 +204,12 @@ export function apply(ctx: Context, config: Config): void {
     output: GOAL_OUTPUT,
     execute(_args, exec) {
       const execution = goalToolExecution(ctx, exec)
-      return Promise.resolve(goalValue(ctx.goals.get(execution.agent)))
+      const { value, sourceSeq } = ctx.goals.readCurrent(execution.agent)
+      if (sourceSeq !== null) {
+        const source = execution.events[sourceSeq]
+        if (source !== undefined) exec.recordSessionRead?.(source)
+      }
+      return Promise.resolve(goalValue(value))
     },
     presentCall: () => present('Read current goal', 'read'),
   }))
@@ -226,6 +236,7 @@ export function apply(ctx: Context, config: Config): void {
         objective: args.objective,
         ...args.max_goal_rounds === undefined ? {} : { maxGoalRounds: args.max_goal_rounds },
       })
+      reportGoalWrite(ctx, exec, goal)
       return Promise.resolve(goalValue(goal))
     },
     presentCall: args => present('Create goal', 'other', args.objective),
@@ -265,6 +276,7 @@ export function apply(ctx: Context, config: Config): void {
           throw new HarnessError('blocked_reason is valid only with action blocked', 'GOAL_TOOL_INVALID_UPDATE')
         }
         const goal = ctx.goals.edit(execution.agent, ref, replacements)
+        reportGoalWrite(ctx, exec, goal)
         return Promise.resolve(goalValue(goal))
       }
       if (args.action === 'pause' || args.action === 'resume') {
@@ -286,6 +298,7 @@ export function apply(ctx: Context, config: Config): void {
         const goal = args.action === 'pause'
           ? ctx.goals.pause(execution.agent, ref)
           : ctx.goals.resume(execution.agent, ref)
+        reportGoalWrite(ctx, exec, goal)
         return Promise.resolve(goalValue(goal))
       }
       const authority = completionAuthority(ctx, execution)
@@ -316,6 +329,7 @@ export function apply(ctx: Context, config: Config): void {
           code: 'model-reported',
           message: args.blocked_reason as string,
         })
+      reportGoalWrite(ctx, exec, goal)
       if (authority.kind === 'goal-round') {
         exec.deferContext(createUserMessage({
           content: args.action === 'complete'

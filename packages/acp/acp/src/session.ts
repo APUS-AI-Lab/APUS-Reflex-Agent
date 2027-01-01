@@ -45,6 +45,11 @@ export interface ResumeAcpSessionOptions extends AcpSessionBuildOptions {
   sessionId: SessionId
 }
 
+interface AcpRunMonitor {
+  trackTurn(session: Session, identity: { runId: string; triggerKind: 'manual'; traceUserId: string }, messageId: string): Promise<void>
+  finish?(runId: string, status: 'failed' | 'cancelled'): Promise<void>
+}
+
 interface InflightPrompt {
   resolve: (reason: StopReason) => void
   reject: (error: Error) => void
@@ -292,14 +297,28 @@ export class AcpSession {
           content,
           source: { kind: 'user' },
         })
-        inflight.messageId = message.id
-        inflight.messageQueued = true
-        if (promptSelection !== undefined) this.pendingSelections.set(message.id, promptSelection)
+        const monitor = this.agent.session.header.origin === 'subagent' ? undefined
+          : this.ctx.get('sessionNativeMonitor') as AcpRunMonitor | undefined
+        const runId = String(message.id)
+        if (monitor?.trackTurn !== undefined) {
+          await monitor.trackTurn(this.agent.session, {
+            runId, triggerKind: 'manual', traceUserId: new Date().toISOString().slice(0, 13).replace(/[^0-9]/g, ''),
+          }, runId)
+        }
         try {
+          admissionController.signal.throwIfAborted()
+          if (this.ctx.agents.get(this.agent.id) !== this.agent) {
+            throw internalError('prompt was not queued: the agent was disposed outside the bridge')
+          }
+          inflight.messageId = message.id
+          inflight.messageQueued = true
+          if (promptSelection !== undefined) this.pendingSelections.set(message.id, promptSelection)
           this.agent.followup(message)
         } catch (error: unknown) {
           inflight.messageQueued = false
           this.pendingSelections.delete(message.id)
+          await monitor?.finish?.(runId, admissionController.signal.aborted ? 'cancelled' : 'failed')
+            .catch((failure: unknown) => { this.ctx.logger.warn(`acp: could not settle the native monitor: ${String(failure)}`) })
           throw error
         }
       } catch (error: unknown) {

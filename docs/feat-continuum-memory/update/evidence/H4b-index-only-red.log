@@ -1,0 +1,29 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/sdk/server/tests/history-continuum-composition.spec.ts (5 tests | 1 failed | 4 skipped) 141ms
+     × uses the APUS memory configuration for 'pending Continuum index' 138ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/sdk/server/tests/history-continuum-composition.spec.ts > two-phase history through a real Loader composition > uses the APUS memory configuration for 'pending Continuum index'
+AssertionError: expected "vi.fn()" to be called 1 times, but got 2 times
+ ❯ packages/sdk/server/tests/history-continuum-composition.spec.ts:180:23
+    178|         const judgedBefore = judge.mock.calls.length
+    179|         const retry = await server.handleRequest('debug/session/replay…
+    180|         expect(judge).toHaveBeenCalledTimes(judgedBefore)
+       |                       ^
+    181|         if (indexConfirmed) expect(retry).toEqual(replay)
+    182|         else expect(retry).toMatchObject({ canPrompt: true, indexPersi…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 4 skipped (5)
+   Start at  15:24:02
+   Duration  2.86s (transform 1.95s, setup 306ms, import 2.27s, tests 141ms, environment 0ms)
+

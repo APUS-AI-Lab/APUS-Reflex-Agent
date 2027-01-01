@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "taxonomyVersion": "legacy-natural-upper-2",
+  "source": {
+    "name": "Continuum original personal-agent tags"
+  },
+  "nodes": [
+    {
+      "id": "社会关系",
+      "label": "人物与家人",
+      "description": "family members, friends, children, colleagues, or pets in the user's life and who they are",
+      "path": [
+        "人物与家人"
+      ]
+    },
+    {
+      "id": "健康状况",
+      "label": "饮食与健康",
+      "description": "health, allergies, fears, diet, medicine, or physical limits",
+      "path": [
+        "饮食与健康"
+      ]
+    },
+    {
+      "id": "筹划",
+      "label": "行程与计划",
+      "description": "plans, trips, appointments, or schedules",
+      "path": [
+        "行程与计划"
+      ]
+    },
+    {
+      "id": "时序",
+      "label": "重要日期",
+      "description": "important dates such as birthdays, anniversaries, deadlines, or expiry dates",
+      "path": [
+        "重要日期"
+      ]
+    },
+    {
+      "id": "财产",
+      "label": "财务与预算",
+      "description": "budgets, prices, payments, or finances",
+      "path": [
+        "财务与预算"
+      ]
+    },
+    {
+      "id": "个人事项",
+      "label": "住址、车辆与账号",
+      "description": "addresses, vehicles, contact details, accounts, or passwords",
+      "path": [
+        "住址、车辆与账号"
+      ]
+    },
+    {
+      "id": "事务",
+      "label": "工作与任务",
+      "description": "work or projects: tasks, requirements, constraints, conventions, or decisions",
+      "path": [
+        "工作与任务"
+      ]
+    },
+    {
+      "id": "喜好",
+      "label": "偏好与习惯",
+      "description": "preferences, likes, dislikes, habits, or standing instructions to the assistant",
+      "path": [
+        "偏好与习惯"
+      ]
+    }
+  ],
+  "activeTagIds": [
+    "社会关系",
+    "健康状况",
+    "筹划",
+    "时序",
+    "财产",
+    "个人事项",
+    "事务",
+    "喜好"
+  ]
+}

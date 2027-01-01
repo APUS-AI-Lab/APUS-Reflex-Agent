@@ -1,0 +1,63 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_delivered_request_view_body_is_not_inlined_in_run_state _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1406/test_delivered_request_view_bo0')
+
+    def test_delivered_request_view_body_is_not_inlined_in_run_state(tmp_path: Path) -> None:
+        marker = "request-view-only-payload:"
+        runtime_view = {
+            **_NATIVE_VIEW,
+            "messages": [
+                {
+                    **_NATIVE_VIEW["messages"][0],
+                    "content": [{"type": "text", "text": marker + "x" * 32_768}],
+                }
+            ],
+        }
+        harness = _FakeHarness()
+        harness.client = _ViewClient(runtime_view)
+        harness.notifications = _dispatch_notifications()[:1]
+        harness.gate.set()
+        reports: list[dict[str, Any]] = []
+    
+        class Receiver:
+            def post(self, url: str, payload: list[dict[str, Any]], timeout: float) -> None:
+                reports.extend(payload)
+    
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+            event_callback=Receiver(),
+        )
+        try:
+            run_id = service.start_run(
+                {
+                    "instruction": "Keep the full request-view evidence.",
+                    "session_id": "root-native",
+                    "event_url": "http://events.invalid/v1/events",
+                }
+            )
+            _wait_for(
+                lambda: service.run_state(run_id)["delivery_state"]["events"] == "delivered",
+                "the complete event delivery",
+            )
+            dispatch = next(report for report in reports if report["event"]["type"] == "llm/dispatch")
+            assert dispatch["request_view"] == runtime_view
+            assert harness.client.calls == [("root-native", 9)]
+            run = service._runs[run_id]
+            with run.delivery_condition:
+                key = ("root-native", 9)
+                assert run.view_files[key].is_file()
+>               assert run.request_views[key] is None, "a durable view must not remain in the run's RAM cache"
+E               AssertionError: a durable view must not remain in the run's RAM cache
+E               assert {'sessionId': 'root-native', 'dispatchSeq': 9, 'prefixEnd': 8, 'turn': 1, ...} is None
+
+python/sdk/tests/test_request_view_outbox_budget.py:60: AssertionError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_request_view_outbox_budget.py::test_delivered_request_view_body_is_not_inlined_in_run_state
+1 failed, 2 deselected in 0.19s

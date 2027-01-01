@@ -129,6 +129,9 @@ export class LocalBashExecutor extends ShellExecutor {
     assertPositiveFinite('request.stdoutMaxBytes', stdoutMaxBytes)
     return {
       command: request.command,
+      // Carried through so an executor that runs elsewhere can tell which
+      // agent's environment this command belongs to.
+      ...request.agentId === undefined ? {} : { agentId: request.agentId },
       workdir: request.workdir ?? this.config.cwd.get() ?? process.cwd(),
       timeoutMs,
       onExpiry: request.onExpiry ?? 'kill',
@@ -158,6 +161,7 @@ export class LocalBashExecutor extends ShellExecutor {
       ({ maxBytes, spill: { maxBytes: this.config.maxSpillBytes.get() } })
     return {
       argv,
+      ...spec.agentId === undefined ? {} : { agentId: spec.agentId },
       cwd: spec.workdir,
       stdio: {
         stdin: spec.stdin !== undefined ? { data: spec.stdin } : 'ignore',
@@ -267,13 +271,10 @@ export class LocalBashExecutor extends ShellExecutor {
     const collected = running !== undefined
       ? LocalBashExecutor.collected(running)
       : { stdout: emptyReader, stderr: emptyReader }
-    const spawnThrow = (): unknown => (syncSpawnError as { error: unknown }).error
     const spawned = preparationTimedOut
       ? Promise.resolve({ exitCode: null, signal: null })
       : running !== undefined ? running.done
-      // The original throw is preserved for callers even when it was not an Error.
-      // eslint-disable-next-line prefer-promise-reject-errors
-        : Promise.reject(spawnThrow())
+        : Promise.reject(new Error('Synchronous spawn failed', { cause: syncSpawnError?.error }))
 
     // A provider rejection produces no process output, so the subprocess
     // service has nothing to buffer: once the provider rejected, its
@@ -313,7 +314,8 @@ export class LocalBashExecutor extends ShellExecutor {
         proc.signal = outcome.signal
         this.onProcessDone(proc, collected.stderr.readFrom(0).text, false)
         disarm()
-      }, (error: unknown) => {
+      }, (reason: unknown) => {
+        const error = syncSpawnError === undefined ? reason : syncSpawnError.error
         // A live handle whose rejection follows this execution's own
         // termination — kill() or the spawn signal's abort — reports its
         // terminal outcome: a provider that terminated the range before the

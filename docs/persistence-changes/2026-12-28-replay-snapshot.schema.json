@@ -1,0 +1,308 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:debug/history-replay",
+      "kind": "event",
+      "event": "debug/history-replay",
+      "surface": false,
+      "digest": "4e07f0468ddbec0de4a35ac0efdfbcd816203571bc1328862f7f1486931e6cf0",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 19,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 20,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "fingerprint",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "indexFailures",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "receipt",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 18,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "array",
+            "element": 4
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "elapsedMs",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "inputBytes",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "kind",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "outputBytes",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "phase",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "recovered",
+                "type": 6,
+                "optional": false
+              },
+              {
+                "name": "revision",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "admittedRecords",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "attachments",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "canPrompt",
+                "type": 6,
+                "optional": false
+              },
+              {
+                "name": "deduplicatedRecords",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "failedCandidates",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "historyMode",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "indexPersistence",
+                "type": 12,
+                "optional": false
+              },
+              {
+                "name": "receiptSeq",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "rejectedCandidates",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "replayId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "replayedMessages",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "replayedTurns",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "sessionId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "snapshotId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "sourcePersistence",
+                "type": 17,
+                "optional": false
+              },
+              {
+                "name": "uncoveredSources",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "missing",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "total",
+                "type": 5,
+                "optional": false
+              },
+              {
+                "name": "unverified",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              10,
+              11
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "continuum-active"
+          },
+          {
+            "kind": "literal",
+            "value": "native"
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              14,
+              15,
+              16
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "durable"
+          },
+          {
+            "kind": "literal",
+            "value": "not-applicable"
+          },
+          {
+            "kind": "literal",
+            "value": "pending"
+          },
+          {
+            "kind": "literal",
+            "value": "unverified"
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              16
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

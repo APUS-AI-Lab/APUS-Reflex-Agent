@@ -29,7 +29,7 @@ export interface ConfigFormSnapshot<T> {
   revision: number | undefined
   /** Whether the Host document accepts writes; memory mode never does. */
   writable: boolean
-  /** `host` syncs with the Host document; `memory` keeps a remote browser process-local. */
+  /** `host` syncs with the Host document; `memory` keeps the form process-local. */
   mode: 'host' | 'memory'
 }
 

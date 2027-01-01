@@ -112,6 +112,9 @@ function selectiveFailureBackend(
         const unit = await inner.kv.open(descriptor)
         return {
           loadAll: () => unit.loadAll(),
+          listRecordKeys: table => unit.listRecordKeys(table),
+          getRecord: (table, key) => unit.getRecord(table, key),
+          getGlobal: () => unit.getGlobal(),
           putRecord: async (table, key, value) => {
             puts += 1
             if (puts === failure.putAt) throw new Error('selected bootstrap put failure')

@@ -26,3 +26,60 @@
   /* ConversationRoot publishes the floating composer's live height. */
   --dsh-trajectory-bottom-clearance: calc(var(--dsh-composer-height, 152px) + 16px);
 }
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+.actions button, .observations button {
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.actions button:hover, .observations button:hover,
+.actions button[aria-pressed='true'], .observations button[aria-pressed='true'] {
+  background: var(--dsw-alias-bg-layer-3);
+  font-weight: 500;
+}
+
+.observations, .panes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.observations {
+  flex-direction: column;
+  padding-bottom: var(--dsh-composer-height, 152px);
+}
+
+.branch, .detail {
+  overflow: auto;
+  min-width: 0;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.branch { flex: 2; border-inline-end: 1px solid var(--dsw-alias-border-l2); }
+.branch [data-matched] { text-decoration: underline; }
+.detail { flex: 3; }
+.detail h2, .detail h3 { font-weight: 500; overflow-wrap: anywhere; }
+.detail h3 { margin: 16px 0 6px; }
+.detail p { margin-block: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.outcome { padding: 8px; background: var(--dsw-alias-bg-layer-3); }
+.detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .panes { flex-direction: column; }
+  .branch { border: 0; }
+}

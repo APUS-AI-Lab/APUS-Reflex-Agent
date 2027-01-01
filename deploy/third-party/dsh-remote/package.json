@@ -1,0 +1,74 @@
+{
+  "name": "dsh-remote",
+  "version": "2.6.0",
+  "description": "SSH remote workspaces for DeepSeek Harness: parallel projects across hosts, remote file browsing and editing, recursive search, terminals, Git diffs, and workspace-bound Agent tools to edit, build and test remotely. Optional IDE layout.",
+  "license": "MIT",
+  "author": "flymysql <flyphp@outlook.com>",
+  "homepage": "https://flymysql.github.io/dsh-remote/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flymysql/dsh-remote.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flymysql/dsh-remote/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "sandbox",
+    "terminal",
+    "dsh-plugin",
+    "remote",
+    "ssh",
+    "tunnel",
+    "plugin",
+    "remote-workspace",
+    "remote-development",
+    "sftp"
+  ],
+  "type": "module",
+  "main": "lib/boot.js",
+  "exports": {
+    ".": "./lib/boot.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./deck-bridge": "./lib/deck-bridge.js"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "update-mode",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.1.0-rc.6 <0.2.3-0 || >=0.1.5-0 <0.1.6 || >=0.1.7-0 <0.1.8 || >=0.2.0-0 <0.2.1 || >=0.2.1-0 <0.2.2 || >=0.2.2-0 <0.2.3-0 || 0.2.3-alpha.4 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-alpha.1 || 0.4.0-alpha.2 || 0.4.0-alpha.3 || 0.4.0-rc.1"
+  },
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.1.0-rc.6 <0.2.3-0 || >=0.1.5-0 <0.1.6 || >=0.1.7-0 <0.1.8 || >=0.2.0-0 <0.2.1 || >=0.2.1-0 <0.2.2 || >=0.2.2-0 <0.2.3-0 || 0.2.3-alpha.4 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-alpha.1 || 0.4.0-alpha.2 || 0.4.0-alpha.3 || 0.4.0-rc.1"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale"
+      ],
+      "platform": "web"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:~"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "workspace:*",
+    "@deepseek-ai/schemastery": "workspace:~",
+    "asn1": "0.2.6",
+    "bcrypt-pbkdf": "1.0.2",
+    "iconv-lite": "0.7.3",
+    "yaml": "2.9.0"
+  },
+  "private": true
+}

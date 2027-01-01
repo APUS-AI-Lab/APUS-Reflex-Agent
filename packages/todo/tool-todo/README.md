@@ -101,6 +101,8 @@ The invariant companion registers on `ctx.invariants`, validates existing and ne
 
 Each call validates the submitted list against the schema, rejects incoherent input, and on success appends the full snapshot as a `todo/write` session event and returns the new counts; the current list is always the most recent `todo/write` in the log (last-write-wins on replay). See [src/index.ts](src/index.ts) for the exact validation and append steps.
 
+The tool does not read the previous list. If the registry records body evidence, the tool reports the committed snapshot by its native Session sequence without duplicating the list.
+
 </details>
 
 -----

@@ -64,6 +64,55 @@ export type JevAnswer = JevChoiceAnswer | JevScoreAnswer | JevNoulAnswer
 /** Usage counters returned by a Jev provider, retained as finite numeric facts. */
 export type JevUsage = Readonly<Record<string, number>>
 
+/** A single native System One batch. Question IDs bind each returned distribution to one proposition. */
+export interface JevNoulBatchRequest {
+  readonly model: string
+  readonly state: JsonValue
+  readonly questions: Readonly<Record<string, JevNoulQuestion>>
+}
+
+/** One distribution per choice question. The transport must not split this batch. */
+export interface JevChoiceBatchRequest {
+  readonly model: string
+  readonly state: JsonValue
+  readonly questions: Readonly<Record<string, JevChoiceQuestion>>
+}
+
+/** Preserve original option IDs and probabilities, not reconstructed binary answers. */
+export interface JevChoiceBatchResponse {
+  readonly model: string
+  readonly usage: { readonly inputTokens: number; readonly outputTokens: number }
+  readonly answers: Readonly<Record<string, JevChoiceAnswer>>
+}
+
+/** Class probabilities, not raw vocabulary scores or token positions. */
+export interface JevNoulBatchResponse {
+  readonly model: string
+  readonly usage: { readonly inputTokens: number; readonly outputTokens: number }
+  readonly scores: readonly { readonly id: string; readonly yes: number; readonly no: number }[]
+}
+
+/** Explicit selective scoring input. Count refers to marked positions, not messages. */
+export interface JevPositionRequest {
+  readonly instruction: string
+  readonly prefill: string
+  readonly count: number
+}
+
+/** Natural log probabilities of the two token ids at each zero-based prompt position. */
+export interface JevPositionResponse {
+  readonly model: string
+  readonly usage: { readonly inputTokens: number; readonly outputTokens: number }
+  readonly jev_scores: {
+    readonly version: 1
+    readonly positions: readonly number[]
+    readonly yes: readonly number[]
+    readonly no: readonly number[]
+    readonly yes_id: 7179
+    readonly no_id: 2233
+  }
+}
+
 /** A validated System One response. */
 export interface JevResponse {
   readonly model: string
@@ -176,7 +225,7 @@ export interface ReflexConnectionInput {
   readonly model: string
   readonly effort: 'low' | 'high'
   readonly timeoutMs: number
-  readonly protocol: 'openjev' | 'typesafe'
+  readonly protocol: 'openjev' | 'typesafe' | 'chat-completions'
   readonly apiKeyEnv?: string
   readonly apiKey?: string
 }

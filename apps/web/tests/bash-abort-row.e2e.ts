@@ -11,7 +11,7 @@ import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden, fixtureUserPrompts,
   launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { expandTurnProcesses, newEnglishPage, saveFailureShot, WEB_FIXTURE_TIME } from './support.ts'
+import { connectLoopbackReplay, expandTurnProcesses, newEnglishPage, saveFailureShot, WEB_FIXTURE_TIME } from './support.ts'
 
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/acp/cancel-tool-calls/session.v3.jsonl', import.meta.url))
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/bash-abort-row', import.meta.url))
@@ -24,6 +24,7 @@ describe.skipIf(MODE === 'record')('web e2e: cancelled Bash row disclosure', () 
   let scaffold: WebScaffold
   let browser: Browser
   let page: Page
+  let manualReconnect = false
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
@@ -38,6 +39,8 @@ describe.skipIf(MODE === 'record')('web e2e: cancelled Bash row disclosure', () 
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
 
+    expect(tripwire.warnings).toEqual([])
+    manualReconnect = await connectLoopbackReplay(page)
     const groupRow = page.locator('[role="treeitem"]').first()
     await groupRow.waitFor({ timeout: 15_000 })
     await groupRow.click()
@@ -72,7 +75,7 @@ describe.skipIf(MODE === 'record')('web e2e: cancelled Bash row disclosure', () 
       .split(SEED_ID).join('{{seededId}}')
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
     expect(tripwire.pageErrors).toEqual([])
-    expect(tripwire.warnings).toEqual([])
+    expect(tripwire.warnings).toEqual(manualReconnect ? ['[connection] connection lost, retry #1'] : [])
   }, 60_000)
 
   it('keeps its snapshot inventory closed', async () => {

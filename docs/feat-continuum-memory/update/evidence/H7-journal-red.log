@@ -1,0 +1,69 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_batch_append_repairs_tail_without_duplicate_inbox_rows __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1465/test_batch_append_repairs_tail0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa966c4fef0>
+
+    def test_batch_append_repairs_tail_without_duplicate_inbox_rows(
+        tmp_path: Path, monkeypatch,
+    ) -> None:
+        from autoeval.benchmarks.event_sink import EventEnvelope
+        from autoeval.benchmarks.hub_server import _BatchQueue
+    
+        state_dir = tmp_path / "state"
+        sink = EventSink(
+            _Client(), benchmark="terminalbench", harness="APUS", model="m", state_dir=state_dir
+        )
+        first = _report(1, kind="step/end")
+        second = _report(2, kind="step/end")
+        sink.accept(first)
+        inbox = next(state_dir.glob("*/inbox.jsonl"))
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(state_dir))
+        queue = _BatchQueue()
+        queue.enqueue([EventEnvelope.from_json(asdict(second))])
+        queue.close()
+        tail = json.dumps(asdict(second), ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+        with inbox.open("ab") as stream:
+            stream.write(tail[: len(tail) // 2])
+    
+        from types import SimpleNamespace
+    
+        from autoeval.benchmarks import event_sink as module
+    
+        original_reader = module._private_reader
+    
+        class BoundedReader:
+            def __init__(self, stream):
+                self.stream = stream
+    
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+    
+            def __iter__(self):
+                return iter(self.stream)
+    
+            def read(self, size=-1):
+                assert 0 <= size <= 1_048_576, "repair must not read the whole inbox at once"
+                return self.stream.read(size)
+    
+        @contextlib.contextmanager
+        def read_inbox(path):
+            with original_reader(path) as stream:
+                yield SimpleNamespace(buffer=BoundedReader(stream.buffer)) if path == inbox else stream
+    
+        monkeypatch.setattr(module, "_private_reader", read_inbox)
+        with sink.batch():
+            sink.accept(second)
+    
+        records = [json.loads(line) for line in inbox.read_text(encoding="utf-8").splitlines()]
+        assert records == [asdict(first), asdict(second)]
+>       assert not hasattr(sink, "_journal_events"), "completed repair must not retain the journal payloads"
+E       AssertionError: completed repair must not retain the journal payloads
+E       assert not True
+E        +  where True = hasattr(<autoeval.benchmarks.event_sink.EventSink object at 0x7fa966c4d0d0>, '_journal_events')
+
+tests/benchmarks/test_event_sink.py:1530: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_batch_append_repairs_tail_without_duplicate_inbox_rows
+1 failed, 74 deselected in 0.28s

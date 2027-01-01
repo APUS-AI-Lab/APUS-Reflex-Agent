@@ -16,7 +16,7 @@
 
 import { deriveEventMessage } from '@deepseek-ai/dsh-session'
 import type { SessionSeq, SurfaceEvent } from '@deepseek-ai/dsh-session'
-import type { ContentBlock, ImageBlock, Message } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ImageBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { estimateMessage, estimateStructuralBlock } from './estimate.ts'
 
 type FileAttachmentRef = Extract<ContentBlock, { type: 'file' }>['attachment']
@@ -69,8 +69,13 @@ function collectProjectedAttachments(
   return { imageTokens, fileTokens }
 }
 
-/** Build one priced node from a surface event's derived message. */
-function analyzeNode(seq: SessionSeq, message: Message | null): MeterSurfaceNode {
+/**
+ * Build one priced node from a surface event's derived message.
+ * @param seq - stable node identity used only for this pricing collection.
+ * @param message - exact model-visible message, or null for a non-message event.
+ * @returns the message's fixed heuristic and attachment occurrences.
+ */
+export function analyzeNode(seq: SessionSeq, message: RequestMessage | null): MeterSurfaceNode {
   if (message === null) {
     return {
       seq,

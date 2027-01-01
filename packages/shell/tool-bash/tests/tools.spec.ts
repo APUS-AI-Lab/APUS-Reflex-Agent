@@ -51,6 +51,14 @@ async function setup() {
   return ctx
 }
 
+describe('bash tool attribution', () => {
+  it('names its own package so execution evidence is not "unattributed"', async () => {
+    const ctx = await setup()
+    const tool = ctx.tools.get('bash')
+    expect(tool?.pluginOwner).toBe('@deepseek-ai/dsh-tool-bash')
+  })
+})
+
 /** Full harness: the generic job runtime + its controller, then the bash tool. */
 async function setupWithJobs() {
   const ctx = new Context()
@@ -244,6 +252,23 @@ function sandboxAgent(
 }
 
 describe('bash tool', () => {
+  it('names the agent its command runs for', async () => {
+    /** An executor outside this process needs this to pick the environment. */
+    const ctx = await setup()
+    const seen: Array<string | undefined> = []
+    const bash = ctx.shell as RecordingSandboxExecutor
+    const original = bash.resolve.bind(bash)
+    bash.resolve = (request) => {
+      seen.push(request.agentId)
+      return original(request)
+    }
+    const agent = await registerFakeAgent(ctx, 'case-7')
+
+    await call(ctx, 'bash', { command: 'echo hi', description: 'test command' }, agent)
+
+    expect(seen).toEqual(['case-7'])
+  })
+
   it('returns stdout for a successful command', async () => {
     const ctx = await setup()
     const result = await call(ctx, 'bash', { command: 'echo hello', description: 'test command' })

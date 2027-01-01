@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { MemoryId, MemoryRecordIndex, MemoryRecordStore } from '../src/index.ts'
-import { renderMemoryWorkingSet, retrieveMemoryWorkingSet } from '../src/retrieval.ts'
+import { budgetMemoryWorkingSetWithDrops, renderMemoryWorkingSet, retrieveMemoryWorkingSet } from '../src/retrieval.ts'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 
 function store(): MemoryRecordStore {
@@ -101,6 +101,76 @@ describe('Continuum retrieval working set', () => {
     expect(full.text.split('\n')).toHaveLength(3)
     const tiny = retrieveMemoryWorkingSet(records, { maxCandidates: 1, maxExcerptBytes: 100, maxTotalBytes: 100 }, 'projectquartz')
     expect(tiny.text).toBe('')
+  })
+
+  it('keeps default output byte-identical and only adds optional presentation within leftover bytes', () => {
+    const result = retrieveMemoryWorkingSet(store(), { maxCandidates: 4, maxExcerptBytes: 200, maxTotalBytes: 1000 }, 'migration office')
+    const original = budgetMemoryWorkingSetWithDrops(result.query, [...result.candidates].reverse(), result.bytes)
+    const withoutPresentation = budgetMemoryWorkingSetWithDrops(result.query, [...result.candidates].reverse(), result.bytes, new Map())
+    expect(withoutPresentation.workingSet.bytes).toBe(original.workingSet.bytes)
+    expect(withoutPresentation.workingSet.text).toBe(original.workingSet.text)
+    expect(withoutPresentation.dropped).toEqual(original.dropped)
+    expect(renderMemoryWorkingSet(result.query, result.candidates, new Map()).bytes).toBe(result.bytes)
+
+    const presentation = new Map([[MemoryId('migration'), 'role:user date:2026-01-02'], [MemoryId('office'), 'multibyte 迁移😀']])
+    const unannotated = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, 10_000)
+    const exact = unannotated.workingSet.bytes + Buffer.byteLength('role:user date:2026-01-02') + Buffer.byteLength('multibyte 迁移😀') + 2
+    const annotated = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, exact, presentation)
+    expect(annotated.dropped).toEqual([])
+    expect(annotated.workingSet.text).toContain('\nrole:user date:2026-01-02\n')
+    expect(annotated.workingSet.text).toContain('\nmultibyte 迁移😀\n')
+    expect(annotated.workingSet.bytes).toBe(exact)
+    expect(annotated.workingSet.candidates).toEqual(unannotated.workingSet.candidates)
+    const positions = annotated.workingSet.candidates.map(({ id, record, excerptStart, excerptEnd }) => [
+      id, record.revision, excerptStart, excerptEnd,
+    ])
+    expect(positions).toEqual(unannotated.workingSet.candidates.map(({ id, record, excerptStart, excerptEnd }) => [
+      id, record.revision, excerptStart, excerptEnd,
+    ]))
+
+    const tight = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, unannotated.workingSet.bytes, presentation)
+    expect(tight.workingSet.bytes).toBe(unannotated.workingSet.bytes)
+    expect(tight.workingSet.text).toBe(unannotated.workingSet.text)
+    expect(tight.dropped).toEqual([])
+  })
+
+  it('omits an optional presentation line whole when it does not fit and tries a later shorter line', () => {
+    const result = retrieveMemoryWorkingSet(store(), { maxCandidates: 4, maxExcerptBytes: 200, maxTotalBytes: 1000 }, 'migration office')
+    const base = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, 10_000).workingSet
+    const longLine = 'role:user date:2023-11-30 multibyte 迁移😀'
+    const shortLine = 'role:assistant date:2023-12-01'
+    const shortBudget = Buffer.byteLength(shortLine) + 1
+    const presentation = new Map([[MemoryId('migration'), longLine], [MemoryId('office'), shortLine]])
+    const partialRoom = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, base.bytes + shortBudget + 4, presentation)
+    expect(partialRoom.dropped).toEqual([])
+    expect(partialRoom.workingSet.candidates).toEqual(base.candidates)
+    expect(partialRoom.workingSet.text).not.toContain(longLine)
+    expect(partialRoom.workingSet.text).not.toContain('date:2023-11\n')
+    expect(partialRoom.workingSet.text).not.toContain('role:user')
+    expect(partialRoom.workingSet.text).toContain(`\n${shortLine}\n`)
+    expect(partialRoom.workingSet.bytes).toBe(base.bytes + shortBudget)
+    expect(partialRoom.workingSet.bytes).toBeLessThanOrEqual(base.bytes + shortBudget + 4)
+    expect(partialRoom.workingSet.bytes).toBe(Buffer.byteLength(partialRoom.workingSet.text))
+
+    const withOneByteLeft = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, base.bytes + 1, presentation)
+    expect(withOneByteLeft.workingSet.bytes).toBe(base.bytes)
+    expect(withOneByteLeft.workingSet.text).toBe(base.text)
+
+    const justUnderShort = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, base.bytes + shortBudget - 1, presentation)
+    expect(justUnderShort.workingSet.bytes).toBe(base.bytes)
+    expect(justUnderShort.workingSet.text).toBe(base.text)
+
+    const full = budgetMemoryWorkingSetWithDrops(
+      result.query, result.candidates, base.bytes + Buffer.byteLength(longLine) + Buffer.byteLength(shortLine) + 2, presentation,
+    )
+    expect(full.workingSet.text).toContain(`\n${longLine}\n`)
+    expect(full.workingSet.text).toContain(`\n${shortLine}\n`)
+    expect(full.workingSet.bytes).toBe(base.bytes + Buffer.byteLength(longLine) + Buffer.byteLength(shortLine) + 2)
+
+    const bothLong = budgetMemoryWorkingSetWithDrops(result.query, result.candidates, base.bytes + Buffer.byteLength(longLine) + 1 + 5, new Map([[MemoryId('migration'), longLine], [MemoryId('office'), longLine]]))
+    expect(bothLong.workingSet.text).not.toContain(`\n${longLine}\n${longLine}\n`)
+    expect(bothLong.workingSet.candidates).toEqual(base.candidates)
+    expect(bothLong.workingSet.bytes).toBe(base.bytes + Buffer.byteLength(longLine) + 1)
   })
 
   it('renders selected candidates with the same source and range metadata', () => {

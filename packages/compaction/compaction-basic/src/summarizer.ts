@@ -11,6 +11,11 @@ import type {
   ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+
+type SummaryRequestHandoff = (
+  compactionId: string, append: () => SessionEvent<'compaction/summary'>,
+) => SessionEvent<'compaction/summary'>
 
 interface SummaryConfig {
   readonly summarizationProvider: string
@@ -93,6 +98,8 @@ export type SummaryResult = {
   usage?: TokenUsage
 } & (
   | {
+    /** Optional transient association; it is never written to the Session log. */
+    requestHandoff?: SummaryRequestHandoff
     /** Complete provider output before the text-only summary projection. */
     rawOutput: ContentBlock[]
     /** Identifies exactly one call through this context's `ctx.llm.stream()`. */
@@ -160,7 +167,16 @@ export async function summarizeWithLlm(
     purpose: 'compaction',
     ...signal === undefined ? {} : { signal },
   }
-  for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
+  const monitor = ctx.get('sessionNativeMonitor') as {
+    captureSummaryRequest?(session: Session, request: Readonly<GenerateOptions>): SummaryRequestHandoff | undefined
+  } | undefined
+  let requestHandoff: SummaryRequestHandoff | undefined
+  let dispatchCount = 0
+  for await (const chunk of ctx.llm.stream(options, monitor?.captureSummaryRequest === undefined ? undefined : (request) => {
+    dispatchCount += 1
+    requestHandoff = dispatchCount === 1 && request.purpose === 'compaction' && request.sessionId === agent.session.id
+      ? monitor.captureSummaryRequest?.(agent.session, request) : undefined
+  })) assembler.push(chunk)
   const error = finishError(assembler.finish)
   if (error !== undefined) throw error
 
@@ -173,6 +189,7 @@ export async function summarizeWithLlm(
     summary,
     rawOutput,
     llmStreamCall: true,
+    ...(requestHandoff === undefined ? {} : { requestHandoff }),
     provider: options.provider,
     model: options.model,
     maxTokens: config.maxTokens,

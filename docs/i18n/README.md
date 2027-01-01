@@ -61,6 +61,7 @@ Generated English sources omit the language switcher that ordinary authored sour
 - [translation-prompt.md](translation-prompt.md) — the automated pipeline's prompt template; its body is machine-consumed verbatim, so a paired translation would change pipeline behavior.
 - [review-ownership/README.md](../../.github/review-ownership/README.md) — repository-internal approval policy maintained in English only.
 - Four inherited desktop package and PPT-template READMEs listed by exact path in the manifest retain their original language. The maintained `frontend/README.md`, new package READMEs, and integrated-product guides remain paired.
+- The 54 individually listed APUS research plans, evaluation records and investigation notes retain their original language as historical evidence. This exception does not apply to new files, deployment guides, product references or API documentation. Restore a full pair before maintaining an archived file as current guidance.
 - `.agents/notes/archived/` — frozen historical triplets. [`verify-archived-agent-notes`](../../scripts/verify-archived-agent-notes.ts) validates their completeness and content seals; translation maintenance must never rewrite them.
 
 **Universal requirement**: every current or future document in scope must merge as a complete bilingual pair. [scripts/translation-pairing.manifest.json](../../scripts/translation-pairing.manifest.json) contains only explicit exclusions; there is no per-file rollout list, date cutoff, or README-specific policy class.

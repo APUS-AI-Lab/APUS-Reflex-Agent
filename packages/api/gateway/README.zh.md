@@ -11,6 +11,8 @@ kind: "package-reference"
 
 为 Host 与 Client 两侧的 Cordis 环境提供 Typert RPC endpoint。Host 入口提供 `ctx.typertGateway`，`@deepseek-ai/dsh-api-gateway/client` 则提供 `ctx.remote`；两者使用同一份生成的 `InvocationDescriptor` 约定，并将业务选择交给 API Remotes。Connection 承载一元调用的请求关联、信任和响应 envelope，Gateway 则拥有多路复用的 Remote 流，每条流都在同一条逻辑流上携带从 Client 到 Host 的上行（uplink）。
 
+启用 Web 运行时桥后，主进程通过鉴权再将会话请求和订阅交给对应的工作进程。主进程转发状态更新，并把浏览器的答复送回发起请求的工作进程。工作进程断开时，主进程取消该进程尚未收到答复的请求。
+
 ## 目录
 
 - [Host 服务：`TypertGatewayService`（ctx key：`typertGateway`）](#host-service-typertgatewayservice-ctx-key-typertgateway)

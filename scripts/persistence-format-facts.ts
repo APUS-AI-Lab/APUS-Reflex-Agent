@@ -46,7 +46,8 @@ function formatIndex(formats: PersistenceFormats, language: Language): string {
     '|---|---|---|---|---|',
     ...formats.entries.map((entry) => {
       const source = entry.source === undefined ? language === 'en' ? 'Current checkout' : '当前工作树'
-        : 'tag' in entry.source ? `\`${entry.source.tag}\`` : `PR #${entry.source.pullRequest}`
+        : 'tag' in entry.source ? `\`${entry.source.tag}\`` : 'pullRequest' in entry.source ? `PR #${entry.source.pullRequest}`
+          : `${language === 'en' ? 'Archive' : '归档'} SHA-256: \`${entry.source.archiveSha256.slice(0, 12)}…\``
       const label = entry.version === formats.currentVersion ? language === 'en' ? 'Current catalog' : '当前目录' : `V${entry.version}`
       return `| ${entry.version} | ${source} | [${label}](${path(entry.document)}) | [JSON](${path(entry.schemaPath)}) | ${entry.inventory.roots.length} / ${entry.inventory.types.length} |`
     }),

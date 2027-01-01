@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/session/session-telemetry-autoeval/README.md
+/:
+  en: 26ed586003c199d3
+  zh: e383976839a4cc9f
+/deepseek-ai-dsh-session-telemetry-autoeval:
+  en: 1b1ee82c8dd4099e
+  zh: 66a5a1e60c21945b
+/deepseek-ai-dsh-session-telemetry-autoeval/summary:
+  en: 0317fa27fae857b1
+  zh: 7c3ef100178b27ee
+/deepseek-ai-dsh-session-telemetry-autoeval/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: bb83d3d282b286d8
+/deepseek-ai-dsh-session-telemetry-autoeval/use-this-package:
+  en: 3e59dc8af0fcd1b3
+  zh: ceeafd32f4a56fa7
+/deepseek-ai-dsh-session-telemetry-autoeval/understand-the-implementation:
+  en: 6b70ae9a0a4a47da
+  zh: 9759ab9908d23857
+/deepseek-ai-dsh-session-telemetry-autoeval/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-session-telemetry-autoeval/model-experience/capture-and-delivery:
+  en: 2d2f3fb498807138
+  zh: 324380b785a51fd9
+/deepseek-ai-dsh-session-telemetry-autoeval/model-experience/capture-and-delivery/what-the-model-sees:
+  en: 0f745170872d3782
+  zh: 9464807471c8c373
+/deepseek-ai-dsh-session-telemetry-autoeval/model-experience/capture-and-delivery/token-effect:
+  en: cfaf301142420fc0
+  zh: 2e93380c61e07843
+/deepseek-ai-dsh-session-telemetry-autoeval/model-experience/capture-and-delivery/kv-cache-effect:
+  en: cf263d26bf6005e8
+  zh: caf7019e646c28b2
+/deepseek-ai-dsh-session-telemetry-autoeval/known-limitations-and-deferred-work:
+  en: 179414f4901b99b9
+  zh: 08b2c2b62a67224d
+/deepseek-ai-dsh-session-telemetry-autoeval/known-limitations-and-deferred-work/dev-note:
+  en: b836f01bd0bceb4a
+  zh: ef9a4e8307838398

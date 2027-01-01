@@ -177,17 +177,21 @@
     },
     {
       "name": "history_read",
-      "description": "Read the original conversation that a compaction checkpoint replaced, one page at a time. Name the checkpoint, or the source event of a recalled memory to start at that message.",
+      "description": "Read original conversation one page at a time. Name a compaction checkpoint, or an authorized source event whether or not a checkpoint replaced it.",
       "parameters": {
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Optional authorized source Session; defaults to the current Session."
+          },
           "checkpoint": {
             "type": "integer",
             "description": "Checkpoint id from a checkpoint footer."
           },
           "event": {
             "type": "integer",
-            "description": "Source event seq of a recalled memory; reads the checkpoint that replaced it, from that message."
+            "description": "Source event seq to read; when a checkpoint replaced it, start at that message within the checkpoint."
           },
           "offset": {
             "type": "integer",
@@ -198,10 +202,14 @@
     },
     {
       "name": "history_search",
-      "description": "Find a literal, case-insensitive string in the original conversation behind every compaction checkpoint.",
+      "description": "Find a literal, case-insensitive string in readable messages from the current session log. Without a checkpoint, search all of them; with one, search only that checkpoint's originals.",
       "parameters": {
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Optional authorized source Session; defaults to the current Session."
+          },
           "query": {
             "type": "string",
             "description": "Exact text to find, such as an error, value, or path."

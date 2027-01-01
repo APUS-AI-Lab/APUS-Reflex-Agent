@@ -1,0 +1,145 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:monitor/run-intent",
+      "kind": "event",
+      "event": "monitor/run-intent",
+      "surface": false,
+      "digest": "dad4760534b1c2f48b33187be28c07eac5aea80879076ab3e10fbb224f809702",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 11,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 12,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 12,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 13,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "caseId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "evaluationId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "rootSessionId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "runId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "traceUserId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "triggerKind",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 10,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "union",
+            "types": [
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "condition"
+          },
+          {
+            "kind": "literal",
+            "value": "debug-replay"
+          },
+          {
+            "kind": "literal",
+            "value": "evaluation"
+          },
+          {
+            "kind": "literal",
+            "value": "manual"
+          },
+          {
+            "kind": "literal",
+            "value": "schedule"
+          },
+          {
+            "kind": "literal",
+            "value": "sdk"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "monitor/run-intent"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}

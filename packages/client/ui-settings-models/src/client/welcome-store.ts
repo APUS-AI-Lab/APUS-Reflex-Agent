@@ -1,7 +1,7 @@
 /**
  * Welcome-notice state derived from the welcome settings scope. The scope is
- * the transport: a loopback browser follows the durable Host section, while a
- * remote browser's memory-mode scope never answers and the acknowledgement
+ * the transport: a page whose settings reach the Host follows the durable
+ * section, while a memory-mode scope never answers and the acknowledgement
  * stays process-local here.
  */
 
@@ -52,7 +52,7 @@ export class WelcomeNoticeStore {
 
   /**
    * @param scope - the welcome settings namespace scope; its memory mode is
-   * what keeps a remote browser process-local.
+   * what keeps the acknowledgement process-local when settings are unavailable.
    */
   constructor(private readonly scope: ConfigForm<WelcomeSection>) {}
 

@@ -29,6 +29,12 @@ import { ComposerBlockRegistry } from './input/blocks.ts'
 import type { ComposerBlock } from './contract/composer-blocks.ts'
 import { InputHub } from './input/hub.ts'
 import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
+import type { TerminalBenchClient } from './contract/terminalbench.ts'
+import { getTerminalBenchStatus, getTerminalBenchVersion, submitTerminalBench } from './terminalbench/client.ts'
+import type { TerminalBenchTraceClient } from './contract/terminalbench-trace.ts'
+import {
+  cancelTerminalBenchTrace, getTerminalBenchTraceStatus, getTerminalBenchTraceVersions, submitTerminalBenchTrace,
+} from './terminalbench/trace-client.ts'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
@@ -164,6 +170,41 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   )
 
   ctx.effect(() => () => { submissionPolicy.dispose() })
+
+  const terminalBenchVersion = createSnapshotStore<string | undefined>(undefined)
+  const terminalBench: TerminalBenchClient = {
+    submit: submitTerminalBench,
+    status: getTerminalBenchStatus,
+    open: (id) => { workspaceNavigation.openSession(id) },
+  }
+  ctx.effect(() => {
+    if (typeof window === 'undefined' || !/^https?:$/.test(window.location.protocol)) return () => {}
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
+    void getTerminalBenchVersion(signal).then(
+      (version) => { if (!signal.aborted) terminalBenchVersion.set(version) },
+      (_error: unknown) => {}, // An unreachable optional evaluation service does not affect chat.
+    )
+    return () => { controller.abort() }
+  }, 'ui-conversation: TerminalBench availability')
+
+  const terminalBenchTraceVersions = createSnapshotStore<readonly string[]>([])
+  const terminalBenchTrace: TerminalBenchTraceClient = {
+    submit: submitTerminalBenchTrace,
+    status: getTerminalBenchTraceStatus,
+    cancel: cancelTerminalBenchTrace,
+    open: (id) => { workspaceNavigation.openSession(id) },
+  }
+  ctx.effect(() => {
+    if (typeof window === 'undefined' || !/^https?:$/.test(window.location.protocol)) return () => {}
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
+    void getTerminalBenchTraceVersions(signal).then(
+      (versions) => { if (!signal.aborted) terminalBenchTraceVersions.set(versions) },
+      (_error: unknown) => {}, // The optional free-execution service never blocks ordinary chat.
+    )
+    return () => { controller.abort() }
+  }, 'ui-conversation: TerminalBench trace availability')
 
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item',
@@ -440,7 +481,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           retryFileUpload: undefined,
           toggleCommandMenu: undefined,
           stop: undefined,
+          terminalBench,
+          terminalBenchTrace,
           hooks: {
+            terminalBenchVersion,
+            terminalBenchTraceVersions,
             stopShortcut,
             busyEnter: submissionPolicy.busyEnter,
             fileUploads: ABSENT_FILE_UPLOADS,
@@ -516,7 +561,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             })
           },
         stop: () => { stop(sessionId) },
+        terminalBench,
+        terminalBenchTrace,
         hooks: {
+          terminalBenchVersion,
+          terminalBenchTraceVersions,
           stopShortcut,
           busyEnter: submissionPolicy.busyEnter,
           fileUploads: conversation.fileUploads,

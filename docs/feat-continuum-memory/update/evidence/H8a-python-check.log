@@ -1,0 +1,62 @@
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..F..................................................................... [ 32%]
+........................................................................ [ 65%]
+........................................................................ [ 97%]
+.....                                                                    [100%]
+=================================== FAILURES ===================================
+__ test_native_monitor_capability_moves_reporting_and_passes_the_run_context ___
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1435/test_native_monitor_capability0')
+
+    def test_native_monitor_capability_moves_reporting_and_passes_the_run_context(tmp_path: Path) -> None:
+        class _NativeHarness(_FakeHarness):
+            def __init__(self) -> None:
+                super().__init__()
+                self.monitor_contexts: list[object] = []
+    
+            @property
+            def capabilities(self) -> list[str]:
+                return ["session-monitor-v1"]
+    
+            def run(self, instruction: str, **kwargs: object):
+                self.monitor_contexts.append(kwargs.get("monitor_context"))
+                return super().run(instruction, **{k: v for k, v in kwargs.items() if k != "monitor_context"})
+    
+        harness = _NativeHarness()
+        harness.gate.set()
+        delivered: list[object] = []
+    
+        class _Sink:
+            def post(self, url: str, payload: object, timeout: float) -> None:
+                delivered.append(payload)
+    
+        service = HarnessService(
+            DeepSeekHarnessConfig(dsh_home=str(tmp_path)),
+            harness_factory=lambda _config: harness,
+            event_callback=_Sink(),
+        )
+        try:
+            run_id = service.start_run({
+                "instruction": "ordinary task", "event_url": "http://monitor.invalid/v1/events",
+                "run_user": "eval-native",
+            })
+            _wait_for(lambda: bool(harness.monitor_contexts), "the monitored prompt")
+            context = harness.monitor_contexts[0]
+>           assert context == {
+                "version": 1, "runId": run_id, "rootSessionId": harness.prompts[0][1],
+                "triggerKind": "sdk", "traceUserId": context["traceUserId"],
+            }
+E           AssertionError: assert {'version': 1...': 'sdk', ...} == {'version': 1...': 'sdk', ...}
+E             
+E             Omitting 5 identical items, use -vv to show
+E             Left contains 3 more items:
+E             {'harness': 'APUS', 'runUser': 'eval-native', 'traceUserIdSource': 'hour-only'}
+E             Use -v to get more diff
+
+python/sdk/tests/test_service.py:233: AssertionError
+=========================== short test summary info ============================
+FAILED python/sdk/tests/test_service.py::test_native_monitor_capability_moves_reporting_and_passes_the_run_context
+1 failed, 220 passed in 44.32s

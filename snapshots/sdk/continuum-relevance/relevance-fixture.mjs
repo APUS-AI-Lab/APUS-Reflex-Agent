@@ -37,7 +37,9 @@ export async function apply(ctx) {
       assert.deepEqual(wire, recordedBody)
       assert.deepEqual(Object.keys(wire.questions), ['m0', 'm1'])
       assert.ok(Object.values(wire.questions).every(question => question.type === 'noul'))
+      assert.equal(prepared.data.evaluation.policy.selection, 'threshold')
       assert.deepEqual(prepared.data.baselineIds, ['a', 'b'])
+      assert.deepEqual(prepared.data.selectedIds, [])
       requests += 1
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answer))
     })().catch(error => {
@@ -77,10 +79,10 @@ export async function apply(ctx) {
       assert.deepEqual(failures, [])
       assert.equal(requests, 1, JSON.stringify(session?.snapshotEvents().filter(event => event.type.startsWith('continuum/'))))
       const memory = options.messages.findLast(message => message.source?.kind === 'continuum-memory')
-      assert.deepEqual(memory?.source.recordIds, ['b', 'a'])
+      assert.deepEqual(memory?.source.recordIds, ['b'])
       const text = memory.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-      assert.ok(text.indexOf('Release date is Friday.') < text.indexOf('Release PIN is 7319.'))
-      assert.ok(text.includes('Release PIN is 7319.') && text.includes('Release date is Friday.'))
+      assert.ok(text.includes('Release date is Friday.'))
+      assert.ok(!text.includes('Release PIN is 7319.'))
       assert.ok(Buffer.byteLength(text) <= 2048)
       const receipts = session.snapshotEvents().filter(event => event.type === 'continuum/memory-decision')
       assert.deepEqual(receipts.map(event => event.data.evaluation.phase), ['prepared', 'settled'])
@@ -88,7 +90,8 @@ export async function apply(ctx) {
       assert.equal(settled.data.evaluation.preparedSeq, prepared.seq)
       assert.deepEqual(settled.data.evaluation.request, prepared.data.evaluation.request)
       assert.deepEqual(settled.data.evaluation.response, answer)
-      assert.deepEqual(settled.data.selectedIds, ['b', 'a'])
+      assert.equal(settled.data.evaluation.policy.selection, 'threshold')
+      assert.deepEqual(settled.data.selectedIds, ['b'])
       assert.deepEqual(settled.data.evaluation.unscoredIds, [])
       assert.equal(settled.data.outcome, 'jev')
     }

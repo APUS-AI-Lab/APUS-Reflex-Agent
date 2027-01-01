@@ -69,6 +69,41 @@ describe('automation-only ACP bridge', () => {
     expect(noStore.agentCapabilities?.promptCapabilities?.image).toBe(false)
   })
 
+  it('registers one manual monitor run before an ACP prompt and lets its real turn settle it', async () => {
+    harness = await makeBridgeHarness({ script: [textResponse('hello there')] })
+    const begin = vi.fn()
+    const bindReplayTurn = vi.fn()
+    const finish = vi.fn()
+    harness.ctx.provide('sessionNativeMonitor', {
+      async trackTurn(_session: unknown, identity: unknown, messageId: string) {
+        expect(identity).toMatchObject({ triggerKind: 'manual', runId: messageId })
+        expect(begin).not.toHaveBeenCalled()
+        begin()
+      },
+      bindReplayTurn,
+      finish,
+    })
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const { sessionId } = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    await expect(harness.client.prompt({
+      sessionId, prompt: [{ type: 'text', text: 'report this' }],
+    })).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(begin).toHaveBeenCalledOnce()
+    expect(bindReplayTurn).not.toHaveBeenCalled()
+    expect(finish).not.toHaveBeenCalled()
+  })
+
+  it('reports failed ACP registration without delivering the current prompt', async () => {
+    harness = await makeBridgeHarness({ script: [textResponse('must not appear')] })
+    harness.ctx.provide('sessionNativeMonitor', {
+      async trackTurn() { throw new Error('monitor registration refused') },
+    })
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const { sessionId } = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'report this' }] })).rejects.toBeDefined()
+    expect(harness.updates.some(update => update.sessionUpdate === 'agent_message_chunk')).toBe(false)
+  })
+
   it('negotiates an unsupported version and accepts the required no-op authentication call', async () => {
     harness = await makeBridgeHarness()
     const response = await harness.client.initialize({ protocolVersion: 0, clientCapabilities: {} })

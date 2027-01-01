@@ -1,0 +1,36 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/context/continuum/tests/live-config.spec.ts (18 tests | 1 failed | 15 skipped) 189ms
+   × blocks the first model request when a Loader profile requires an unmounted selector 97ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/context/continuum/tests/live-config.spec.ts > blocks the first model request when a Loader profile requires an unmounted selector
+AssertionError: expected [ { provider: 'recording', …(5) } ] to have a length of +0 but got 1
+
+- Expected
++ Received
+
+- 0
++ 1
+
+ ❯ packages/context/continuum/tests/live-config.spec.ts:95:28
+     93|   agent.followup(user('When does the migration start?'))
+     94|   await agent.whenIdle()
+     95|   expect(adapter.requests).toHaveLength(0)
+       |                            ^
+     96|   expect(agent.session.snapshotEvents().findLast(event => event.type =…
+     97|     .toMatchObject({ outcome: 'failed', reason: 'selector-required' })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed | 15 skipped (18)
+   Start at  15:31:59
+   Duration  2.00s (transform 1.32s, setup 263ms, import 1.41s, tests 189ms, environment 0ms)
+

@@ -132,6 +132,12 @@ export interface ResumeAgentOptions {
   /** Optional creation-only cancellation signal for persistence load/setup; detached before return. */
   readonly signal?: AbortSignal
   /**
+   * A trusted recovery owner may validate the stored tail under the write claim and
+   * retain an open turn that it will finish itself. Returning false or omitting this
+   * callback keeps the factory's ordinary interrupted-turn repair.
+   */
+  readonly ownsOpenTurn?: (events: readonly SessionEvent[]) => boolean
+  /**
    * Resume-time composition of the agent's fresh scoped world. Persistence is
    * loaded first; the factory then mints `agentCtx` and awaits setup while the
    * reconstructed session and agent remain unpublished. The callback has the

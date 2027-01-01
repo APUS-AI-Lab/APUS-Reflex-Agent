@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "taxonomyVersion": "library-top-level-interface-children-3",
+  "source": {
+    "name": "分类法关键词树.zh-CN.json",
+    "sha256": "4603bb9335794f6bb7113a15a027f315c0d4e2657fba05eeaccbb0aaf41d9f7b",
+    "importVersion": 1,
+    "extensionBasis": "Generic application interface roles, states and properties; generic interaction workflows. No benchmark excerpts."
+  },
+  "nodes": [
+    {
+      "id": "library:philosophy-religion",
+      "label": "哲学与宗教",
+      "description": "philosophy, ethics, beliefs, and religion",
+      "path": [
+        "哲学与宗教"
+      ]
+    },
+    {
+      "id": "library:social-sciences",
+      "label": "社会科学",
+      "description": "society, communities, social relationships, and social research",
+      "path": [
+        "社会科学"
+      ]
+    },
+    {
+      "id": "library:politics-law",
+      "label": "政治与法律",
+      "description": "government, politics, law, and legal institutions",
+      "path": [
+        "政治与法律"
+      ]
+    },
+    {
+      "id": "library:economics-management",
+      "label": "经济与管理",
+      "description": "economics, business management, budgets, and trade",
+      "path": [
+        "经济与管理"
+      ]
+    },
+    {
+      "id": "library:military",
+      "label": "军事",
+      "description": "military history, institutions, and defense",
+      "path": [
+        "军事"
+      ]
+    },
+    {
+      "id": "library:education-sports",
+      "label": "文化教育体育",
+      "description": "education, teaching, sports, and cultural activities",
+      "path": [
+        "文化教育体育"
+      ]
+    },
+    {
+      "id": "library:language",
+      "label": "符号与表达",
+      "description": "languages, linguistics, translation, and language learning",
+      "path": [
+        "符号与表达"
+      ]
+    },
+    {
+      "id": "library:literature",
+      "label": "文学",
+      "description": "literary writing, fiction, poetry, and criticism",
+      "path": [
+        "文学"
+      ]
+    },
+    {
+      "id": "library:arts",
+      "label": "审美与创造",
+      "description": "music, visual arts, performance, and design",
+      "path": [
+        "审美与创造"
+      ]
+    },
+    {
+      "id": "library:history-geography",
+      "label": "历史与地理",
+      "description": "history, geography, places, and historical events",
+      "path": [
+        "历史与地理"
+      ]
+    },
+    {
+      "id": "library:natural-sciences",
+      "label": "自然科学",
+      "description": "general natural science, physics, and chemistry",
+      "path": [
+        "自然科学"
+      ]
+    },
+    {
+      "id": "library:mathematics",
+      "label": "数学",
+      "description": "mathematics, statistics, and formal reasoning",
+      "path": [
+        "数学"
+      ]
+    },
+    {
+      "id": "library:astronomy-earth",
+      "label": "天文学与地球科学",
+      "description": "astronomy, geology, climate, and earth sciences",
+      "path": [
+        "天文学与地球科学"
+      ]
+    },
+    {
+      "id": "library:biology",
+      "label": "生物科学",
+      "description": "biology, ecology, and living organisms",
+      "path": [
+        "生物科学"
+      ]
+    },
+    {
+      "id": "library:medicine-health",
+      "label": "医药卫生",
+      "description": "medicine, personal health, treatment, and public health",
+      "path": [
+        "医药卫生"
+      ]
+    },
+    {
+      "id": "library:agriculture-forestry",
+      "label": "农业与林业",
+      "description": "agriculture, cultivation, and forestry",
+      "path": [
+        "农业与林业"
+      ]
+    },
+    {
+      "id": "library:engineering",
+      "label": "工程技术",
+      "description": "engineering, construction, manufacturing, and applied technology",
+      "path": [
+        "工程技术"
+      ]
+    },
+    {
+      "id": "library:computing-information",
+      "label": "计算机与信息技术",
+      "description": "computing, software, databases, information systems, and networking, including verified software requirements, reproduced defects, supported root causes, code changes, and test results",
+      "path": [
+        "计算机与信息技术"
+      ]
+    },
+    {
+      "id": "library:transport",
+      "label": "交通运输",
+      "description": "transportation, vehicles, transit, and logistics",
+      "path": [
+        "交通运输"
+      ]
+    },
+    {
+      "id": "library:aerospace",
+      "label": "航空航天",
+      "description": "aviation, spaceflight, and aerospace engineering",
+      "path": [
+        "航空航天"
+      ]
+    },
+    {
+      "id": "library:environment-safety",
+      "label": "环境与安全",
+      "description": "environmental protection, hazards, and safety",
+      "path": [
+        "环境与安全"
+      ]
+    },
+    {
+      "id": "library:home-life",
+      "label": "生活与家政",
+      "description": "daily life, household activities, cooking, and practical personal routines",
+      "path": [
+        "生活与家政"
+      ]
+    },
+    {
+      "id": "library:reference",
+      "label": "综合性图书与参考工具",
+      "description": "reference works, encyclopedias, bibliographies, and general information tools",
+      "path": [
+        "综合性图书与参考工具"
+      ]
+    },
+    {
+      "id": "library:interface-properties",
+      "label": "界面状态与字段",
+      "description": "application interface state: visible fields, labels, grid values, selectable controls, checkboxes, enabled or read-only properties, and available options",
+      "evidenceFocus": "interface-properties",
+      "parentId": "library:computing-information",
+      "path": [
+        "计算机与信息技术",
+        "界面状态与字段"
+      ]
+    },
+    {
+      "id": "library:interaction-workflow",
+      "label": "交互流程与操作结果",
+      "description": "interaction workflows and outcomes: task steps, navigation paths, required actions, transitions, and results of operating an application",
+      "parentId": "library:computing-information",
+      "path": [
+        "计算机与信息技术",
+        "交互流程与操作结果"
+      ]
+    }
+  ],
+  "activeTagIds": [
+    "library:philosophy-religion",
+    "library:social-sciences",
+    "library:politics-law",
+    "library:economics-management",
+    "library:military",
+    "library:education-sports",
+    "library:language",
+    "library:literature",
+    "library:arts",
+    "library:history-geography",
+    "library:natural-sciences",
+    "library:mathematics",
+    "library:astronomy-earth",
+    "library:biology",
+    "library:medicine-health",
+    "library:agriculture-forestry",
+    "library:engineering",
+    "library:computing-information",
+    "library:transport",
+    "library:aerospace",
+    "library:environment-safety",
+    "library:home-life",
+    "library:reference",
+    "library:interface-properties",
+    "library:interaction-workflow"
+  ],
+  "evidencePolicy": "user-and-task"
+}

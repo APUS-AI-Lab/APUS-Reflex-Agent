@@ -446,6 +446,30 @@ describe('normalizeSessionLog', () => {
     expect(out).toContain('"decision":"block"') // the decision is the behavior — kept
   })
 
+  it('zeroes continuum audit startedAt/endedAt at any nesting depth but keeps semantics', () => {
+    const ev = JSON.stringify({
+      type: 'continuum/memory-recall-decision', seq: 9, time: 4,
+      data: {
+        outcome: 'skipped', queryFacts: { status: 'resolved', startedAt: 1795982942762, endedAt: 1795982942762 },
+        nested: [{ startedAt: 5, endedAt: 6, kept: 'a' }],
+        unrelated: { durationMs: 37 },
+      },
+    })
+    const out = normalizeSessionLog(`${header({})}\n${ev}\n`, ctx)
+    expect(out).toContain('"startedAt":0')
+    expect(out).toContain('"endedAt":0')
+    expect(out).not.toContain('1795982942762')
+    expect(out).toContain('"kept":"a"')
+    expect(out).toContain('"durationMs":37')
+  })
+
+  it('leaves a non-continuum event startedAt untouched', () => {
+    const ev = JSON.stringify({ type: 'tool/result', seq: 3, time: 8, data: { startedAt: 42, endedAt: 43 } })
+    const out = normalizeSessionLog(`${header({})}\n${ev}\n`, ctx)
+    expect(out).toContain('"startedAt":42')
+    expect(out).toContain('"endedAt":43')
+  })
+
   it('preserves a packed chunk row\'s sequence, zeroes time, and zeroes volatile dt gaps', () => {
     const row = JSON.stringify({
       type: 'text-chunks', seq0: 7, time0: 999,

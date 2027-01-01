@@ -6,7 +6,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isAgentLoopRequest, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'
-import { foldRequestHeader } from '@deepseek-ai/dsh-session'
+import { foldRequestHeader, type Session, type SessionSeq } from '@deepseek-ai/dsh-session'
+
+function canRestoreWork(value: unknown): value is {
+  restoreWorkInput(session: Session, prefix: SessionSeq): import('@deepseek-ai/dsh-llm').Message[]
+} {
+  return typeof value === 'object' && value !== null && 'restoreWorkInput' in value && typeof value.restoreWorkInput === 'function'
+}
 
 const PACKAGE_NAME = '@deepseek-ai/dsh-agent-loop'
 
@@ -37,7 +43,14 @@ const install: InvariantInstaller = Object.assign((ctx: Context, fail: Invariant
     if (header === undefined) {
       return fail('a loop-built request with no request/header event in its session log')
     }
-    const expected = session.deriveMessages()
+    const last = events.findLast(e => e.type === 'step/start' || Object.is(e.type, 'continuum/history-projection'))
+    let expected = session.deriveMessages()
+    const data: unknown = last?.data
+    if (last && data && typeof data === 'object' && 'workInput' in data) {
+      const history: unknown = ctx.get('requestHistory')
+      if (!canRestoreWork(history)) return fail('a work input must have a durable request reader')
+      expected = history.restoreWorkInput(session, last.seq)
+    }
     if (JSON.stringify(options.messages) !== JSON.stringify(expected)) {
       fail(`llm request for session "${String(session.id)}" diverges from the dispatch-time durable derivation (log-reconstruction desync)`)
     }

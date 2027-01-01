@@ -45,6 +45,8 @@ interface SessionTelemetryRecord {
    * body is intentionally NOT duplicated here.
    */
   attributes: Record<string, string | number>
+  /** Optional native ledger markers required to reconstruct the source event. */
+  ledgerEnvelope?: Pick<SessionEvent, 'surfaceOp' | 'sourceEventSeqs' | 'ignorable'>
   /**
    * The complete payload: a deep copy of the session event's `data` for
    * ledger records (JSON-serializable by `Session.append`'s own
@@ -148,6 +150,62 @@ Every record passes the `session-telemetry/record` [waterfall](../cordis-primer.
 ## Cordis API
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxsessionruncontext--sessionruncontextregistry"></a>
+
+### `ctx.sessionRunContext` — `SessionRunContextRegistry`
+
+Run identities assigned by native trigger entries, keyed by the Session they are about to deliver into. A registered context lasts until the entry withdraws it; records captured in between carry it, so a reader attributes them to the entry that actually delivered the work rather than to prompt text.
+
+```ts cordis-catalog
+/**
+ * Assign the run identity covering one Session's delivery.
+ * @param session - Session the entry is about to deliver into.
+ * @param context - run identity and the entry that produced it.
+ * @returns a disposer that withdraws the assignment.
+ */
+assign(session: Session, context: SessionRunContext): () => void
+
+/**
+ * Read the run identity covering this Session's next records.
+ * @param session - Session whose ledger record is being captured.
+ * @returns the assigned context, or undefined outside any run.
+ */
+of(session: Session): SessionRunContext | undefined
+
+/**
+ * Bind a new descendant to the run its parent owned at creation.
+ * @param session - the newly created child Session.
+ * @param parent - the live Session named by its durable header.
+ */
+inherit(session: Session, parent: Session): void
+
+/**
+ * Mark one synchronous history-source append without marking its asynchronous derived work.
+ * @param session - the Session receiving the original historical event.
+ * @param append - one original event append.
+ * @returns the value returned by the append.
+ */
+withReplaySource<T>(session: Session, append: () => T): T
+
+/**
+ * Check whether the current append is inside the replay source writer.
+ * @param session - owner of the event currently being captured.
+ * @returns whether its source append is marked as historical.
+ */
+isReplaySource(session: Session): boolean
+
+/**
+ * Read the root of the Session's assigned run.
+ * @param session - Session carrying the run binding.
+ * @returns the assigned root Session identifier, when recorded.
+ */
+rootOf(session: Session): string | undefined
+```
+
+Types: [Session](session.md)
+
+Source: [`packages/session/session-telemetry/src/coordinator.ts`](../../packages/session/session-telemetry/src/coordinator.ts)
 
 <a id="ctxsessiontelemetry--sessiontelemetrybackend-abstract-seam"></a>
 

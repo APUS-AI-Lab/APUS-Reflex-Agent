@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   existsSync,
@@ -9,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { digestArtifactFiles } from './artifact-digest.ts'
 
 /** Prefix reserved for build-time values that may be embedded in browser artifacts. */
 const CLIENT_BUILD_ENV_PREFIX = 'DSH_CLIENT_'
@@ -370,15 +370,7 @@ function clientArtifactDigest(root: string): ClientArtifactDigest {
     .sort()
   if (paths.length === 0) throw new Error('complete client build produced no Vite or dynamic client artifacts')
 
-  const digest = createHash('sha256')
-  for (const path of paths) {
-    const content = readFileSync(resolve(root, path))
-    digest.update(`${Buffer.byteLength(path)}:`)
-    digest.update(path)
-    digest.update(`${content.byteLength}:`)
-    digest.update(content)
-  }
-  return { fileCount: paths.length, sha256: digest.digest('hex') }
+  return digestArtifactFiles(root, paths)
 }
 
 /** Parse and validate the persisted record before any consumer trusts it. */

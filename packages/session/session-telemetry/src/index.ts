@@ -15,10 +15,25 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionRunContextRegistry } from './coordinator.ts'
+
+/**
+ * Identity a native trigger entry assigns to the work it is about to deliver.
+ * Lives beside the capture side because ledger records read it synchronously.
+ */
+export interface SessionRunContext {
+  /** Stable run identity for every record this delivery produces. */
+  readonly runId: string
+  /** The entry that produced it; never inferred from prompt text. */
+  readonly triggerKind: 'manual' | 'sdk' | 'schedule' | 'condition' | 'evaluation' | 'debug-replay'
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionTelemetry: SessionTelemetryBackend
+    /** Run identity assigned to a Session's next delivery; see {@link SessionRunContext}. */
+    sessionRunContext: SessionRunContextRegistry
   }
 
   interface Events {
@@ -78,6 +93,8 @@ export interface SessionTelemetryRecord {
    * body is intentionally NOT duplicated here.
    */
   attributes: Record<string, string | number>
+  /** Optional native ledger markers required to reconstruct the source event. */
+  ledgerEnvelope?: Pick<SessionEvent, 'surfaceOp' | 'sourceEventSeqs' | 'ignorable'>
   /**
    * The complete payload: a deep copy of the session event's `data` for
    * ledger records (JSON-serializable by `Session.append`'s own
@@ -168,4 +185,4 @@ export abstract class SessionTelemetryBackend extends Service implements Session
   abstract shutdown(): Promise<void>
 }
 
-export { SessionTelemetryCoordinator, type SessionTelemetryCapture, type SessionTelemetryCaptureOptions } from './coordinator.ts'
+export { SessionTelemetryCoordinator, SessionRunContextRegistry, type SessionTelemetryCapture, type SessionTelemetryCaptureOptions } from './coordinator.ts'

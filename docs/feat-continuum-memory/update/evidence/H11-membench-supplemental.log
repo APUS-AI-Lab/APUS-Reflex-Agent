@@ -1,0 +1,1414 @@
+非锁定版本的补充诊断：tiktoken 0.14.0
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-events-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f554196cb30>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1506/test_membench_real_http_chain_0')
+result_first = False, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        source = tmp_path / "participation.json"
+        content = json.dumps(raw).encode()
+        source.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(tmp_path))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            scored = submit_response_jobs(
+                "membench", [{"question_id": "membench:0"}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+            evaluation_id = scored.evaluation_id
+            job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+>               pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+E               Failed: HTTP chain did not settle: hub={'accuracy': 0.0, 'benchmark': 'membench', 'cases': [{'case_id': 'membench:0', 'missing': True, 'reason': 'TimeoutError: 等待 Harness 结果回调超时', 'resolved': False, 'reward': None, 'scorer': {}, 'trace_id': None}], 'complete': True, 'dataset_version': 'v1', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'pending_cases': [], 'pending_scores': [], 'score_receipts': {}}; job={'case_id': 'membench:0', 'request_id': '6a871b1065e7466bafee9cb400247ccb', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'session_id': 'session-6a871b1065e7466bafee9cb400247ccb', 'run_user': 'eval-integration', 'benchmark': 'membench', 'target': 'APUS', 'expected_case_ids': ['membench:0'], 'dataset_version': 'v1', 'dataset_sha256': '801fbd522b9cf223e4eb5c02183ebb9ea96cbb553822c79c9da1ed01aabd0d72', 'question_type': 'participation', 'trace_user_id': 'eval-integration', 'dataset_key': 'official', 'job_id': '3945c8bedb72478b899892c3887eb5d6', 'status': 'failed', 'request_digest': 'd6b802b57c023dc84c579c292acfd72d65bd237ba4d3ee111c39e85d4ecdff19', 'harness_run_id': 'run-1', 'acceptance': 'recovered-new', 'accepted_at': 6175224.195585542, 'judge_state': 'pending', 'error': 'TimeoutError: 等待 Harness 结果回调超时', 'failure_kind': 'harness-failed', 'callback_status': 'confirmed', 'callback_attempts': 1, 'callback_error_attempts': 0, 'callback_next_retry': None, 'callback_channel': 'current', 'callback_error': None}
+
+tests/benchmarks/test_response_integration.py:388: Failed
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "[31m[1mPOST /v1/events HTTP/1.1[0m" 409 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:31] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:32] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:33] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:34] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:35] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "POST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:36] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:37] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:38] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:39] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+_ test_membench_real_http_chain_confirms_the_official_score[APUS-result-first] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f554196cad0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1506/test_membench_real_http_chain_1')
+result_first = True, target = 'APUS'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        source = tmp_path / "participation.json"
+        content = json.dumps(raw).encode()
+        source.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(tmp_path))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            scored = submit_response_jobs(
+                "membench", [{"question_id": "membench:0"}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+            evaluation_id = scored.evaluation_id
+            job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+>               pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+E               Failed: HTTP chain did not settle: hub={'accuracy': None, 'benchmark': 'membench', 'cases': [{'case_id': 'membench:0', 'missing': False, 'reason': 'official_response_score', 'resolved': True, 'reward': 1.0, 'scorer': {'entrypoint': 'benchmark.env.Membenenv.MemBenchEnv.step', 'source_commit': 'f66d8d1028d3f68627d00f77a967b93fbb8694b6', 'source_sha256': 'b2b7676842003175f000812663697f8630007160b2d2848901e5c9802bd5fbe9'}, 'trace_id': None}], 'complete': False, 'dataset_version': 'v1', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'pending_cases': [], 'pending_scores': ['membench:0'], 'score_receipts': {'membench:0': {'error': '等待对应轨迹到达', 'revision': '5e4735094f9f3ac7c693b6cd75ba55fcb1ccdad9dac1113bd2b459c570dfe9e7', 'score_id': '616dfe72325150da805900eeabd46246', 'status': 'pending', 'timestamp': '2026-12-13T01:16:40.655278+00:00'}}}; job={'case_id': 'membench:0', 'request_id': '7c54ee8cf3f0422fbbfee301d734cec5', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'session_id': 'session-7c54ee8cf3f0422fbbfee301d734cec5', 'run_user': 'eval-integration', 'benchmark': 'membench', 'target': 'APUS', 'expected_case_ids': ['membench:0'], 'dataset_version': 'v1', 'dataset_sha256': '801fbd522b9cf223e4eb5c02183ebb9ea96cbb553822c79c9da1ed01aabd0d72', 'question_type': 'participation', 'trace_user_id': 'eval-integration', 'dataset_key': 'official', 'job_id': '91fcdc04b6ce404cb777c9d6bd89b111', 'status': 'completed', 'request_digest': '32b89066c7c24a48debae52560035f817531ee6e2d8bef03b39f151fa926c879', 'harness_run_id': 'run-1', 'acceptance': 'recovered-new', 'accepted_at': 6175233.35008101, 'judge_state': 'pending', 'backend_result': {'protocol_version': '2.0', 'run_id': 'run-1', 'request_id': '7c54ee8cf3f0422fbbfee301d734cec5', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'case_id': 'membench:0', 'session_id': 'session-7c54ee8cf3f0422fbbfee301d734cec5', 'status': 'succeeded', 'result': {'final_response': 'A', 'finish_reason': 'completed'}}, 'result': {'answer': 'A', 'score': 1.0, 'scorer': {'entrypoint': 'benchmark.env.Membenenv.MemBenchEnv.step', 'source_commit': 'f66d8d1028d3f68627d00f77a967b93fbb8694b6', 'source_sha256': 'b2b7676842003175f000812663697f8630007160b2d2848901e5c9802bd5fbe9'}, 'harness_run_id': 'run-1'}, 'callback_status': 'pending', 'callback_attempts': 10, 'callback_error_attempts': 0, 'callback_next_retry': 1797124611.050175, 'callback_channel': 'current', 'callback_error': None}
+
+tests/benchmarks/test_response_integration.py:388: Failed
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[31m[1mPOST /v1/events HTTP/1.1[0m" 409 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:40] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:41] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:42] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:43] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:44] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:45] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:46] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:47] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:48] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-events-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f554196cdd0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1506/test_membench_real_http_chain_2')
+result_first = False, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        source = tmp_path / "participation.json"
+        content = json.dumps(raw).encode()
+        source.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(tmp_path))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            scored = submit_response_jobs(
+                "membench", [{"question_id": "membench:0"}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+            evaluation_id = scored.evaluation_id
+            job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+>               pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+E               Failed: HTTP chain did not settle: hub={'accuracy': 0.0, 'benchmark': 'membench', 'cases': [{'case_id': 'membench:0', 'missing': True, 'reason': 'TimeoutError: 等待 Harness 结果回调超时', 'resolved': False, 'reward': None, 'scorer': {}, 'trace_id': None}], 'complete': True, 'dataset_version': 'v1', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'pending_cases': [], 'pending_scores': [], 'score_receipts': {}}; job={'case_id': 'membench:0', 'request_id': 'f186e718dabd49d4887b3f8f1892f89d', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'session_id': 'session-f186e718dabd49d4887b3f8f1892f89d', 'run_user': 'eval-integration', 'benchmark': 'membench', 'target': 'DSH', 'expected_case_ids': ['membench:0'], 'dataset_version': 'v1', 'dataset_sha256': '801fbd522b9cf223e4eb5c02183ebb9ea96cbb553822c79c9da1ed01aabd0d72', 'question_type': 'participation', 'trace_user_id': 'eval-integration', 'dataset_key': 'official', 'job_id': '4192be9b9dc541d9883feef13a79800a', 'status': 'failed', 'request_digest': '5d6ee2e59e22731639eb58058f03d7d9990ab7ff1a1e07fb3cc4d009296ead34', 'harness_run_id': 'run-1', 'acceptance': 'recovered-new', 'accepted_at': 6175242.464716526, 'judge_state': 'pending', 'error': 'TimeoutError: 等待 Harness 结果回调超时', 'failure_kind': 'harness-failed', 'callback_status': 'confirmed', 'callback_attempts': 1, 'callback_error_attempts': 0, 'callback_next_retry': None, 'callback_channel': 'current', 'callback_error': None}
+
+tests/benchmarks/test_response_integration.py:388: Failed
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "[31m[1mPOST /v1/events HTTP/1.1[0m" 409 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:49] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:50] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:51] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:52] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:53] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "POST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:54] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:55] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:56] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:57] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+_ test_membench_real_http_chain_confirms_the_official_score[DSH-result-first] __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f55305c94c0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1506/test_membench_real_http_chain_3')
+result_first = True, target = 'DSH'
+
+    @pytest.mark.parametrize("result_first", [False, True], ids=["events-first", "result-first"])
+    @pytest.mark.parametrize("target", ["APUS", "DSH"])
+    def test_membench_real_http_chain_confirms_the_official_score(
+        monkeypatch, tmp_path, result_first, target
+    ) -> None:
+        monkeypatch.setenv("AUTOEVAL_EVENTS_DIR", str(tmp_path / "inbox"))
+        pipeline = _load_membench_pipeline()
+        harness = _Harness(result_first, harness_name=target)
+        langfuse = _MemoryLangfuse()
+        sink = EventSink(langfuse, benchmark="membench", harness=target, model="fake")
+        results = EvaluationResults(
+            events=sink, state_dir=tmp_path / "hub-state", retry_interval_seconds=0.01,
+        )
+        results.start_delivery()
+        hub_app = create_app(
+            None, recorder=object(), sink=sink, results_store=results, callback_token="hub-token",
+        )
+        hub_server = make_wsgi_server("127.0.0.1", 0, hub_app)
+        hub_thread = threading.Thread(target=hub_server.serve_forever, daemon=True)
+        hub_thread.start()
+        hub = f"http://127.0.0.1:{hub_server.server_port}"
+    
+        raw = {"roles": [{
+            "tid": 0,
+            "message_list": [{"mid": 0, "message": "My brother is 28."}],
+            "QA": {
+                "question": "How old is my brother?", "time": "2024-10-01 10:43",
+                "choices": {"A": "28", "B": "30", "C": "25", "D": "40"},
+                "ground_truth": "A", "answer": "28",
+            },
+        }]}
+        source = tmp_path / "participation.json"
+        content = json.dumps(raw).encode()
+        source.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        bench_port = _free_port()
+        bench = f"http://127.0.0.1:{bench_port}"
+        monkeypatch.setenv("PIPELINE_API_TOKEN", "job-token")
+        monkeypatch.setenv("PIPELINE_DATA_ROOT", str(tmp_path))
+        monkeypatch.setenv("PIPELINE_DATASETS", json.dumps({
+            "official": {"path": source.name, "version": "v1", "sha256": digest},
+        }))
+        monkeypatch.setenv("JOBS_ROOT", str(tmp_path / "jobs"))
+        monkeypatch.setenv("AUTOEVAL_HARNESS_ENDPOINT", harness.endpoint)
+        monkeypatch.setenv("AUTOEVAL_HARNESS_TOKEN", "harness-token")
+        monkeypatch.setenv("AUTOEVAL_HARNESS_POLL_SEC", "0.01")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_DEADLINE_SEC", "5")
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_ENDPOINT", bench)
+        monkeypatch.setenv("PIPELINE_EVENT_URL", f"{hub}/v1/events")
+        monkeypatch.setenv("PIPELINE_RESULTS_URL", hub)
+        monkeypatch.setenv("PIPELINE_RESULTS_TOKEN", "hub-token")
+        monkeypatch.setenv("PIPELINE_RESULTS_ATTEMPTS", "2")
+        monkeypatch.setenv("PIPELINE_RESULTS_RETRY_SEC", "0.01")
+        monkeypatch.setenv("PIPELINE_CONCURRENCY", "1")
+        monkeypatch.setenv("PIPELINE_RESPONSE_TARGET", target)
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_ENDPOINTS", f"membench={bench}")
+        monkeypatch.setenv("AUTOEVAL_PIPELINE_TOKEN", "job-token")
+        monkeypatch.setenv("AUTOEVAL_HUB_ENDPOINT", hub)
+        monkeypatch.setenv("AUTOEVAL_CALLBACK_TOKEN", "hub-token")
+        monkeypatch.setenv("AUTOEVAL_RUN_USER", "eval-integration")
+        monkeypatch.setenv("AUTOEVAL_RESPONSE_JOB_MODE", "1")
+        monkeypatch.setenv("AUTOEVAL_DATASET_VERSION", "v1")
+    
+        response_service = pipeline.ResponseEvaluationService(
+            token="job-token", jobs_root=tmp_path / "jobs",
+        )
+        bench_server = pipeline.make_server(
+            "127.0.0.1", bench_port, token="job-token", response_service=response_service,
+        )
+        bench_thread = threading.Thread(target=bench_server.serve_forever, daemon=True)
+        bench_thread.start()
+        receipt_path = tmp_path / "summary-shard-0.json"
+        try:
+            if target == "APUS" and not result_first:
+                from autoeval.kernel.errors import ContractError
+    
+                harness.max_run_request_bytes = 1
+                with pytest.raises(ContractError, match="Harness 请求为.*超过已核实上限 1 字节"):
+                    submit_response_jobs(
+                        "membench", [{"question_id": "membench:0"}], target=target,
+                        dataset_sha256=digest, receipt_path=receipt_path,
+                    )
+                assert harness.tasks == []
+                assert not receipt_path.exists()
+                assert not list((tmp_path / "jobs").iterdir())
+                harness.max_run_request_bytes = 4 * 1024 * 1024
+            scored = submit_response_jobs(
+                "membench", [{"question_id": "membench:0"}], target=target,
+                dataset_sha256=digest, receipt_path=receipt_path,
+            )
+            evaluation_id = scored.evaluation_id
+            job_id = scored.per_case[0]["job_id"]
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                hub_status, hub_state = _get(
+                    f"{hub}/v1/evaluations/{quote(evaluation_id, safe=':')}", "hub-token",
+                )
+                job_status, job_state = _get(f"{bench}/jobs/{job_id}", "job-token")
+                if (
+                    hub_state.get("complete") and job_state.get("status") == "completed"
+                    and job_state.get("callback_status") == "confirmed"
+                    and harness.duplicate_status is not None and harness.conflict_status is not None
+                ):
+                    break
+                time.sleep(0.02)
+            else:
+>               pytest.fail(f"HTTP chain did not settle: hub={hub_state}; job={job_state}")
+E               Failed: HTTP chain did not settle: hub={'accuracy': None, 'benchmark': 'membench', 'cases': [{'case_id': 'membench:0', 'missing': False, 'reason': 'official_response_score', 'resolved': True, 'reward': 1.0, 'scorer': {'entrypoint': 'benchmark.env.Membenenv.MemBenchEnv.step', 'source_commit': 'f66d8d1028d3f68627d00f77a967b93fbb8694b6', 'source_sha256': 'b2b7676842003175f000812663697f8630007160b2d2848901e5c9802bd5fbe9'}, 'trace_id': None}], 'complete': False, 'dataset_version': 'v1', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'pending_cases': [], 'pending_scores': ['membench:0'], 'score_receipts': {'membench:0': {'error': '等待对应轨迹到达', 'revision': '1c4fe7b4ac799fe097083f30f68ebe2f37dc46ddea3b6cbecbd8e5ba420c4e7b', 'score_id': '616dfe72325150da805900eeabd46246', 'status': 'pending', 'timestamp': '2026-12-13T01:16:58.898236+00:00'}}}; job={'case_id': 'membench:0', 'request_id': 'd6b44f4ba6954deea5e5ad11a68539f2', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'session_id': 'session-d6b44f4ba6954deea5e5ad11a68539f2', 'run_user': 'eval-integration', 'benchmark': 'membench', 'target': 'DSH', 'expected_case_ids': ['membench:0'], 'dataset_version': 'v1', 'dataset_sha256': '801fbd522b9cf223e4eb5c02183ebb9ea96cbb553822c79c9da1ed01aabd0d72', 'question_type': 'participation', 'trace_user_id': 'eval-integration', 'dataset_key': 'official', 'job_id': '54a2f554a4ed4f16bdda25ca2fe8c360', 'status': 'completed', 'request_digest': 'd2230901fc98dc9bc51b12c7e4a9724f8437894a0348ffb1e646f74ada2039e2', 'harness_run_id': 'run-1', 'acceptance': 'recovered-new', 'accepted_at': 6175251.584395379, 'judge_state': 'pending', 'backend_result': {'protocol_version': '2.0', 'run_id': 'run-1', 'request_id': 'd6b44f4ba6954deea5e5ad11a68539f2', 'evaluation_id': 'eval-integration:membench:801fbd522b9cf223', 'case_id': 'membench:0', 'session_id': 'session-d6b44f4ba6954deea5e5ad11a68539f2', 'status': 'succeeded', 'result': {'final_response': 'A', 'finish_reason': 'completed'}}, 'result': {'answer': 'A', 'score': 1.0, 'scorer': {'entrypoint': 'benchmark.env.Membenenv.MemBenchEnv.step', 'source_commit': 'f66d8d1028d3f68627d00f77a967b93fbb8694b6', 'source_sha256': 'b2b7676842003175f000812663697f8630007160b2d2848901e5c9802bd5fbe9'}, 'harness_run_id': 'run-1'}, 'callback_status': 'pending', 'callback_attempts': 10, 'callback_error_attempts': 0, 'callback_next_retry': 1797124629.3006873, 'callback_channel': 'current', 'callback_error': None}
+
+tests/benchmarks/test_response_integration.py:388: Failed
+------------------------------ Captured log call -------------------------------
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "[35m[1mPOST /v1/evaluations HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "[31m[1mPOST /v1/events HTTP/1.1[0m" 409 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:58] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:16:59] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:00] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:01] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:02] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:03] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "[35m[1mPOST /v1/evaluations/eval-integration:membench:801fbd522b9cf223/results HTTP/1.1[0m" 202 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:04] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:05] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+INFO     werkzeug:_internal.py:97 127.0.0.1 - - [13/Dec/2026 01:17:06] "GET /v1/evaluations/eval-integration:membench:801fbd522b9cf223 HTTP/1.1" 200 -
+=============================== warnings summary ===============================
+tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-events-first]
+  /home/Project/AutoEval/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-13 (finish)
+  
+  Traceback (most recent call last):
+    File "/usr/local/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/usr/local/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 220, in finish
+      self.report_event(run_id, task)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 267, in report_event
+      assert status == 202, response
+  AssertionError: {'error': {'message': '事件 request_id 与清单登记的请求不一致'}}
+  assert 409 == 202
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-result-first]
+  /home/Project/AutoEval/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-232 (finish)
+  
+  Traceback (most recent call last):
+    File "/usr/local/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/usr/local/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 218, in finish
+      self.report_event(run_id, task)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 267, in report_event
+      assert status == 202, response
+  AssertionError: {'error': {'message': '事件 request_id 与清单登记的请求不一致'}}
+  assert 409 == 202
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-events-first]
+  /home/Project/AutoEval/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-449 (finish)
+  
+  Traceback (most recent call last):
+    File "/usr/local/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/usr/local/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 220, in finish
+      self.report_event(run_id, task)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 267, in report_event
+      assert status == 202, response
+  AssertionError: {'error': {'message': '事件 request_id 与清单登记的请求不一致'}}
+  assert 409 == 202
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-result-first]
+  /home/Project/AutoEval/.venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-665 (finish)
+  
+  Traceback (most recent call last):
+    File "/usr/local/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "/usr/local/lib/python3.12/threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 218, in finish
+      self.report_event(run_id, task)
+    File "/home/Project/AutoEval/tests/benchmarks/test_response_integration.py", line 267, in report_event
+      assert status == 202, response
+  AssertionError: {'error': {'message': '事件 request_id 与清单登记的请求不一致'}}
+  assert 409 == 202
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[APUS-result-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-events-first]
+FAILED tests/benchmarks/test_response_integration.py::test_membench_real_http_chain_confirms_the_official_score[DSH-result-first]
+4 failed, 2 deselected, 4 warnings in 36.91s

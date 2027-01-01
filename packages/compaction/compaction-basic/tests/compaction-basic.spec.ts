@@ -24,7 +24,7 @@ import type {
   StreamChunk,
   TokenUsage,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore, { NativeRequestHistory, Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { agentEvents, type Agent, type RequestErrorAction } from '@deepseek-ai/dsh-agent'
@@ -429,12 +429,14 @@ describe('compact configuration and defaults', () => {
   })
 
   it.each([
+    [1_048_576, 32_768, 838_860, 162_529],
     [1_048_576, 256_000, 727_040, 126_812],
     [1_000_000, 0, 800_000, 160_000],
     [1_000_000, 100_000, 800_000, 144_000],
     [1_000_000, 134_464, 800_000, 138_485],
     [1_000_000, 256_000, 678_464, 119_040],
-  ])('reserves 64K headroom in window %i with output cap %i', (window, output, threshold, retained) => {
+    [1_000_000, 600_000, 334_464, 64_000],
+  ])('caps pressure by the window fraction or the 64K headroom in window %i with output cap %i', (window, output, threshold, retained) => {
     const policy = resolveTargetPolicy(resolveConfig({}), { provider: MODEL, model: MODEL })
 
     expect(resolveCompactSpec(policy, window, output)).toMatchObject({
@@ -523,7 +525,7 @@ describe('compact configuration and defaults', () => {
       [{ summarizationModel: '' }, /must be set together/],
       [{ thresholdRatio: 0 }, /number in \(0, 1\]/],
       [{ thresholdRatio: 1.1 }, /number in \(0, 1\]/],
-      [{ retainRatio: 0.9 }, /retainRatio \(0.9\) must be less than the resolved thresholdRatio \(0.8\)/],
+      [{ retainRatio: 0.9 }, /retainRatio \(0\.9\) must be less than the resolved thresholdRatio \(0\.8\)/],
       [{ thresholdRatio: 0.1 }, /retainRatio \(0.16\) must be less than the resolved thresholdRatio \(0.1\)/],
       [{ retainTokens: -1 }, /non-negative integer/],
       [{ retainRatio: 0.2, retainTokens: 100 }, /mutually exclusive/],
@@ -553,7 +555,7 @@ describe('compact configuration and defaults', () => {
       ],
       [
         { modelPolicies: [{ provider: MODEL, model: MODEL, retainRatio: 0.9 }] },
-        /modelPolicies\[0\]: retainRatio \(0.9\).*thresholdRatio \(0.8\)/,
+        /modelPolicies\[0\]: retainRatio \(0\.9\).*thresholdRatio \(0\.8\)/,
       ],
       [{ modelPolicies: [{ provider: MODEL, model: MODEL }, { provider: MODEL, model: MODEL }] }, /duplicate model policy/],
       [{ models: { [MODEL]: { retainTokens: 10 } } }, /BasicCompactionConfig: unknown key "models"/],
@@ -642,6 +644,25 @@ describe('pressure measurement and retention', () => {
       reason: 'change',
     })
     await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
+  })
+
+  it('preserves the native event history when the request view disallows summary compaction', async () => {
+    const ctx = createContext(1_000)
+    const compact = service({ auto: false, thresholdRatio: 0.5, retainRatio: 0.1 }, ctx)
+    const session = conversation(4)
+    const history = new NativeRequestHistory(ctx)
+    const denied = vi.spyOn(history, 'allowsSummaryCompaction').mockReturnValue(false)
+    const before = session.snapshotEvents()
+
+    await expect(compactIfNeeded(compact, session)).resolves.toBeNull()
+    await expect(compactIfNeeded(compact, session, 'context-overflow')).resolves.toBeNull()
+    expect(session.snapshotEvents()).toEqual(before)
+    expect(compact.calls).toHaveLength(0)
+
+    denied.mockRestore()
+    expect(history.allowsSummaryCompaction(session)).toBe(true)
+    await expect(compactIfNeeded(compact, session)).resolves.not.toBeNull()
+    expect(compact.calls.length).toBeGreaterThan(0)
   })
 
   it('gates pressure on the reserve the routed envelope records', async () => {
@@ -1278,8 +1299,15 @@ describe('compaction region transaction', () => {
       agent(session, MODEL),
     )).rejects.toThrow('summary unavailable')
     expect(session.surface.nodes).toEqual(before)
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/start')?.data)
+      .toMatchObject({ trigger: 'explicit-region', autoCaller: null })
     expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
-      .toMatchObject({ error: 'summary unavailable' })
+      .toMatchObject({
+        error: 'summary unavailable',
+        generationAdvanced: false,
+        retryDecision: 'not-applicable',
+        recovered: false,
+      })
   })
 
   it('stringifies non-Error failures in the durable end bracket', async () => {
@@ -1772,6 +1800,14 @@ describe('automatic listener and loader composition', () => {
     const pressured = conversation(4)
     await preStep(ctx, agent(pressured, 'unconfigured-agent-fallback'))
     expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
+    expect(pressured.snapshotEvents().findLast(event => event.type === 'compaction/start')?.data)
+      .toMatchObject({ trigger: 'pressure', autoCaller: 'agent/pre-step' })
+    expect(pressured.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
+      .toMatchObject({
+        generationAdvanced: true,
+        retryDecision: 'not-applicable',
+        recovered: false,
+      })
 
     const small = conversation(1)
     await preStep(ctx, agent(small, MODEL))
@@ -1905,6 +1941,14 @@ describe('automatic listener and loader composition', () => {
     expect(session.surface.replaceGeneration).toBe(beforeGeneration + 1)
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
     expect(session.surface.nodes).toContain(retainedSeq)
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/start')?.data)
+      .toMatchObject({ trigger: 'context-overflow', autoCaller: 'agent/request-error' })
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
+      .toMatchObject({
+        generationAdvanced: true,
+        retryDecision: 'retry',
+        recovered: true,
+      })
   })
 
   it('authorizes overflow retry when pruning alone advances an indivisible surface', async () => {
@@ -1971,7 +2015,12 @@ describe('automatic listener and loader composition', () => {
     expect(session.surface.replaceGeneration).toBe(1)
     expect(session.snapshotEvents().filter(event => event.type === 'tool/result')).toHaveLength(2)
     expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
-      .toMatchObject({ error: 'summary unavailable after prune' })
+      .toMatchObject({
+        error: 'summary unavailable after prune',
+        generationAdvanced: true,
+        retryDecision: 'retry',
+        recovered: true,
+      })
     expect(warnings).toContainEqual(expect.stringContaining('retrying from the replacement surface'))
   })
 
@@ -1995,6 +2044,12 @@ describe('automatic listener and loader composition', () => {
 
     expect(await recover(ctx, agent(session, MODEL), overflow(), controller.signal)).toBe(false)
     expect(session.surface.replaceGeneration).toBe(1)
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
+      .toMatchObject({
+        generationAdvanced: true,
+        retryDecision: 'preserve-error',
+        recovered: false,
+      })
   })
 
   it('preserves the newest whole tool-call/result pair during forced overflow compaction', async () => {

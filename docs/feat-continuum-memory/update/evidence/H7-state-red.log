@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______ test_projected_history_keeps_only_counters_and_source_positions ________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1356/test_projected_history_keeps_o0')
+
+    def test_projected_history_keeps_only_counters_and_source_positions(tmp_path: Path) -> None:
+        client = _Client()
+        sink = EventSink(client, benchmark="terminalbench", harness="APUS", model="m", state_dir=tmp_path)
+        try:
+            first = _report_from(1, 1, kind="turn/start")
+            sink.accept(first)
+            sink.accept(_report_from(2, 1, kind="step/end"))
+            case = sink._cases[first.trace_key]
+            source = case.streams[first.source_session_id]
+>           assert case.event_count == source.event_count == 2
+                   ^^^^^^^^^^^^^^^^
+E           AttributeError: '_CaseTrace' object has no attribute 'event_count'
+
+tests/benchmarks/test_event_sink.py:920: AttributeError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_projected_history_keeps_only_counters_and_source_positions
+1 failed, 72 deselected in 0.34s

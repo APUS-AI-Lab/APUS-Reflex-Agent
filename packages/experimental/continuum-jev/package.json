@@ -32,6 +32,7 @@
   },
   "files": [
     "cordis.patch.yml",
+    "config/*.json",
     "lib/index.js",
     "lib/product-memory.js",
     "lib/types/**/*.d.ts"
@@ -67,6 +68,8 @@
     "@deepseek-ai/dsh-tools": "workspace:*",
     "@deepseek-ai/dsh-loader-smoke": "workspace:*",
     "@deepseek-ai/dsh-session-query": "workspace:*",
+    "@deepseek-ai/dsh-continuum-normalization": "workspace:*",
+    "@deepseek-ai/dsh-subprocess-local": "workspace:*",
     "@deepseek-ai/dsh-tool-history-recall": "workspace:*"
   }
 }

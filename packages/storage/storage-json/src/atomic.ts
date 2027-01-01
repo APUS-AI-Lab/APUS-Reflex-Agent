@@ -19,9 +19,10 @@ import { randomUUID } from 'node:crypto'
  * Durably replace `path` with `data`.
  * @param path - Absolute target file path.
  * @param data - Full new file content.
+ * @param previous - When present the prior document must be durable before this rename is allowed.
  * @returns resolution after the replacement is crash-durable.
  */
-export async function writeAtomic(path: string, data: string): Promise<void> {
+export async function writeAtomic(path: string, data: string, previous?: Promise<void>): Promise<void> {
   const tmp = join(dirname(path), `.${randomUUID()}.tmp`)
   try {
     const handle = await open(tmp, 'wx', 0o600)
@@ -31,6 +32,7 @@ export async function writeAtomic(path: string, data: string): Promise<void> {
     } finally {
       await handle.close()
     }
+    if (previous) await previous
     await rename(tmp, path)
     await fsyncDirectory(dirname(path))
   } catch (error) {

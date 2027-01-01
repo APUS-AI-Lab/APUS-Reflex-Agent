@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope'
@@ -20,7 +20,7 @@ declare module '@deepseek-ai/dsh-jobs' {
 
 const agentScopeDisposers = new WeakMap<Agent, () => Promise<void>>()
 
-function stubAgent(ctx: Context, rawId: string, presetScope?: ScopeKey): Agent {
+function stubAgent(ctx: Context, rawId: string, presetScope?: ScopeKey, session = Session.create(SessionId(rawId))): Agent {
   const id = SessionId(rawId)
   const scopeFiber = ctx.plugin(() => {})
   // `presetScope` reproduces what `agentPresets.compose` does: the agent gets
@@ -32,7 +32,6 @@ function stubAgent(ctx: Context, rawId: string, presetScope?: ScopeKey): Agent {
     bindScopeParent(key, presetScope)
     agentCtx = createScope(scopeFiber.ctx, key).ctx
   }
-  const session = Session.create(id)
   const agent = {
     id,
     options: {},
@@ -202,6 +201,91 @@ describe('LocalJobRegistry.start', () => {
 
     expect(() => ctx.jobs.start(producer({ owner: scoped }).spec)).not.toThrow()
     expect(() => ctx.jobs.start(producer().spec)).not.toThrow()
+  })
+
+  it('records receipt of an owned job before its terminal outcome', async () => {
+    const ctx = await harness()
+    const owner = await liveAgent(ctx, 'owning-session')
+    const work = producer({ owner })
+    const id = ctx.jobs.start(work.spec)
+    try {
+      const received = owner.session.snapshotEvents().filter(event => event.type === 'job/registered')
+      expect(received).toEqual([expect.objectContaining({
+        ignorable: true,
+        data: { jobId: id, owner: owner.id, kind: 'bash', label: work.spec.label },
+      })])
+      expect(owner.session.snapshotEvents().some(event => event.type === 'job/settled')).toBe(false)
+    } finally {
+      work.settle({ status: 'completed' })
+      await ctx.jobs.wait(id, 5_000, owner.id)
+    }
+  })
+
+  it('does not log a registration when the starter throws', async () => {
+    const ctx = await harness()
+    const owner = await liveAgent(ctx, 'rejected-owner')
+    const work = producer({ owner })
+    const error = new Error('starter failed')
+    expect(() => ctx.jobs.start({ ...work.spec, run: () => { throw error } })).toThrow(error)
+    expect(owner.session.snapshotEvents().some(event => event.type === 'job/registered')).toBe(false)
+  })
+
+  it('publishes live registration before a receipt observer can stop the job', async () => {
+    const ctx = await harness()
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('receipt-observer'))
+    const owner = stubAgent(ctx, 'receipt-observer', undefined, session)
+    await ctx.agents.register(owner)
+    const seen = collect(ctx, { owner: owner.id }, ['registered', 'stopping'])
+    ctx.on('session/event', (session, event) => {
+      if (session === owner.session && event.type === 'job/registered') {
+        ctx.jobs.kill(event.data.jobId, owner.id)
+      }
+    })
+    const work = producer({ owner })
+    const id = ctx.jobs.start(work.spec)
+    try {
+      expect(seen.map(event => [event.type, 'job' in event ? event.job.status : undefined])).toEqual([
+        ['registered', 'running'], ['stopping', 'stopping'],
+      ])
+    } finally {
+      work.settle({ status: 'completed' })
+      await ctx.jobs.wait(id, 5_000, owner.id)
+    }
+  })
+
+  it('records the durable settlement fact on the owner session', async () => {
+    const ctx = await harness()
+    const owner = await liveAgent(ctx, 'settling-owner')
+    const job = producer({ owner })
+    const id = ctx.jobs.start(job.spec)
+    job.settle({ status: 'completed', result: 'JOB_DONE' })
+    await ctx.jobs.wait(id, 5_000, owner.id)
+
+    const record = owner.session.snapshotEvents().find(event => event.type === 'job/settled')
+    expect(record).toBeDefined()
+    if (record?.type !== 'job/settled') throw new Error('missing record')
+    // A job outlives the tool call that started it, so the durable fact names
+    // the job and its owner; a reader pairs the two without replaying events.
+    expect(record.data).toMatchObject({
+      owner: 'settling-owner',
+      kind: 'bash',
+      status: 'completed',
+      cause: 'producer',
+      producerReported: true,
+    })
+    expect(record.data.jobId).toBe(id)
+  })
+
+  it('records nothing for a job with no owning agent', async () => {
+    const ctx = await harness()
+    const job = producer()
+    const id = ctx.jobs.start(job.spec)
+    job.settle({ status: 'completed' })
+    const view = await ctx.jobs.wait(id, 5_000)
+
+    // No owner means no session to record into; the job still settles normally.
+    expect(view.status).toBe('completed')
   })
 
   it('rejects an empty kind, empty label, and invalid output limit', async () => {

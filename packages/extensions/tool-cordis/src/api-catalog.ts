@@ -396,7 +396,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async request(req: ApprovalRequest): Promise<ApprovalOutcome>',
-        description: 'Ask the composed answerers to decide one readonly same-process request. The service borrows the request, agent, session, and live signal directly. The request requires an open turn because the audit pair must be enclosed by the durable log\'s commit/replay boundary; an idle ask rejects before appending anything. The answerer phase always produces an outcome: an aborted signal yields `\'cancelled\'`, a missing or throwing answerer yields `\'unavailable\'` (fail closed), and a rogue non-vocabulary return value is normalized to `\'unavailable\'`. A failure that prevents either audit append from committing still rejects because returning an unlogged decision would violate the pair. Session contains post-commit observer failures, so an authoritative append cannot reject the request or suppress its matching audit event.',
+        description: 'Ask the composed answerers to decide one readonly same-process request. The service borrows the request, agent, session, and live signal directly. The request requires an open turn because the audit pair must be enclosed by the durable log\'s commit/replay boundary; an idle ask rejects before appending anything. The answerer phase always produces an outcome: an aborted signal yields `\'cancelled\'`, a missing or throwing answerer yields `\'unavailable\'` (fail closed), and a rogue non-vocabulary return value is normalized to `\'unavailable\'`. `approval/decided` records that settlement path and, when an answerer returned, an `\'unattributed\'` responder because the waterfall declares no identity. A failure that prevents either audit append from committing still rejects because returning an unlogged decision would violate the pair. Session contains post-commit observer failures, so an authoritative append cannot reject the request or suppress its matching audit event.',
         parameters: [{ name: 'req', description: 'the pending decision (agent, tool identity, reason, signal).' }],
         returns: 'the closed outcome; `\'allowed-once\'` is the only grant.',
         throws: ['when no turn is open or either audit event fails before the session append commit point.'],
@@ -647,6 +647,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Abstract compaction service. Implementations own trigger policy, retention, and summarization, and may consume a separate measurement service. A successful run replaces the selected surface span with one summary node and prevents concurrent compaction of the same session. The replacement user message uses compactCheckpointSource with the transaction identity so consumers recognize and correlate it independently of the backend. Load one implementation per context as `ctx.compaction`.',
     methods: [
       {
+        signature: 'abstract assessPressure?(agent: CompactionAgentContext, signal?: AbortSignal): Promise<CompactionPressureAssessment>',
+        description: 'Read the current route\'s pressure and summary-range eligibility without settling or replacing history.',
+        parameters: [{ name: 'agent', description: 'agent holding the native history and routed request envelope.' }, { name: 'signal', description: 'optional cancellation for provider metadata resolution.' }],
+        returns: 'current pressure and eligibility before any preparation listeners run.',
+      },
+      {
+        signature: 'abstract replayPressurePolicyIdentity?(target: { provider: string; model: string }): string',
+        description: 'Identify the effective configured pressure policy for durable replay retries.',
+        parameters: [{ name: 'target', description: 'initialized provider and model whose policy is selected.' }],
+        returns: 'a stable description that changes when the effective policy changes.',
+      },
+      {
         signature: 'abstract compactIfNeeded( agent: CompactionAgentContext, trigger: CompactionTrigger, signal: AbortSignal, ): Promise<CompactionResult | null>',
         description: 'Consider automatic compaction for one explicit trigger. Pressure policy uses the latest durable routed request, while context-overflow policy may force a useful balanced reduction even below the normal threshold. Return `null` when no safe range can be compacted. A single oversized retained unit or request envelope cannot be repaired through surface compaction.',
         parameters: [{ name: 'agent', description: 'agent context owning the session surface and routing options.' }, { name: 'trigger', description: 'normal pressure or provider-confirmed context overflow.' }, { name: 'signal', description: 'cancellation signal; model-backed implementations must forward it.' }],
@@ -776,10 +788,22 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'The controller for the Agent\'s memory projection.',
       },
       {
-        signature: 'create(agent: Agent, record: NewMemoryRecord): MemoryRecord',
+        signature: 'admitReplayedHistory(agent: Agent, scope?: ReplayAdmissionScope, write?: () => Promise<void>, signal?: AbortSignal): Promise<void>',
+        description: 'Settle missing memory admission for recorded history before its current query.',
+        parameters: [{ name: 'agent', description: 'Agent whose Session contains the recorded turns.' }, { name: 'scope', description: 'owner and lower sequence boundary of a resumable replay, if present.' }, { name: 'write', description: 'optional native source writer; live admission is deferred while it appends replay sources.' }, { name: 'signal', description: 'caller cancellation for the current replay, not the Agent\'s live queue.' }],
+        returns: 'a promise that settles after replay admissions have settled.',
+      },
+      {
+        signature: 'supportsReplayTurnAdmission?(): boolean',
+        description: 'Check whether the current mode and admitter support concurrent replay admission.',
+        parameters: [],
+        returns: 'Whether the service can publish and admit a fresh replay turn.',
+      },
+      {
+        signature: 'create(agent: Agent, record: NewMemoryRecord, publication?: MemoryPublication): MemoryRecord',
         description: 'Admit and persist one source-backed record in the Agent\'s Session.',
-        parameters: [{ name: 'agent', description: 'Agent whose Session receives the record event.' }, { name: 'record', description: 'Source-backed record to admit.' }],
-        returns: 'The created immutable record.',
+        parameters: [{ name: 'agent', description: 'Agent whose Session receives the record event.' }, { name: 'record', description: 'Source-backed record to admit.' }, { name: 'publication', description: 'Optional host-confirmed classification, restricted to the configured audience.' }],
+        returns: 'The created immutable record. Hybrid indexing is queued; use `whenSettled()` to await its terminal outcome.',
       },
       {
         signature: 'supersede(agent: Agent, id: MemoryId, expectedRevision: number, replacement: NewMemoryRecord): MemoryRecord',
@@ -792,6 +816,41 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Deactivate and persist one record.',
         parameters: [{ name: 'agent', description: 'Agent whose Session receives the deactivation event.' }, { name: 'id', description: 'Existing record identifier.' }, { name: 'expectedRevision', description: 'Revision observed by the caller.' }],
         returns: 'The deactivated immutable record.',
+      },
+      {
+        signature: 'whenSettled(agent: Agent): Promise<void>',
+        description: 'Wait for this Agent\'s queued admissions and hybrid index writes, without a cross-Session barrier.',
+        parameters: [{ name: 'agent', description: 'Agent whose queue to drain.' }],
+        returns: 'a promise that settles when the Agent\'s current admissions have settled.',
+      },
+      {
+        signature: 'resolveRecordKeys(agent: Agent, keys: readonly RecordKey[], signal: AbortSignal): Promise<readonly ContinuumRecordResolution[]>',
+        description: 'Resolve exact hybrid record revisions from their durable source Sessions.',
+        parameters: [{ name: 'agent', description: 'requesting Agent whose configured user and scopes authorize the read.' }, { name: 'keys', description: 'at most `maxPool` record identities selected by the current query.' }, { name: 'signal', description: 'cancellation for source Session reads.' }],
+        returns: 'one result per input key; unresolved results never substitute another revision.',
+      },
+      {
+        signature: 'beginHybridRecall(agent: Agent, ticket: ContinuumMemoryReadTicket, query: string, turn: number, step: number, signal: AbortSignal, readbacks?: readonly MemoryCandidate[]): Promise<ContinuumHybridDraftStage | undefined>',
+        description: 'Build the metadata and seven-window draft from one pinned SQLite snapshot.',
+        parameters: [{ name: 'agent', description: 'Agent whose Session owns the recall.' }, { name: 'ticket', description: 'Current read authorization for the requesting principal and scopes.' }, { name: 'query', description: 'Text used to retrieve matching records.' }, { name: 'turn', description: 'Turn requesting the draft.' }, { name: 'step', description: 'Step within that turn.' }, { name: 'signal', description: 'Cancellation for this recall.' }, { name: 'readbacks', description: 'Optional candidates to recheck against the source and index snapshot.' }],
+        returns: 'A draft for category selection, or undefined if no authorized draft is available.',
+      },
+      {
+        signature: 'completeHybridRecall(agent: Agent, stage: ContinuumHybridDraftStage, categories: L1QueryCategories | undefined, signal: AbortSignal): Promise<ContinuumHybridCompletion>',
+        description: 'Filter and combine candidates from the draft, then project exact excerpts.',
+        parameters: [{ name: 'agent', description: 'Agent whose Session and readable scopes must still match the draft.' }, { name: 'stage', description: 'Draft and request captured by beginHybridRecall.' }, { name: 'categories', description: 'Settled L1 categories, if classification ran.' }, { name: 'signal', description: 'Cancellation for this recall.' }],
+        returns: 'Bounded candidates, route evidence and the selection plan for the same draft.',
+      },
+      {
+        signature: 'recordHybridRecall(agent: Agent, input: { readonly recallId: string readonly snapshotVersion: number readonly payloadJson: string }): Promise<void>',
+        description: 'Record bounded hybrid route facts separately from the Session log.',
+        parameters: [{ name: 'agent', description: 'Agent that performed the recall.' }, { name: 'input', description: 'Recall ID, snapshot version and serialized route facts.' }],
+      },
+      {
+        signature: 'prepareTaxonomy(agent: Agent, maxRecords: number, signal: AbortSignal): Promise<ContinuumTaxonomyPreparation>',
+        description: 'Prepare a secondary classification without activating it or changing the source record.',
+        parameters: [{ name: 'agent', description: 'Agent whose Session owns the records and classifications.' }, { name: 'maxRecords', description: 'Maximum original messages to judge in this call.' }, { name: 'signal', description: 'Cancellation for preparation and its provider requests.' }],
+        returns: 'Coverage of current in-scope records, including missing source or incomplete classifications.',
       },
     ],
   },
@@ -1119,9 +1178,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when the provider does not support watching or cannot initialize the watcher.'],
       },
       {
-        signature: 'abstract resolve(path: string, opts?: { cwd?: string; signal?: AbortSignal }): Promise<FsTarget>',
+        signature: 'abstract resolve( path: string, opts?: { cwd?: string; signal?: AbortSignal; agentId?: string }, ): Promise<FsTarget>',
         description: 'Resolve a model/plugin-supplied path into a stable FsTarget. May perform I/O (a remote/sandboxed backend may need a round-trip to map a path to a stable identity), hence async even though the local backend only normalizes + realpaths.',
-        parameters: [{ name: 'path', description: 'the path to resolve; relative paths resolve against `opts.cwd`.' }, { name: 'opts', description: 'optional cwd override and cancellation signal.' }],
+        parameters: [{ name: 'path', description: 'the path to resolve; relative paths resolve against `opts.cwd`.' }, { name: 'opts', description: 'optional cwd override, cancellation signal, and the agent this call acts for (a provider whose execution world is another container needs the agent to know which one).' }],
         returns: 'the stable target; the same file yields the same `targetKey`.',
       },
       {
@@ -1155,7 +1214,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'metadata only, never content; undefined for an absent target.',
       },
       {
-        signature: 'abstract lstat(path: string, opts?: { cwd?: string }, signal?: AbortSignal): Promise<FsPathInfo | undefined>',
+        signature: 'abstract lstat( path: string, opts?: { cwd?: string; agentId?: string }, signal?: AbortSignal, ): Promise<FsPathInfo | undefined>',
         description: 'Return path metadata without following the final path component when it is a symbolic link. This is intentionally path-shaped, not target-shaped: resolve follows symlinks to produce the stable identity used by normal reads/writes, while `lstat` lets a consumer reject the path itself before that follow happens.\n\n`opts.cwd` follows resolve\'s cwd rules. `undefined` means the path is absent.',
         parameters: [{ name: 'path', description: 'the path to inspect; relative paths resolve against `opts.cwd`.' }, { name: 'opts', description: '`cwd` overrides the backend\'s default base for relative paths.' }, { name: 'signal', description: 'aborts the metadata round-trip.' }],
         returns: 'metadata only, never content; undefined for an absent path.',
@@ -1217,6 +1276,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link GoalError} when the agent is not the registry\'s live instance.'],
       },
       {
+        signature: 'readCurrent(agent: Agent): { value: GoalView | undefined; sourceSeq: SessionSeq | null }',
+        description: 'Read the goal together with its last applied native Session event.',
+        parameters: [{ name: 'agent', description: 'owning live agent.' }],
+        returns: 'The goal view and the event sequence for its durable part, including a clear.',
+      },
+      {
         signature: 'disarm(agent: Agent): GoalView | undefined',
         description: 'Remove process-local continuation authority without changing durable goal phase or revision. Lifecycle owners use this before unloading a driver; a later human-authorized resume records the new activation edge.',
         parameters: [{ name: 'agent', description: 'owning live agent.' }],
@@ -1263,6 +1328,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Clear the current goal while retaining a durable tombstone and history.',
         parameters: [{ name: 'agent', description: 'owning live agent.' }, { name: 'ref', description: 'expected current revision.' }],
         returns: 'the tombstone ref whose revision is one past the cleared snapshot.',
+      },
+      {
+        signature: 'committedEvent(result: GoalView): SessionEvent | undefined',
+        description: 'Resolve a native write from the exact view returned by a successful mutation.',
+        parameters: [{ name: 'result', description: 'the original mutation result, not a query result or a copy.' }],
+        returns: 'The owner\'s committed event if this service produced the result.',
       },
       {
         signature: '@Remote(\'create\') remoteExportCreate(agent: Agent, request: CreateGoalRequest): CreateGoalResult',
@@ -1594,9 +1665,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
-        signature: 'stream(options: GenerateOptions): AsyncIterable<StreamChunk>',
+        signature: 'stream(options: GenerateOptions, observeDispatch?: (request: Readonly<GenerateOptions>) => void): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
-        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
+        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }, { name: 'observeDispatch', description: 'synchronous, non-mutating observation of the adapter request after route projections.' }],
         returns: 'the chunk stream, possibly wrapped by `llm/stream` listeners.',
       },
     ],
@@ -1614,7 +1685,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'query(request: LspQueryRequest, signal?: AbortSignal): Promise<LspQueryResult>',
-        description: 'Select a provider by the file\'s extension and run one query. Selection is per-query and order-independent; no match throws `LspError` `LSP_UNAVAILABLE`.',
+        description: 'Select a provider by the file\'s extension and run one query. Selection is per-query and order-independent; no match throws `LspError` `LSP_UNAVAILABLE`. Appends one log-only `tool/provider-selected` record to the initiating Agent\'s session; a missing initiator or failed append changes nothing.',
         parameters: [{ name: 'request', description: 'the normalized query.' }, { name: 'signal', description: 'optional cancellation forwarded to the selected provider.' }],
         returns: 'the normalized, closed-union result.',
       },
@@ -2457,9 +2528,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the lowest common cached cut, or `undefined` when no wire cell exists.',
       },
       {
-        signature: 'checkpoint(session: Session): ProjectionCheckpoint',
+        signature: 'checkpoint(session: Session, reuse?: Readonly<Record<string, ProjectionCheckpoint[string]>>): ProjectionCheckpoint',
         description: 'State-level checkpoint of every persisted unit for one session, read from the watermark cache (missing cells fold lazily over the in-memory log). This is the write side of the persisted projection cache: the returned rows are the `(key → {ver, seq, val})` part of the durable `(sessionId, key, ver, seq, val)` rows. Every `val` is a DETACHED structured clone — never the live cell reference: the watermark cache is this registry\'s authoritative mutable state, and a caller reaching the live reference could corrupt every subsequent snapshot and frame through it (plain JSON by the unit contract, so the clone is total).',
-        parameters: [{ name: 'session', description: 'the session whose unit states are checkpointed.' }],
+        parameters: [{ name: 'session', description: 'the session whose unit states are checkpointed.' }, { name: 'reuse', description: 'previously detached rows by key; a row whose `ver` and `seq` still match the live unit is returned as-is instead of cloned again. The caller must already hold that value durably; this method does not verify its origin.' }],
         returns: 'one row per registered key.',
       },
       {
@@ -2611,6 +2682,48 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Snapshot all references for one accepted direct message and return one aggregated durable context. Automatic budgets use the last assembled route, or agent options before any assembly. Missing model capacity or adapter uses 64 KiB; other metadata lookup failures and cancellation reject preparation. Truncated previews include omission facts and a full-snapshot spill locator, or an explicit unavailable notice. Cancellation prevents context publication, including when storage completes after cancellation.',
         parameters: [{ name: 'agent', description: 'target agent; references to it are rejected.' }, { name: 'content', description: 'already host-normalized readable message content.' }, { name: 'references', description: 'structured source sessions in mention order.' }, { name: 'signal', description: 'optional cancellation boundary for the active turn.' }],
         returns: 'detached content and optional referenced-session context.',
+      },
+    ],
+  },
+  {
+    key: 'sessionRunContext',
+    summary: 'Run identities assigned by native trigger entries, keyed by the Session they are about to deliver into.',
+    description: 'Run identities assigned by native trigger entries, keyed by the Session they are about to deliver into. A registered context lasts until the entry withdraws it; records captured in between carry it, so a reader attributes them to the entry that actually delivered the work rather than to prompt text.',
+    methods: [
+      {
+        signature: 'assign(session: Session, context: SessionRunContext): () => void',
+        description: 'Assign the run identity covering one Session\'s delivery.',
+        parameters: [{ name: 'session', description: 'Session the entry is about to deliver into.' }, { name: 'context', description: 'run identity and the entry that produced it.' }],
+        returns: 'a disposer that withdraws the assignment.',
+      },
+      {
+        signature: 'of(session: Session): SessionRunContext | undefined',
+        description: 'Read the run identity covering this Session\'s next records.',
+        parameters: [{ name: 'session', description: 'Session whose ledger record is being captured.' }],
+        returns: 'the assigned context, or undefined outside any run.',
+      },
+      {
+        signature: 'inherit(session: Session, parent: Session): void',
+        description: 'Bind a new descendant to the run its parent owned at creation.',
+        parameters: [{ name: 'session', description: 'the newly created child Session.' }, { name: 'parent', description: 'the live Session named by its durable header.' }],
+      },
+      {
+        signature: 'withReplaySource<T>(session: Session, append: () => T): T',
+        description: 'Mark one synchronous history-source append without marking its asynchronous derived work.',
+        parameters: [{ name: 'session', description: 'the Session receiving the original historical event.' }, { name: 'append', description: 'one original event append.' }],
+        returns: 'the value returned by the append.',
+      },
+      {
+        signature: 'isReplaySource(session: Session): boolean',
+        description: 'Check whether the current append is inside the replay source writer.',
+        parameters: [{ name: 'session', description: 'owner of the event currently being captured.' }],
+        returns: 'whether its source append is marked as historical.',
+      },
+      {
+        signature: 'rootOf(session: Session): string | undefined',
+        description: 'Read the root of the Session\'s assigned run.',
+        parameters: [{ name: 'session', description: 'Session carrying the run binding.' }],
+        returns: 'the assigned root Session identifier, when recorded.',
       },
     ],
   },
@@ -3573,6 +3686,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a detached deeply immutable pressure and surface measurement.',
       },
       {
+        signature: 'measureRequest( request: Pick<GenerateOptions, \'messages\' | \'provider\' | \'model\' | \'tools\'>, ): number',
+        description: 'Price the exact message list and tool declarations of one already-assembled request. Unlike measure, this never substitutes the Session\'s current surface for the supplied messages.',
+        parameters: [{ name: 'request', description: 'actual request messages, route, and tool declarations; output tokens are not included.' }],
+        returns: 'route-priced input tokens, including system messages and tool schemas.',
+      },
+      {
         signature: 'estimateMessage(message: Message): number',
         description: 'Heuristically price one model-visible message (instance face of the pure `estimateMessage` export from `estimate.ts`).',
         parameters: [{ name: 'message', description: 'message to price without mutation.' }],
@@ -3639,6 +3758,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Register a monotonic guard after the extensible `tools/pre-execute` waterfall. A plain-context guard applies globally; one registered through `agent.ctx` applies only to that agent. Any matching guard may deny by returning a reason, while no guard can force-allow a call another guard denied. The exact effect disposer is returned for ordered ownership and HMR cleanup.',
         parameters: [{ name: 'guard', description: 'synchronous check; a returned string denies the execution.' }],
         returns: 'the exact disposer that unregisters the guard.',
+      },
+      {
+        signature: 'catalog(scope?: ScopeKey): ToolCatalogResolution',
+        description: 'Report the names one scope\'s model-facing catalog omits and the stage that omitted each. Read-only: it records what resolution already decided and never changes admission.',
+        parameters: [{ name: 'scope', description: 'the viewing scope (the agent); omitted = the global view.' }],
+        returns: 'the presentation mode and the sorted omissions.',
       },
       {
         signature: 'get(name: string, scope?: ScopeKey): ToolDefinition | undefined',
@@ -3754,8 +3879,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     methods: [
       {
         signature: 'async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer>',
-        description: 'Ask the scoped answerer waterfall and wait for the user\'s answer.\n\nWhen a caller supplies an agent, human interaction is valid only for the exact live runtime root. Runtime ownership, not durable session lineage, decides this boundary: an owned child has no human answerer and would block forever, while a lineage-bearing session resumed as a new runtime root may ask normally.',
-        parameters: [{ name: 'request', description: 'Questions, owner agent, and abort signal.' }],
+        description: 'Ask the scoped answerer waterfall and wait for the user\'s answer.\n\nWhen a caller supplies an agent, human interaction is valid only for the exact live runtime root. Runtime ownership, not durable session lineage, decides this boundary: an owned child has no human answerer and would block forever, while a lineage-bearing session resumed as a new runtime root may ask normally.\n\nA successful answer appends the log-only `user-question/answered` receipt to the calling agent\'s session. The receipt never changes the returned answer and is skipped for an agentless ask (no session to record it on).',
+        parameters: [{ name: 'request', description: 'Questions, owner agent, optional tool call, and abort signal.' }],
         returns: 'The answer chosen or typed by the human.',
         throws: ['{UserQuestionError} code `ASK_ABORTED` when the supplied signal is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent is not the registry\'s exact live instance, or `DELEGATED_CALLER` when that live agent is owned by another agent.'],
       },
@@ -3777,6 +3902,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Register a fetch provider. Throws WebError `WEB_DUPLICATE_PROVIDER` if its id is already registered for fetch. Returns a disposer; disposed with the calling fiber.',
         parameters: [{ name: 'provider', description: 'the provider; its `id` is the registry key.' }],
         returns: 'the disposer that unregisters the provider.',
+      },
+      {
+        signature: 'resolvedSearchProviderId(): string | undefined',
+        description: 'Which search provider a call made now would use, or `undefined` when none can serve it. Exposes the same resolution `search()` performs, so a caller observing an execution can name the provider without re-deriving the selection rules or reaching into private state.',
+        parameters: [],
+        returns: 'the resolved provider id, or `undefined` when selection would throw.',
       },
       {
         signature: 'async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>',
@@ -4482,6 +4613,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'serverName', description: 'the configured `serverName` to refresh.' }],
   },
   {
+    name: 'mcp/connection',
+    mode: 'emit',
+    signature: '\'mcp/connection\'(fact: McpConnectionFact): void',
+    summary: 'One MCP connection lifecycle fact.',
+    description: 'One MCP connection lifecycle fact.',
+    parameters: [{ name: 'fact', description: 'server identity, status, attempt budget and failure text.' }],
+  },
+  {
     name: 'permission-presets/catalog-changed',
     mode: 'emit',
     signature: '\'permission-presets/catalog-changed\'(): void',
@@ -4947,7 +5086,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AskUserQuestionRequestEvent',
-    declaration: 'export interface AskUserQuestionRequestEvent {\n    questions: AskUserQuestionItem[];\n    agent?: Agent;\n    signal?: AbortSignal;\n}',
+    declaration: 'export interface AskUserQuestionRequestEvent {\n    questions: AskUserQuestionItem[];\n    agent?: Agent;\n    callId?: ToolCallId;\n    signal?: AbortSignal;\n}',
   },
   {
     name: 'AssembleContext',
@@ -5086,6 +5225,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface BundleRowInfo {\n    rowId: string;\n    moduleName: string;\n    meta?: PluginLocalizedMeta;\n    entryId?: PluginEntryId;\n}',
   },
   {
+    name: 'CandidateGroups',
+    declaration: 'export interface CandidateGroups {\n    readonly metadata: readonly MetadataCandidateGroup[];\n    readonly l1?: L1CandidateGroup;\n}',
+  },
+  {
     name: 'ChangeResult',
     declaration: 'export interface ChangeResult {\n    changed: boolean;\n    application: \'applied\' | \'restart-required\' | \'overridden\' | \'failed\' | \'cancelled\';\n    stage: \'install\' | \'enable\' | \'remove\';\n    target: string;\n    enabled?: boolean;\n    error?: ManagementError;\n    warnings?: string[];\n    packageResult?: PackageResult;\n    bundle?: string;\n    pendingBuilds?: string[];\n    approvedBuilds?: string[];\n    registries?: Registry[];\n    failedAt?: \'registry\' | \'spec-host\';\n}',
   },
@@ -5144,6 +5287,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CompactionId',
     declaration: 'export type CompactionId = Branded<\'CompactionId\'>;',
+  },
+  {
+    name: 'CompactionPressureAssessment',
+    declaration: 'export interface CompactionPressureAssessment {\n    routeKnown: boolean;\n    totalTokens: number;\n    thresholdTokens?: number;\n    retainTokens?: number;\n    required: boolean;\n    compactable: boolean;\n    reason?: \'route-unknown\' | \'below-threshold\' | \'no-safe-range\' | \'summary-disabled\';\n}',
   },
   {
     name: 'CompactionResult',
@@ -5254,12 +5401,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ContinuableSubagentDescriptorData extends SubagentDescriptorBase {\n    readonly mode: \'continuable\';\n    readonly label: string;\n    readonly agentProvider?: string;\n    readonly agentModel?: string;\n    readonly agentReasoningEffort?: ReasoningEffortId;\n    readonly persona?: string;\n    readonly toolFilter?: ToolRestriction;\n}',
   },
   {
+    name: 'ContinuumHybridCompletion',
+    declaration: 'export interface ContinuumHybridCompletion {\n    readonly plan: HybridRecallPlan;\n    readonly alternatives?: readonly MemoryRecord[];\n    readonly candidates: readonly RoutedMemoryCandidate[];\n    readonly dropped: readonly RoutedCandidateDrop[];\n    readonly evidence: L1RouteEvidence;\n    readonly gateEvidence: L1GateEvidence;\n    readonly candidateKeys: readonly RecordKey[];\n    readonly active: boolean;\n}',
+  },
+  {
+    name: 'ContinuumHybridDraftStage',
+    declaration: 'export interface ContinuumHybridDraftStage {\n    readonly draft: HybridDraft;\n    readonly request: HybridRecallRequest;\n    readonly currentSnapshot?: () => Promise<boolean>;\n    readonly candidates: readonly MemoryCandidate[];\n    readonly activeRecords: number;\n    readonly tags: readonly MemoryTagProjection[];\n}',
+  },
+  {
     name: 'ContinuumMemoryController',
-    declaration: 'export class ContinuumMemoryController {\n    constructor(private readonly store: MemoryRecordStore, config: ContinuumMemorySwitch);\n    state(): ContinuumMemorySwitchDecision;\n    setSwitch(config: ContinuumMemorySwitch): ContinuumMemorySwitchDecision;\n    beginRead(principal: ContinuumMemoryPrincipal): ContinuumMemoryReadTicket | undefined;\n    read(ticket: ContinuumMemoryReadTicket, config: MemoryRetrievalConfig, query: string): MemoryWorkingSet | undefined;\n    summary(ticket: ContinuumMemoryReadTicket, config: ContinuumSummaryTreeConfig = {}): ContinuumSummaryTreeNode | undefined;\n    zoom(ticket: ContinuumMemoryReadTicket, path: string, config: ContinuumSummaryTreeConfig = {}): readonly ContinuumSummarySource[] | undefined;\n    isCurrent(ticket: ContinuumMemoryReadTicket): boolean;\n    observe(record: MemoryRecord): void;\n    supersede(record: MemoryRecord): void;\n    deactivate(id: MemoryId, expectedRevision: number): MemoryRecord;\n}',
+    declaration: 'export class ContinuumMemoryController {\n    constructor(private readonly store: MemoryRecordStore, config: ContinuumMemorySwitch, options: {\n        readonly legacyIndex?: boolean;\n        readonly authority?: ContinuumMemoryController[\'authority\'];\n    } = {});\n    state(): ContinuumMemorySwitchDecision;\n    setSwitch(config: ContinuumMemorySwitch): ContinuumMemorySwitchDecision;\n    beginRead(principal: ContinuumMemoryPrincipal): ContinuumMemoryReadTicket | undefined;\n    read(ticket: ContinuumMemoryReadTicket, config: MemoryRetrievalConfig, query: string): MemoryWorkingSet | undefined;\n    readWithReport(ticket: ContinuumMemoryReadTicket, config: MemoryRetrievalConfig, query: string): MemoryRetrievalOutcome | undefined;\n    isIndexedSource(ticket: ContinuumMemoryReadTicket, record: MemoryRecord): boolean;\n    authorizedCorpus(ticket: ContinuumMemoryReadTicket): readonly MemoryRecord[] | undefined;\n    summary(ticket: ContinuumMemoryReadTicket, config: ContinuumSummaryTreeConfig = {}): ContinuumSummaryTreeNode | undefined;\n    zoom(ticket: ContinuumMemoryReadTicket, path: string, config: ContinuumSummaryTreeConfig = {}): readonly ContinuumSummarySource[] | undefined;\n    isCurrent(ticket: ContinuumMemoryReadTicket): boolean;\n    invalidate(): void;\n    observe(record: MemoryRecord, session?: Session, attribution?: MemoryWriteAttribution, alreadyQueued: boolean = false): MemoryIndexObservation;\n    supersede(record: MemoryRecord): void;\n    deactivate(id: MemoryId, expected /* …truncated — full shape in source */',
   },
   {
     name: 'ContinuumMemoryPrincipal',
-    declaration: 'export interface ContinuumMemoryPrincipal {\n    readonly scopes: readonly string[];\n}',
+    declaration: 'export interface ContinuumMemoryPrincipal {\n    readonly userPartition?: string;\n    readonly scopes: readonly string[];\n}',
   },
   {
     name: 'ContinuumMemoryReadTicket',
@@ -5274,6 +5429,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ContinuumMemorySwitchDecision {\n    readonly enabled: boolean;\n    readonly mode: ContinuumMemorySwitch[\'mode\'];\n    readonly reason: \'disabled\' | \'reflex-required\' | \'ready\';\n}',
   },
   {
+    name: 'ContinuumRecordResolution',
+    declaration: 'export interface ContinuumRecordResolution {\n    readonly key: RecordKey;\n    readonly record?: MemoryRecord;\n    readonly unresolved?: \'missing-source\' | \'source-unavailable\' | \'revision-mismatch\';\n}',
+  },
+  {
     name: 'ContinuumSummarySource',
     declaration: 'export interface ContinuumSummarySource {\n    readonly recordId: MemoryRecord[\'id\'];\n    readonly sourceRefs: readonly MemorySourceRef[];\n}',
   },
@@ -5284,6 +5443,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ContinuumSummaryTreeNode',
     declaration: 'export interface ContinuumSummaryTreeNode {\n    readonly path: string;\n    readonly label: string;\n    readonly summary: string;\n    readonly itemIds: readonly string[];\n    readonly children: readonly ContinuumSummaryTreeNode[];\n}',
+  },
+  {
+    name: 'ContinuumTaxonomyPreparation',
+    declaration: 'export interface ContinuumTaxonomyPreparation {\n    readonly taxonomy: MemoryTaxonomyIdentity;\n    readonly eligible: number;\n    readonly alreadyComplete: number;\n    readonly completed: number;\n    readonly missingSource: number;\n    readonly failed: number;\n    readonly pending: number;\n}',
   },
   {
     name: 'CordisDynamicPackageId',
@@ -5658,6 +5821,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface FsWriteOutcome {\n    operation: \'create\' | \'update\';\n    version: FsVersion;\n    before: string | null;\n    after: string;\n}',
   },
   {
+    name: 'FusedRecord',
+    declaration: 'export interface FusedRecord extends RecordKey {\n    readonly fusedRank: number;\n    readonly fusedScore: number;\n    readonly routeContributions: Readonly<Partial<Record<RouteId, number>>>;\n    readonly matchSpan?: SourceSpan;\n}',
+  },
+  {
     name: 'GenerateOptions',
     declaration: 'export interface GenerateOptions {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: \'compaction\' | \'session-title\';\n}',
   },
@@ -5720,6 +5887,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'HostConnectionRpc',
     declaration: 'export interface HostConnectionRpc {\n    handle(channel: string, handler: ConnectionRpcHandler): () => Promise<void>;\n    intercept(channel: \'/api\', matches: ConnectionRpcEndpointMatcher, handler: ConnectionRpcHandler): () => Promise<void>;\n}',
+  },
+  {
+    name: 'HybridDraft',
+    declaration: 'export interface HybridDraft {\n    readonly snapshotVersion: number;\n    readonly directRoutes: readonly RankedRoute[];\n    readonly metadataRoute: RankedRoute;\n    readonly l1Route?: RankedRoute;\n    readonly candidateKeys: readonly RecordKey[];\n    readonly unranked: readonly UnrankedRecord[];\n    readonly budgetDrops: readonly RouteBudgetDrop[];\n    readonly unsettled: readonly UnsettledRange[];\n}',
+  },
+  {
+    name: 'HybridRankingLimits',
+    declaration: 'export interface HybridRankingLimits {\n    readonly maxPool: number;\n    readonly maxRerankCandidates: number;\n    readonly maxCandidates: number;\n    readonly routeAbove: number;\n    readonly rrfK: number;\n    readonly bm25K1: number;\n    readonly bm25B: number;\n    readonly maxQueryTermsPerStatement: number;\n    readonly queryCacheEntries: number;\n    readonly maxPostingRows: number;\n    readonly maxSourceSpansPerTerm: number;\n    readonly protectLexicalRecall: boolean;\n    readonly routeWeights?: Readonly<Partial<Record<RouteId, number>>>;\n}',
+  },
+  {
+    name: 'HybridRecall',
+    declaration: 'export interface HybridRecall extends HybridDraft {\n    readonly l1Route: RankedRoute;\n    readonly fusedCases: readonly FusedRecord[];\n    readonly gateEvidence: L1GateEvidence;\n}',
+  },
+  {
+    name: 'HybridRecallPlan',
+    declaration: 'export interface HybridRecallPlan extends HybridRecall {\n    readonly routes: readonly RankedRoute[];\n    readonly routeRanks: ReadonlyMap<string, RecallRouteFacts>;\n    readonly jevCandidates: readonly FusedRecord[];\n    readonly capacityDrops: readonly RecordKey[];\n    readonly active: boolean;\n}',
+  },
+  {
+    name: 'HybridRecallRequest',
+    declaration: 'export interface HybridRecallRequest {\n    readonly visible?: ReadonlyMap<string, number> | undefined;\n    readonly selector: SnapshotSelector;\n    readonly query: string;\n    readonly metadata: CandidateGroups[\'metadata\'];\n    readonly authorized?: readonly MemoryRecord[] | undefined;\n    readonly readbacks?: readonly MemoryCandidate[];\n    readonly limits: HybridRankingLimits;\n}',
   },
   {
     name: 'ImageAttachmentLimits',
@@ -6031,11 +6218,39 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'KvUnit',
-    declaration: 'export interface KvUnit {\n    loadAll(): Promise<{\n        tables: Record<string, Record<string, unknown>>;\n        global: unknown;\n    }>;\n    putRecord(table: string, key: string, value: unknown): Promise<void>;\n    deleteRecord(table: string, key: string): Promise<void>;\n    backupRecord?(table: string, key: string): Promise<string>;\n    setGlobal(value: unknown): Promise<void>;\n    close(): Promise<void>;\n}',
+    declaration: 'export interface KvUnit {\n    loadAll(): Promise<{\n        tables: Record<string, Record<string, unknown>>;\n        global: unknown;\n    }>;\n    getRecord(table: string, key: string): Promise<unknown>;\n    listRecordKeys(table: string): Promise<readonly string[]>;\n    putRecord(table: string, key: string, value: unknown): Promise<void>;\n    deleteRecord(table: string, key: string): Promise<void>;\n    backupRecord?(table: string, key: string): Promise<string>;\n    setGlobal(value: unknown): Promise<void>;\n    getGlobal(): Promise<unknown>;\n    close(): Promise<void>;\n}',
   },
   {
     name: 'KvUnitDescriptor',
     declaration: 'export interface KvUnitDescriptor {\n    readonly name: string;\n    readonly version: number;\n    readonly tables: readonly string[];\n    readonly hasGlobal: boolean;\n    readonly layout?: \'single\' | \'per-record\';\n    readonly compatibleVersions?: readonly number[];\n}',
+  },
+  {
+    name: 'L1CandidateGroup',
+    declaration: 'export interface L1CandidateGroup {\n    readonly taxonomy: MemoryTaxonomyIdentity;\n    readonly selectedTagIds: readonly string[];\n    readonly untaggedLimit: number;\n    readonly status: \'settled\' | \'empty\' | \'unavailable\';\n}',
+  },
+  {
+    name: 'L1GateEvidence',
+    declaration: 'export interface L1GateEvidence {\n    readonly triggered: boolean;\n    readonly status: \'not-triggered\' | \'applied\' | \'empty-categories\' | \'unavailable\';\n    readonly selectedTagIds: readonly string[];\n    readonly excludedKeys: readonly RecordKey[];\n}',
+  },
+  {
+    name: 'L1QueryCategories',
+    declaration: 'export interface L1QueryCategories {\n    readonly taxonomy: MemoryTaxonomyIdentity;\n    readonly tags: readonly string[];\n}',
+  },
+  {
+    name: 'L1RankedRecord',
+    declaration: 'export interface L1RankedRecord extends L1RecordKey {\n    readonly fusedRank: number;\n    readonly fusedScore: number;\n    readonly routeContributions: Readonly<Record<string, number>>;\n    readonly matchSpan?: {\n        readonly start: number;\n        readonly end: number;\n    };\n}',
+  },
+  {
+    name: 'L1RecordKey',
+    declaration: 'export interface L1RecordKey {\n    readonly recordId: string;\n    readonly revision: number;\n}',
+  },
+  {
+    name: 'L1RouteEvidence',
+    declaration: 'export interface L1RouteEvidence {\n    readonly status: \'ranked\' | \'empty\' | \'unavailable\';\n    readonly offered: number;\n    readonly matched: number;\n    readonly compensated: number;\n    readonly rows: readonly L1RouteRecord[];\n}',
+  },
+  {
+    name: 'L1RouteRecord',
+    declaration: 'export interface L1RouteRecord extends L1RankedRecord {\n    readonly matchedTags: readonly string[];\n    readonly compensation: boolean;\n}',
   },
   {
     name: 'LlmAdapter',
@@ -6103,7 +6318,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>;\n    async prepareCall(config: LlmCallConfig, signal?: AbortSignal): Promise<PreparedLlmCall>;\n    stream(options: GenerateOptions) /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>;\n    async prepareCall(config: LlmCallConfig, signal?: AbortSignal): Promise<PreparedLlmCall>;\n    stream(options: GenerateOptions, /* …truncated — full shape in source */',
   },
   {
     name: 'LocalAtInput',
@@ -6162,6 +6377,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ManualCompactAgentContext extends CompactionAgentContext {\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n}',
   },
   {
+    name: 'McpConnectionFact',
+    declaration: 'export interface McpConnectionFact {\n    readonly serverName: string;\n    readonly transport: \'stdio\' | \'streamable-http\';\n    readonly status: \'ready\' | \'failed\' | \'gave-up\';\n    readonly attempt: number;\n    readonly maxAttempts: number;\n    readonly protocolVersion?: string;\n    readonly serverInfo?: string;\n    readonly error?: string;\n}',
+  },
+  {
     name: 'McpResourceProvider',
     declaration: 'export interface McpResourceProvider {\n    request(request: McpResourceRequest, exec: ToolExecution): Promise<JsonValue>;\n}',
   },
@@ -6170,20 +6389,44 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type McpResourceRequest = {\n    method: \'resources/list\' | \'resources/templates/list\';\n    cursor?: string;\n} | {\n    method: \'resources/read\';\n    uri: string;\n};',
   },
   {
+    name: 'MemoryAttachmentDerivation',
+    declaration: 'export interface MemoryAttachmentDerivation {\n    readonly source: MemorySourceRef;\n    readonly attachmentId: FileBlock[\'attachment\'][\'attachmentId\'];\n    readonly mediaType: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly text: string;\n    readonly producer: {\n        readonly tool: string;\n        readonly version: string;\n        readonly model?: string;\n    };\n    readonly generatedAt: number;\n    readonly verification: {\n        readonly status: \'verified\' | \'missing\' | \'unverified\';\n        readonly checkedAt: number;\n    };\n}',
+  },
+  {
+    name: 'MemoryAudience',
+    declaration: 'export type MemoryAudience = \'session\' | \'task\' | \'project\' | \'user\' | \'shared\';',
+  },
+  {
     name: 'MemoryCandidate',
-    declaration: 'export interface MemoryCandidate {\n    readonly id: MemoryId;\n    readonly record: MemoryRecord;\n    readonly score: number;\n    readonly excerpt: string;\n    readonly excerptStart: number;\n    readonly excerptEnd: number;\n}',
+    declaration: 'export interface MemoryCandidate {\n    readonly id: MemoryId;\n    readonly record: MemoryRecord;\n    readonly score: number;\n    readonly excerpt: string;\n    readonly sourceLength?: number;\n    readonly excerptStart: number;\n    readonly excerptEnd: number;\n}',
   },
   {
     name: 'MemoryCandidatePool',
-    declaration: 'export type MemoryCandidatePool = \'lexical\' | \'all\';',
+    declaration: 'export type MemoryCandidatePool = \'lexical\' | \'all\' | \'hybrid\';',
   },
   {
     name: 'MemoryDomainId',
     declaration: 'export type MemoryDomainId = Branded<\'MemoryDomainId\'>;',
   },
   {
+    name: 'MemoryDroppedRecord',
+    declaration: 'export interface MemoryDroppedRecord {\n    readonly id: MemoryId;\n    readonly reason: MemoryDropReason;\n}',
+  },
+  {
+    name: 'MemoryDropReason',
+    declaration: 'export type MemoryDropReason = \'candidate-limit\' | \'byte-budget\' | \'excerpt-budget\' | \'no-query-match\' | \'jev-k2\';',
+  },
+  {
     name: 'MemoryId',
     declaration: 'export type MemoryId = Branded<\'MemoryId\'>;',
+  },
+  {
+    name: 'MemoryIndexAppliedRecord',
+    declaration: 'export interface MemoryIndexAppliedRecord {\n    readonly recordId: MemoryId;\n    readonly revision: number;\n    readonly terms: readonly string[];\n}',
+  },
+  {
+    name: 'MemoryIndexObservation',
+    declaration: 'export type MemoryIndexObservation = readonly SessionEvent<\'continuum/memory-index-rebuilt\' | \'continuum/memory-index-queued\'>[];',
   },
   {
     name: 'MemoryIndexRebuildResult',
@@ -6194,12 +6437,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type MemoryPrincipalId = Branded<\'MemoryPrincipalId\'>;',
   },
   {
+    name: 'MemoryPublication',
+    declaration: 'export interface MemoryPublication {\n    readonly subject: MemorySubject;\n    readonly audience: MemoryAudience;\n}',
+  },
+  {
+    name: 'MemoryRankedRecord',
+    declaration: 'export interface MemoryRankedRecord {\n    readonly id: MemoryId;\n    readonly score: number;\n    readonly matchedTerms: readonly string[];\n}',
+  },
+  {
     name: 'MemoryRecord',
-    declaration: 'export interface MemoryRecord {\n    readonly id: MemoryId;\n    readonly revision: number;\n    readonly kind: \'fact\' | \'task\' | \'decision\';\n    readonly scope: string;\n    readonly content: string;\n    readonly sourceRefs: readonly [\n        MemorySourceRef,\n        ...MemorySourceRef[]\n    ];\n    readonly status: MemoryStatus;\n    readonly supersedes?: MemoryId;\n}',
+    declaration: 'export interface MemoryRecord {\n    readonly id: MemoryId;\n    readonly revision: number;\n    readonly kind: \'fact\' | \'task\' | \'decision\';\n    readonly scope: string;\n    readonly content: string;\n    readonly sourceRefs: readonly [\n        MemorySourceRef,\n        ...MemorySourceRef[]\n    ];\n    readonly attachmentDerivations?: readonly MemoryAttachmentDerivation[];\n    readonly sourceTimes?: readonly MemorySourceTime[];\n    readonly status: MemoryStatus;\n    readonly supersedes?: MemoryId;\n}',
   },
   {
     name: 'MemoryRecordIndex',
-    declaration: 'export class MemoryRecordIndex {\n    rebuild(records: readonly MemoryRecord[]): MemoryIndexRebuildResult;\n    enqueue(record: MemoryRecord): void;\n    rebuildPending(limit: number): MemoryIndexRebuildResult;\n    pendingCount(): number;\n    indexedCount(): number;\n    idsForTerms(terms: readonly string[]): readonly MemoryId[];\n}',
+    declaration: 'export class MemoryRecordIndex {\n    rebuild(records: readonly MemoryRecord[]): MemoryIndexRebuildResult;\n    enqueue(record: MemoryRecord): void;\n    rebuildPending(limit: number): MemoryIndexRebuildResult;\n    rebuildPendingWithApplied(limit: number): {\n        readonly result: MemoryIndexRebuildResult;\n        readonly applied: readonly MemoryIndexAppliedRecord[];\n    };\n    static termsOf(record: MemoryRecord): readonly string[];\n    containsRevision(record: MemoryRecord): boolean;\n    pendingCount(): number;\n    indexedCount(): number;\n    idsForTerms(terms: readonly string[]): readonly MemoryId[];\n}',
   },
   {
     name: 'MemoryRecordStore',
@@ -6207,23 +6458,67 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'MemoryRetrievalConfig',
-    declaration: 'export interface MemoryRetrievalConfig {\n    readonly maxCandidates: number;\n    readonly maxExcerptBytes: number;\n    readonly maxTotalBytes: number;\n    readonly candidatePool?: MemoryCandidatePool | undefined;\n    readonly index?: MemoryRecordIndex;\n}',
+    declaration: 'export interface MemoryRetrievalConfig {\n    readonly maxCandidates: number;\n    readonly maxExcerptBytes: number;\n    readonly maxTotalBytes: number;\n    readonly candidatePool?: MemoryCandidatePool | undefined;\n    readonly index?: MemoryRecordIndex;\n    readonly evidenceRecall?: boolean | undefined;\n}',
+  },
+  {
+    name: 'MemoryRetrievalOutcome',
+    declaration: 'export interface MemoryRetrievalOutcome {\n    readonly workingSet: MemoryWorkingSet;\n    readonly report: MemoryRetrievalReport;\n    readonly facts: MemoryRetrievalSourceFacts;\n}',
+  },
+  {
+    name: 'MemoryRetrievalParticipant',
+    declaration: 'export interface MemoryRetrievalParticipant {\n    readonly record: MemoryRecord;\n    readonly score: number;\n    readonly matchedTerms: readonly string[];\n}',
+  },
+  {
+    name: 'MemoryRetrievalReport',
+    declaration: 'export interface MemoryRetrievalReport {\n    readonly candidatePool: MemoryCandidatePool;\n    readonly activeRecords: number;\n    readonly candidateRecords: number;\n    readonly terms: readonly string[];\n    readonly ranked: readonly MemoryRankedRecord[];\n    readonly rankedRecords: number;\n    readonly matchedRecords: number;\n    readonly dropped: readonly MemoryDroppedRecord[];\n    readonly droppedRecords: number;\n    readonly bytes: number;\n}',
+  },
+  {
+    name: 'MemoryRetrievalSourceFacts',
+    declaration: 'export interface MemoryRetrievalSourceFacts {\n    readonly candidatePool: MemoryCandidatePool;\n    readonly terms: readonly string[];\n    readonly participants: readonly MemoryRetrievalParticipant[];\n    readonly candidates: readonly MemoryCandidate[];\n    readonly excluded: readonly MemoryDroppedRecord[];\n    readonly prefiltered: readonly MemoryRecord[];\n    readonly handoff: readonly MemoryCandidate[];\n}',
   },
   {
     name: 'MemorySourceRef',
     declaration: 'export interface MemorySourceRef {\n    readonly sessionId: SessionId;\n    readonly eventSeq: SessionSeq;\n}',
   },
   {
+    name: 'MemorySourceTime',
+    declaration: 'export interface MemorySourceTime {\n    readonly source: MemorySourceRef;\n    readonly sourceSessionIndex: number;\n    readonly messageIndex: number;\n    readonly rawMessageIndex: number;\n    readonly role?: \'user\' | \'assistant\';\n    readonly statementTime: MemoryStatementTime | null;\n}',
+  },
+  {
+    name: 'MemoryStatementTime',
+    declaration: 'export interface MemoryStatementTime {\n    readonly raw: string;\n    readonly value?: string;\n    readonly precision: \'minute\' | \'day\' | \'unknown\';\n    readonly granularity: \'session\';\n    readonly zone: \'unspecified\';\n}',
+  },
+  {
     name: 'MemoryStatus',
     declaration: 'export type MemoryStatus = \'active\' | \'superseded\' | \'deactivated\';',
+  },
+  {
+    name: 'MemorySubject',
+    declaration: 'export type MemorySubject = \'profile\' | \'preference\' | \'event\' | \'knowledge\' | \'execution\' | \'context\';',
+  },
+  {
+    name: 'MemoryTagProjection',
+    declaration: 'export interface MemoryTagProjection {\n    readonly userPartition: string;\n    readonly scope: string;\n    readonly key: RecordKey;\n    readonly taxonomy: MemoryTaxonomyIdentity;\n    readonly tags: readonly string[];\n    readonly complete: boolean;\n}',
   },
   {
     name: 'MemoryTaskId',
     declaration: 'export type MemoryTaskId = Branded<\'MemoryTaskId\'>;',
   },
   {
+    name: 'MemoryTaxonomyIdentity',
+    declaration: 'export interface MemoryTaxonomyIdentity {\n    readonly version: string;\n    readonly sha256: string;\n}',
+  },
+  {
     name: 'MemoryWorkingSet',
     declaration: 'export interface MemoryWorkingSet {\n    readonly query: string;\n    readonly candidates: readonly MemoryCandidate[];\n    readonly text: string;\n    readonly bytes: number;\n}',
+  },
+  {
+    name: 'MemoryWriteAttribution',
+    declaration: 'export interface MemoryWriteAttribution {\n    readonly writeId: string;\n    readonly origin: MemoryWriteOrigin;\n    readonly attemptId?: string;\n}',
+  },
+  {
+    name: 'MemoryWriteOrigin',
+    declaration: 'export type MemoryWriteOrigin = \'explicit\' | \'user-message\' | \'compaction\' | \'execution\';',
   },
   {
     name: 'Message',
@@ -6315,7 +6610,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'MessageSourceMap',
-    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        readonly entrypoint?: \'web\' | \'sdk\';\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+  },
+  {
+    name: 'MetadataCandidateGroup',
+    declaration: 'export interface MetadataCandidateGroup {\n    readonly kinds?: readonly MemoryRecord[\'kind\'][];\n    readonly origins?: readonly MemoryWriteOrigin[];\n    readonly sessionId?: MemorySourceRef[\'sessionId\'];\n    readonly rootSessionId?: MemorySourceRef[\'sessionId\'];\n    readonly partition?: string;\n    readonly timeFrom?: number;\n    readonly timeTo?: number;\n    readonly eventSeqFrom?: MemorySourceRef[\'eventSeq\'];\n    readonly eventSeqTo?: MemorySourceRef[\'eventSeq\'];\n    readonly turn?: number;\n    readonly step?: number;\n    readonly recentBy?: \'time\' | \'eventSeq\';\n}',
   },
   {
     name: 'ModelCatalog',
@@ -6531,7 +6830,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreStepDecision',
-    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n};',
+    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n    reason?: string;\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n};',
   },
   {
     name: 'PreToolDecision',
@@ -6650,6 +6949,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type QueueAction = {\n    readonly kind: \'edit\';\n    readonly content: readonly TextBlock[];\n} | {\n    readonly kind: \'remove\';\n} | {\n    readonly kind: \'steer\';\n};',
   },
   {
+    name: 'RankedRoute',
+    declaration: 'export interface RankedRoute {\n    readonly routeId: RouteId;\n    readonly rows: readonly RankedRouteRow[];\n}',
+  },
+  {
+    name: 'RankedRouteRow',
+    declaration: 'export interface RankedRouteRow {\n    readonly key: RecordKey;\n    readonly score: number;\n    readonly rank: number;\n    readonly fusedScore?: number;\n    readonly fusedRank?: number;\n    readonly routeContributions?: Readonly<Partial<Record<RouteId, number>>>;\n    readonly matchedTerms: readonly string[];\n    readonly sourceSpans: readonly SourceSpan[];\n}',
+  },
+  {
     name: 'ReadFileLine',
     declaration: 'export interface ReadFileLine {\n    number: number;\n    text: string;\n}',
   },
@@ -6670,6 +6977,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ReasoningEffortId = Branded<\'ReasoningEffortId\'>;',
   },
   {
+    name: 'RecallRouteFacts',
+    declaration: 'export interface RecallRouteFacts {\n    readonly routeRanks: Readonly<Partial<Record<RouteId, number>>>;\n    readonly matchedTerms: readonly string[];\n    readonly sourceSpans: readonly {\n        readonly start: number;\n        readonly end: number;\n    }[];\n}',
+  },
+  {
+    name: 'RecordKey',
+    declaration: 'export interface RecordKey {\n    readonly recordId: string;\n    readonly revision: number;\n}',
+  },
+  {
     name: 'RecurringScheduleRecord',
     declaration: 'export type RecurringScheduleRecord = EveryScheduleRecord | DailyScheduleRecord | WeeklyScheduleRecord | CronScheduleRecord;',
   },
@@ -6687,7 +7002,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReflexConnectionInput',
-    declaration: 'export interface ReflexConnectionInput {\n    readonly endpoint: string;\n    readonly model: string;\n    readonly effort: \'low\' | \'high\';\n    readonly timeoutMs: number;\n    readonly protocol: \'openjev\' | \'typesafe\';\n    readonly apiKeyEnv?: string;\n    readonly apiKey?: string;\n}',
+    declaration: 'export interface ReflexConnectionInput {\n    readonly endpoint: string;\n    readonly model: string;\n    readonly effort: \'low\' | \'high\';\n    readonly timeoutMs: number;\n    readonly protocol: \'openjev\' | \'typesafe\' | \'chat-completions\';\n    readonly apiKeyEnv?: string;\n    readonly apiKey?: string;\n}',
   },
   {
     name: 'ReflexConnectionResult',
@@ -6786,6 +7101,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RenderedDocumentBytes extends WorkspaceFileBytes {\n    readonly missingFonts: string[];\n    readonly generation: OfficeToPdfGeneration;\n}',
   },
   {
+    name: 'ReplayAdmissionScope',
+    declaration: 'export interface ReplayAdmissionScope {\n    readonly replayId: string;\n    readonly afterSeq: SessionSeq;\n}',
+  },
+  {
     name: 'ReplayEnvelope',
     declaration: 'export interface ReplayEnvelope {\n    response: unknown;\n    blocks?: readonly unknown[];\n}',
   },
@@ -6796,10 +7115,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RequestErrorAction',
     declaration: 'export type RequestErrorAction = {\n    kind: \'retry\';\n} | undefined;',
-  },
-  {
-    name: 'RequestHeaderReason',
-    declaration: 'export type RequestHeaderReason = \'initial\' | \'resume\' | \'change\' | \'series\';',
   },
   {
     name: 'RequestImageAttachment',
@@ -6847,7 +7162,23 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResumeAgentOptions',
-    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly parentAgent?: Agent;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly parentAgent?: Agent;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly ownsOpenTurn?: (events: readonly SessionEvent[]) => boolean;\n    readonly setup?: AgentSetup;\n}',
+  },
+  {
+    name: 'RouteBudgetDrop',
+    declaration: 'export interface RouteBudgetDrop {\n    readonly routeId?: RouteId;\n    readonly key?: RecordKey;\n    readonly reason: \'route-capacity\' | \'query-budget\' | \'source-span-capacity\';\n    readonly unread?: UnexaminedRange;\n}',
+  },
+  {
+    name: 'RoutedCandidateDrop',
+    declaration: 'export interface RoutedCandidateDrop {\n    readonly key: RecordKey;\n    readonly reason: \'stale-record\' | \'excerpt-budget\';\n}',
+  },
+  {
+    name: 'RoutedMemoryCandidate',
+    declaration: 'export interface RoutedMemoryCandidate extends MemoryCandidate {\n    readonly snapshotVersion?: number;\n    readonly fusedRank: number;\n    readonly fusedScore: number;\n    readonly routeContributions: Readonly<Partial<Record<RouteId, number>>>;\n    readonly lexicalHit: boolean;\n    readonly routeFacts: RecallRouteFacts;\n}',
+  },
+  {
+    name: 'RouteId',
+    declaration: 'export type RouteId = \'metadata\' | \'l1\' | `${WindowOrder}`;',
   },
   {
     name: 'RpcId',
@@ -7011,7 +7342,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
+    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    readonly restoredFromLog: boolean;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    containsEvent(event: SessionEvent): boolean;\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T> & {\n            ignorable?: never;\n        }\n    ] : [\n        opts?: {\n            ignorable: true;\n        }\n    ]): SessionEvent<T>;\n    get executionEndpoint(): string | undefined;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | unde /* …truncated — full shape in source */',
   },
   {
     name: 'SessionAccess',
@@ -7099,7 +7430,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionEventMap',
-    declaration: 'export interface SessionEventMap {\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n    };\n    \'step/start\': {\n        turn: number;\n        step: number;\n    };\n    \'step/end\': {\n        turn: number;\n        step: number;\n    };\n    \'user/message\': UserMessage;\n    \'developer/message\': {\n        turn: number;\n        step: number;\n        message: DeveloperMessage;\n        headerSeq?: SessionSeq;\n    };\n    \'system/message\': {\n        turn: number;\n        step: number;\n        message: SystemMessage;\n    };\n    \'assistant/message\': {\n        turn: number;\n        step: number;\n        message: AssistantMessage;\n        stream: AssistantStreamRecord[];\n        usage?: TokenUsage;\n        interrupted?: true;\n    };\n    \'assistant/attempt\': {\n        turn: number;\n        step: number;\n        stream: AssistantStreamRecord[];\n    };\n    \'tool/call\': {\n        turn: number;\n        step: number;\n        callId: ToolCallId;\n        name: string;\n        arguments: string;\n    };\n    \'tool/result\': {\n        turn: number;\n        step: number;\n        message: ToolResultMessage;\n        error?: {\n            name: string;\n            code: string;\n            reason?: string;\n        };\n        meta?: JsonValue;\n    };\n    \'request/header\': {\n        header: EpochHeader;\n        reason: RequestHeaderReason;\n        startsSeries?: true;\n    };\n    \'request/context\': RequestContext;\n    \'session/end-seed\': {\n   /* …truncated — full shape in source */',
+    declaration: 'export interface SessionEventMap {\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n        blockedReason?: string;\n    };\n    \'turn/pre-step\': {\n        turn: number;\n        step: number;\n        disposition: \'entered\' | \'rejected\' | \'cancelled\';\n        claimedMessageIds: MessageId[];\n        enteredMessageIds?: MessageId[];\n        rejectedMessageIds?: MessageId[];\n        blockedReason?: string;\n        rewrite?: {\n            addedMessageIds: MessageId[];\n            removedMessageIds: MessageId[];\n        };\n    };\n    \'step/start\': {\n        turn: number;\n        step: number;\n    };\n    \'step/end\': {\n        turn: number;\n        step: number;\n    };\n    \'user/message\': UserMessage;\n    \'developer/message\': {\n        turn: number;\n        step: number;\n        message: DeveloperMessage;\n        headerSeq?: SessionSeq;\n    };\n    \'system/message\': {\n        turn: number;\n        step: number;\n        message: SystemMessage;\n    };\n    \'assistant/message\': {\n        turn: number;\n        step: number;\n        message: AssistantMessage;\n        stream: AssistantStreamRecord[];\n        usage?: TokenUsage;\n        interrupted?: true;\n        prefixEnd?: SessionSeq;\n    };\n    \'assistant/attempt\': {\n        turn: number;\n        step: number;\n        stream: AssistantStreamRecord[];\n        prefixEnd?: SessionSeq;\n    };\n    \'tool/call\': {\n        turn: number;\n        step: number;\n        callId: Tool /* …truncated — full shape in source */',
   },
   {
     name: 'SessionEventMetadataFilter',
@@ -7402,6 +7733,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionResultRange {\n    from?: number;\n    to?: number;\n}',
   },
   {
+    name: 'SessionRunContext',
+    declaration: 'export interface SessionRunContext {\n    readonly runId: string;\n    readonly triggerKind: \'manual\' | \'sdk\' | \'schedule\' | \'condition\' | \'evaluation\' | \'debug-replay\';\n}',
+  },
+  {
     name: 'SessionSearchCursor',
     declaration: 'export type SessionSearchCursor = Branded<\'SessionSearchCursor\'>;',
   },
@@ -7467,7 +7802,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionTelemetryRecord',
-    declaration: 'export interface SessionTelemetryRecord {\n    channel: \'ledger\' | \'ops\';\n    time: number;\n    severity: SessionTelemetrySeverity;\n    attributes: Record<string, string | number>;\n    body: unknown;\n}',
+    declaration: 'export interface SessionTelemetryRecord {\n    channel: \'ledger\' | \'ops\';\n    time: number;\n    severity: SessionTelemetrySeverity;\n    attributes: Record<string, string | number>;\n    ledgerEnvelope?: Pick<SessionEvent, \'surfaceOp\' | \'sourceEventSeqs\' | \'ignorable\'>;\n    body: unknown;\n}',
   },
   {
     name: 'SessionTelemetrySeverity',
@@ -7579,11 +7914,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ShellExecRequest',
-    declaration: 'export interface ShellExecRequest {\n    command: string;\n    workdir?: string | undefined;\n    timeoutMs?: number | undefined;\n    onExpiry?: ShellExpiryPolicy | undefined;\n    stdoutMaxBytes?: number | undefined;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy?: SandboxExecutionPolicy | undefined;\n}',
+    declaration: 'export interface ShellExecRequest {\n    command: string;\n    agentId?: string | undefined;\n    workdir?: string | undefined;\n    timeoutMs?: number | undefined;\n    onExpiry?: ShellExpiryPolicy | undefined;\n    stdoutMaxBytes?: number | undefined;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy?: SandboxExecutionPolicy | undefined;\n}',
   },
   {
     name: 'ShellExecSpec',
-    declaration: 'export interface ShellExecSpec {\n    command: string;\n    workdir: string;\n    timeoutMs: number;\n    onExpiry: ShellExpiryPolicy;\n    stdoutMaxBytes: number;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy: SandboxExecutionPolicy | undefined;\n}',
+    declaration: 'export interface ShellExecSpec {\n    command: string;\n    agentId?: string | undefined;\n    workdir: string;\n    timeoutMs: number;\n    onExpiry: ShellExpiryPolicy;\n    stdoutMaxBytes: number;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy: SandboxExecutionPolicy | undefined;\n}',
   },
   {
     name: 'ShellExecution',
@@ -7659,7 +7994,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SkillLookupOptions',
-    declaration: 'export interface SkillLookupOptions {\n    readonly cwd?: string | undefined;\n    readonly signal?: AbortSignal | undefined;\n}',
+    declaration: 'export interface SkillLookupOptions {\n    readonly cwd?: string | undefined;\n    readonly signal?: AbortSignal | undefined;\n    readonly agentId?: string | undefined;\n}',
   },
   {
     name: 'SkillProvider',
@@ -7692,6 +8027,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SkillViewOptions',
     declaration: 'export interface SkillViewOptions extends SkillLookupOptions {\n    readonly scope?: ScopeKey | undefined;\n}',
+  },
+  {
+    name: 'SnapshotSelector',
+    declaration: 'export interface SnapshotSelector {\n    readonly userPartition: string;\n    readonly algorithmVersion: string;\n    readonly indexPath: string;\n    readonly scopes: readonly string[];\n    readonly snapshotVersion?: number;\n    readonly currentSessionId?: MemorySourceRef[\'sessionId\'];\n    readonly rootSessionId?: MemorySourceRef[\'sessionId\'];\n}',
+  },
+  {
+    name: 'SourceSpan',
+    declaration: 'export interface SourceSpan {\n    readonly start: number;\n    readonly end: number;\n}',
   },
   {
     name: 'SpawnTeammateRequest',
@@ -7987,7 +8330,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubprocessSpawnSpec',
-    declaration: 'export interface SubprocessSpawnSpec {\n    argv: readonly string[];\n    cwd: string;\n    stdio: SubprocessStdio;\n    graceMs: number;\n    signal?: AbortSignal | undefined;\n    env?: NodeJS.ProcessEnv | undefined;\n}',
+    declaration: 'export interface SubprocessSpawnSpec {\n    argv: readonly string[];\n    agentId?: string | undefined;\n    cwd: string;\n    stdio: SubprocessStdio;\n    graceMs: number;\n    signal?: AbortSignal | undefined;\n    env?: NodeJS.ProcessEnv | undefined;\n}',
   },
   {
     name: 'SubprocessStdinMode',
@@ -8171,7 +8514,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TaskBinding',
-    declaration: 'export interface TaskBinding {\n    readonly domainId: MemoryDomainId;\n    readonly principalId: MemoryPrincipalId;\n    readonly taskId: MemoryTaskId;\n    readonly workspace: string;\n    readonly retirementDigest: string;\n}',
+    declaration: 'export interface TaskBinding {\n    readonly domainId: MemoryDomainId;\n    readonly principalId: MemoryPrincipalId;\n    readonly taskId: MemoryTaskId;\n    readonly workspace: string;\n    readonly retirementDigest: string;\n    readonly retirementBasis?: readonly TaskRetirementBasis[];\n    readonly journalRevision?: number;\n}',
   },
   {
     name: 'TaskEntry',
@@ -8188,6 +8531,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TaskReceipt',
     declaration: 'export interface TaskReceipt {\n    readonly revision: number;\n    readonly taskId: MemoryTaskId;\n    readonly requestId: string;\n}',
+  },
+  {
+    name: 'TaskRetirementBasis',
+    declaration: 'export interface TaskRetirementBasis {\n    readonly id: MemoryId;\n    readonly status: \'superseded\' | \'deactivated\';\n    readonly supersedes?: MemoryId;\n}',
   },
   {
     name: 'TaskSnapshot',
@@ -8382,8 +8729,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ToolCallView = GenericCallView | TerminalCallView | DiffCallView;',
   },
   {
+    name: 'ToolCatalogOmission',
+    declaration: 'export interface ToolCatalogOmission {\n    readonly name: string;\n    readonly reason: \'restricted\' | \'ptc-collapse\';\n}',
+  },
+  {
+    name: 'ToolCatalogResolution',
+    declaration: 'export interface ToolCatalogResolution {\n    readonly mode: ToolPresentationMode;\n    readonly omissions: readonly ToolCatalogOmission[];\n}',
+  },
+  {
     name: 'ToolDefinition',
-    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
+    declaration: 'export interface ToolDefinition extends ToolSchema, ToolOrigin {\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    retry?: ToolRetryPolicy;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
   },
   {
     name: 'ToolDispatchExecution',
@@ -8438,6 +8793,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ToolMessageSource {\n    kind: \'tool\';\n    callId: ToolCallId;\n}',
   },
   {
+    name: 'ToolOrigin',
+    declaration: 'export interface ToolOrigin {\n    readonly pluginOwner?: string;\n    readonly executionBackend?: string;\n}',
+  },
+  {
     name: 'ToolOutputDefinition',
     declaration: 'export interface ToolOutputDefinition {\n    readonly schema: JsonSchemaNode;\n    render(args: unknown, value: JsonValue): ContentBlock[];\n    presentationMeta?(args: unknown, value: JsonValue): JsonValue;\n}',
   },
@@ -8470,16 +8829,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ToolResultView = GenericResultView | TerminalResultView | DiffResultView | SearchResultView | ReadResultView | WebResultView;',
   },
   {
+    name: 'ToolRetryPolicy',
+    declaration: 'export interface ToolRetryPolicy {\n    readonly maxAttempts: number;\n    readonly backoffMs?: number;\n}',
+  },
+  {
     name: 'ToolRunContext',
-    declaration: 'export interface ToolRunContext extends ToolExecution {\n    deferContext(context: UserMessage): void;\n    concludeTurn(): void;\n}',
+    declaration: 'export interface ToolRunContext extends ToolExecution {\n    recordSessionRead?(event: SessionEvent): void;\n    recordSessionWrite?(event: SessionEvent): void;\n    deferContext(context: UserMessage): void;\n    concludeTurn(): void;\n}',
   },
   {
     name: 'ToolRuntime',
-    declaration: 'export class ToolRuntime extends Service {\n    static inject;\n    static Config: z<Config>;\n    readonly [TOOL_RUNTIME_SCHEDULER]: ToolRuntimeScheduler;\n    constructor(ctx: Context, config: Config = {});\n    presentAs(mode: ToolPresentationMode): () => void;\n    register(definition: ToolDefinition): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    guard(guard: ToolGuard): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    schemas(scope?: ScopeKey): ToolSchema[];\n    executionMode(exec: ToolExecutionInput): ToolExecutionMode;\n    async execute(exec: ToolExecutionInput): Promise<ToolExecutionResult>;\n}',
+    declaration: 'export class ToolRuntime extends Service {\n    static inject;\n    static Config: z<Config>;\n    readonly [TOOL_RUNTIME_SCHEDULER]: ToolRuntimeScheduler;\n    constructor(ctx: Context, config: Config = {});\n    presentAs(mode: ToolPresentationMode): () => void;\n    register(definition: ToolDefinition): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    guard(guard: ToolGuard): () => void;\n    catalog(scope?: ScopeKey): ToolCatalogResolution;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    schemas(scope?: ScopeKey): ToolSchema[];\n    executionMode(exec: ToolExecutionInput): ToolExecutionMode;\n    async execute(exec: ToolExecutionInput): Promise<ToolExecutionResult>;\n}',
   },
   {
     name: 'ToolRuntimeScheduler',
-    declaration: 'export interface ToolRuntimeScheduler {\n    prepare(exec: ToolExecutionInput): Promise<ScheduledToolPreparation>;\n    dispatch(exec: ToolRunContext): Promise<ScheduledToolDispatch>;\n    finalize(exec: ToolRunContext, result: ToolExecutionResult): Promise<ToolExecutionResult>;\n    finish(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult;\n}',
+    declaration: 'export interface ToolRuntimeScheduler {\n    prepare(exec: ToolExecutionInput, proposal?: ToolProposalLink): Promise<ScheduledToolPreparation>;\n    proposalOf(exec: ToolRunContext): SessionSeq | undefined;\n    originOf(exec: ToolExecution): ToolOrigin | undefined;\n    catalog(scope: ScopeKey | undefined): ToolCatalogResolution;\n    dispatch(exec: ToolRunContext): Promise<ScheduledToolDispatch>;\n    finalize(exec: ToolRunContext, result: ToolExecutionResult): Promise<ToolExecutionResult>;\n    finish(exec: ToolRunContext, result: ToolExecutionResult): ToolExecutionResult;\n}',
   },
   {
     name: 'ToolSchema',
@@ -8614,6 +8977,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface TypertTypeModel {\n    readonly name: string;\n    readonly declaration: string;\n}',
   },
   {
+    name: 'UnexaminedRange',
+    declaration: 'export interface UnexaminedRange extends SourceSpan {\n    readonly reason: \'max-grams\' | \'max-source-spans\' | \'max-frame-bytes\';\n}',
+  },
+  {
+    name: 'UnrankedRecord',
+    declaration: 'export interface UnrankedRecord {\n    readonly key: RecordKey;\n    readonly reason: \'no-window-match\' | \'no-fusion-contribution\' | \'budget-excluded\' | \'unsettled\';\n}',
+  },
+  {
+    name: 'UnsettledRange',
+    declaration: 'export interface UnsettledRange {\n    readonly scope?: string;\n    readonly sessionId?: MemorySourceRef[\'sessionId\'];\n    readonly fromEventSeq?: MemorySourceRef[\'eventSeq\'];\n    readonly toEventSeq?: MemorySourceRef[\'eventSeq\'];\n    readonly windowOrder?: WindowOrder;\n    readonly term?: string;\n    readonly reason: string;\n}',
+  },
+  {
     name: 'UpdateTeamTaskRequest',
     declaration: 'export interface UpdateTeamTaskRequest {\n    readonly taskId: TeamTaskId;\n    readonly expectedRevision: number;\n    readonly action: TeamTaskAction;\n    readonly subject?: string;\n    readonly description?: string;\n    readonly blockedBy?: readonly TeamTaskId[];\n    readonly writeScopes?: readonly string[];\n    readonly owner?: string;\n}',
   },
@@ -8651,7 +9026,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebFetchRequest',
-    declaration: 'export interface WebFetchRequest {\n    readonly url: string;\n}',
+    declaration: 'export interface WebFetchRequest {\n    readonly callId?: string;\n    readonly url: string;\n}',
   },
   {
     name: 'WebFetchResult',
@@ -8711,7 +9086,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebSearchRequest',
-    declaration: 'export interface WebSearchRequest {\n    readonly query: string;\n    readonly maxResults?: number;\n}',
+    declaration: 'export interface WebSearchRequest {\n    readonly query: string;\n    readonly callId?: string;\n    readonly maxResults?: number;\n}',
   },
   {
     name: 'WebSearchResult',
@@ -8748,6 +9123,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WeeklyScheduleRecord',
     declaration: 'export interface WeeklyScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: \'weekly\';\n    readonly title: string;\n    readonly prompt: string;\n    readonly time: string;\n    readonly timeZone: string;\n    readonly weekdays: number[];\n    readonly scheduledAt: string;\n}',
+  },
+  {
+    name: 'WindowOrder',
+    declaration: 'export type WindowOrder = 2 | 3 | 4 | 5 | 6 | 7 | 8;',
   },
   {
     name: 'WorkflowAgentEndInfo',

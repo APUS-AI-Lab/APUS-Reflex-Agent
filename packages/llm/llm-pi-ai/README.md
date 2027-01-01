@@ -87,6 +87,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `requestImageMaxBytes` | `1 MiB` | Encoded-byte target for each request image before base64 expansion |
 | `maxRequestImageBytes` | `20 MiB` | Aggregate base64 image-payload bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED` |
 | `retryPolicy` | normal, 5 retries | Provider-owned retry policy executed by `dsh-llm-retry` |
+| `omitEmptyTools` | absent | Omit an empty `tools` array on `openai-completions` requests; leave other payload fields and history unchanged |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -115,6 +116,8 @@ The plugin answers "which models can this provider serve?" for a route a configu
 ### Failures and recovery
 
 A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
+
+On `openai-completions` routes that set `omitEmptyTools: true`, the adapter removes an empty `tools` array from the final request body before sending it. It never changes non-empty tool declarations, tool-call history, or messages; routes without the switch keep pi-ai's original payload. For `openai-completions` routes, a successful HTTP response containing HTML is rejected with `INVALID_REQUEST`, including its status and response type, rather than retried as a broken model stream. Check the API base URL, protocol, and model access; the adapter does not add `/v1`, change models, or replace credentials. If an SSE stream ends before its terminal event, the adapter reports `TRANSPORT`. Before the model produces any output, the configured retry policy applies. After any output, AgentLoop records the partial stream as a failed attempt and ends the turn with an error. It neither retries the request nor adds the partial reply to the conversation history.
 
 Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
 

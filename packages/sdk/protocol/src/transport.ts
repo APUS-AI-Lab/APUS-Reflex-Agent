@@ -66,6 +66,11 @@ export class JsonRpcLineTransport implements JsonRpcTransportPeer {
   private requestHandler: RequestHandler | undefined
   private notificationHandler: NotificationHandler | undefined
   private readonly pending = new Map<JsonRpcId, PendingRequest>()
+  private readonly sampleWrites = process.env.DSH_HISTORY_DIAGNOSTICS === '1'
+  private sampledFrames = 0
+  private sampledBytes = 0
+  private bufferedBytesPeak = 0
+  private writesRequiringDrain = 0
 
   constructor(
     private readonly input: Readable,
@@ -233,7 +238,15 @@ export class JsonRpcLineTransport implements JsonRpcTransportPeer {
       const result = await handler(method, params)
       this.write({ jsonrpc: '2.0', id, result })
     } catch (error) {
-      this.writeError(id, -32603, error instanceof Error ? error.message : String(error))
+      // A handler that attaches structured `data` keeps it on the wire: typed
+      // refusals (for example a request-view code) are part of the contract.
+      const data = (error as { data?: unknown } | null)?.data
+      this.writeError(
+        id,
+        -32603,
+        error instanceof Error ? error.message : String(error),
+        data === undefined ? undefined : data,
+      )
     }
   }
 
@@ -253,12 +266,33 @@ export class JsonRpcLineTransport implements JsonRpcTransportPeer {
     pending.resolve(frame.result)
   }
 
-  private writeError(id: JsonRpcId, code: number, message: string): void {
-    this.write({ jsonrpc: '2.0', id, error: { code, message } })
+  /**
+   * Write one error response, including structured `data` when the handler
+   * attached it.
+   * @param id - the request being answered.
+   * @param code - the JSON-RPC error code.
+   * @param message - the human-readable message.
+   * @param data - optional classified payload (for example a request-view refusal code).
+   */
+  private writeError(id: JsonRpcId, code: number, message: string, data?: unknown): void {
+    this.write({ jsonrpc: '2.0', id, error: { code, message, ...data === undefined ? {} : { data } } })
   }
 
   private write(message: Record<string, unknown>): void {
-    this.output.write(`${JSON.stringify(message)}\n`)
+    const line = `${JSON.stringify(message)}\n`
+    const writable = this.output.write(line)
+    if (!this.sampleWrites) return
+    this.sampledFrames += 1
+    this.sampledBytes += Buffer.byteLength(line)
+    this.bufferedBytesPeak = Math.max(this.bufferedBytesPeak, this.output.writableLength)
+    if (!writable) this.writesRequiringDrain += 1
+    if (this.sampledFrames === 1 || this.sampledFrames % 2048 === 0) {
+      process.stderr.write(`DSH_HISTORY_DIAG_WIRE ${JSON.stringify({
+        frames: this.sampledFrames, frameBytes: this.sampledBytes,
+        bufferedBytes: this.output.writableLength, bufferedBytesPeak: this.bufferedBytesPeak,
+        writesRequiringDrain: this.writesRequiringDrain,
+      })}\n`)
+    }
   }
 
   private failPending(error: Error): void {

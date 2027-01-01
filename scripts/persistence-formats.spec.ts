@@ -198,7 +198,7 @@ describe('complete persistence format references', () => {
       write(root, path, original + `\nSource: \`packages/core/session/src/types.ts${position}\`.\n`)
       expect(() => loadPersistenceFormats(root)).toThrow('historical source references must omit line numbers')
     }
-    write(root, path, original + '\nSource: `packages/core/session/src/types.ts`.\n')
+    write(root, path, original + '\nSource: `packages/core/session/src/types.ts`. Type: `l1.ts#L1RouteRecord`.\n')
     expect(loadPersistenceFormats(root).entries).toHaveLength(4)
   })
 
@@ -210,6 +210,15 @@ describe('complete persistence format references', () => {
     expect(formats.entries[1]?.source).toEqual({ pullRequest: 3349 })
     expect(formats.entries[3]).toMatchObject({ document: 'docs/persistence-catalog.md', schemaPath: 'docs/persistence-schema.json' })
     expect(formats.entries[3]?.source).toBeUndefined()
+  })
+
+  it('refuses both a forged archive identifier and changed bytes under the V5 identifier', () => {
+    const root = fixture(6)
+    const digest = '45a7bd089fa713e9149852f487143484f3bd7d4a38114ca4793ffaa52235d0d3'
+    editPair(root, 5, 'tag: dsh-v0.1.0-rc.5', 'archiveSha256: forged')
+    expect(() => loadPersistenceFormats(root)).toThrow('unrecognized persistence archive')
+    editPair(root, 5, 'archiveSha256: forged', `archiveSha256: ${digest}`)
+    expect(() => loadPersistenceFormats(root)).toThrow('archived schema digest mismatch')
   })
 
   it('accepts a version-zero writer without a historical directory', () => {

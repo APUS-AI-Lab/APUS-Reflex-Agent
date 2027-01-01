@@ -145,6 +145,24 @@ describe('SSE framing and provider failures', () => {
   ])('classifies status %s and error %j', (status, error, code) => {
     expect(providerError({ error }, status)).toMatchObject({ code })
   })
+  it.each([
+    [403, { code: 'token_daily_budget_exceeded', type: 'new_api_error', message: 'API Key daily budget exhausted' }],
+    [403, { message: 'token_daily_budget_exceeded' }],
+  ])('classifies a 403 daily budget rejection %j as QUOTA before the generic 403', (status, error) => {
+    expect(providerError({ error }, status)).toMatchObject({ code: 'QUOTA', failure: { status: 403 } })
+  })
+  it.each([
+    [401, { code: 'token_daily_budget_exceeded', message: 'daily budget' }, 'AUTH'],
+    [403, { type: 'authentication_error', message: 'token_daily_budget_exceeded' }, 'AUTH'],
+    [403, { type: 'permission_error', message: 'token_daily_budget_exceeded' }, 'AUTH'],
+    [429, { code: 'key_concurrency_limit_exceeded', type: 'new_api_error' }, 'RATE_LIMIT'],
+  ])('keeps status %s and error %j outside quota', (status, error, code) => {
+    expect(providerError({ error }, status)).toMatchObject({ code })
+  })
+  it('classifies an in-band daily budget stream error without an HTTP status as QUOTA', async () => {
+    await expect(read(sse([{ type: 'error', error: { code: 'token_daily_budget_exceeded', type: 'new_api_error', message: 'API Key daily budget exhausted' } }])))
+      .rejects.toMatchObject({ code: 'QUOTA' })
+  })
   it('retains request identity and valid Retry-After without inventing missing counters', () => {
     expect(providerError(null, 429, new Headers({ 'retry-after': '2', 'request-id': 'r1' })).failure).toMatchObject({ requestId: 'r1', providerRetryAfterMs: 2000 })
     expect(providerError({}, 503, new Headers({ 'retry-after': new Date(Date.now() + 60_000).toUTCString(), 'x-request-id': 'r2' })).failure.providerRetryAfterMs).toBeGreaterThan(0)

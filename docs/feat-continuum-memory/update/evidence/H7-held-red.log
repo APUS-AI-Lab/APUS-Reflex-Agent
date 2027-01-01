@@ -1,0 +1,44 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+___________ test_a_durable_out_of_order_event_waits_by_offset[False] ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1473/test_a_durable_out_of_order_ev0')
+batch = False
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_a_durable_out_of_order_event_waits_by_offset(tmp_path: Path, batch: bool) -> None:
+        client = _Client()
+        sink = EventSink(client, benchmark="terminalbench", harness="APUS", model="m", state_dir=tmp_path)
+        ahead = _report_from(3, 1, kind="step/end")
+        try:
+            with (sink.batch() if batch else contextlib.nullcontext()):
+                sink.accept(ahead)
+            waiting = sink._cases[ahead.trace_key].held[3]
+>           assert not isinstance(waiting, EventEnvelope)
+E           AssertionError: assert not True
+E            +  where True = isinstance(EventEnvelope(evaluation_id='eval-1', case_id='c1', source_session_id='session-1', seq=3, event={'type': 'step/end', '...arent_session_id=None, root_session_id=None, dataset_version='', dataset_sha256='', request_view=None, source_phase=''), EventEnvelope)
+
+tests/benchmarks/test_event_sink.py:888: AssertionError
+___________ test_a_durable_out_of_order_event_waits_by_offset[True] ____________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-1473/test_a_durable_out_of_order_ev1')
+batch = True
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_a_durable_out_of_order_event_waits_by_offset(tmp_path: Path, batch: bool) -> None:
+        client = _Client()
+        sink = EventSink(client, benchmark="terminalbench", harness="APUS", model="m", state_dir=tmp_path)
+        ahead = _report_from(3, 1, kind="step/end")
+        try:
+            with (sink.batch() if batch else contextlib.nullcontext()):
+                sink.accept(ahead)
+            waiting = sink._cases[ahead.trace_key].held[3]
+>           assert not isinstance(waiting, EventEnvelope)
+E           AssertionError: assert not True
+E            +  where True = isinstance(EventEnvelope(evaluation_id='eval-1', case_id='c1', source_session_id='session-1', seq=3, event={'type': 'step/end', '...arent_session_id=None, root_session_id=None, dataset_version='', dataset_sha256='', request_view=None, source_phase=''), EventEnvelope)
+
+tests/benchmarks/test_event_sink.py:888: AssertionError
+=========================== short test summary info ============================
+FAILED tests/benchmarks/test_event_sink.py::test_a_durable_out_of_order_event_waits_by_offset[False]
+FAILED tests/benchmarks/test_event_sink.py::test_a_durable_out_of_order_event_waits_by_offset[True]
+2 failed, 75 deselected in 0.35s

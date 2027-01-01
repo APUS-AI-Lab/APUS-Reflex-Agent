@@ -1,5 +1,5 @@
 ---
-description: "Model-facing tools that read back and search the original conversation behind compaction checkpoints, for agent developers enabling lossless long sessions."
+description: "Model-facing tools that read and search original conversation by checkpoint or source event in the current session, for agent developers enabling lossless long sessions."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,9 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use `dsh-tool-history-recall` to let a model recover conversation that compaction replaced. `history_read` pages through the exact original messages behind one checkpoint, and `history_search` finds a literal string across every checkpoint's originals. Both read the current session's append-only log, so a compacted session loses no content the model once saw. Pair it with `dsh-compaction-basic` configured with `recallFooter: true`, which ends each checkpoint with the id these tools accept.
+Recover omitted conversation from the existing log. `history_read` pages through checkpoint originals or an authorized source message. `history_search` scans readable messages in the current Session by default; `checkpoint` restricts it to one checkpoint. Neither tool rewrites history.
+
+`history_read` reports attachment checks as `readable`, `missing`, `unsupported` or `unverified` within the page budget. Offsets refer to the original transcript. It returns neither file bytes nor derived text. Summaries and OCR never replace stored bytes. `history_search` never opens attachments.
 
 ## Table of Contents
 
@@ -43,8 +45,8 @@ Choose it when tasks run past the context window and later steps depend on exact
 
 | Tool | What the model gets |
 |---|---|
-| `history_read` | One page of the checkpoint's original span rendered as `User:`, `Assistant:`, and `Tool result:` entries with their event seqs, plus the next offset or an end marker. Naming `event` instead of `checkpoint` selects the checkpoint that replaced that event and starts the page at its message; naming both or neither is an error |
-| `history_search` | Case-insensitive literal matches as snippets labeled with checkpoint id and offset, plus scanned, matched, and truncated counts |
+| `history_read` | One page of a checkpoint's original span or one source event, rendered as `User:`, `Assistant:`, and `Tool result:` entries with event seqs plus a continuation offset or end marker. If `event` belongs to a checkpoint, reading starts at its position there; otherwise it reads that event directly. Naming both or neither is an error |
+| `history_search` | Case-insensitive literal snippets. By default it labels source-event seqs and offsets across the Session; with `checkpoint`, it labels that checkpoint and scans only its originals. Results include scanned, matched, and truncated counts |
 
 A checkpoint that replaced an earlier checkpoint renders that earlier checkpoint with its footer, so older spans stay reachable through it. Reasoning blocks are omitted because providers do not resend them as conversation.
 
@@ -62,14 +64,14 @@ Unknown checkpoint ids fail with `HISTORY_RECALL_UNKNOWN_CHECKPOINT` and list th
 
 ### Design
 
-The session log already stores every shadowed event, and each `compaction/summary` event records `shadowedSeqs`. Recall is a pure function of that log: no new storage, index, or model call, so keyless replay stays deterministic. Offsets address characters of the rendered span, which is identical for identical logs. The design follows the [recallable compaction proposal](../../../.agents/notes/proposed/feature/2026-07-06-recallable-compaction.md); its frozen index stubs and separate state checkpoint are not implemented here.
+The session log stores shadowed events, and each `compaction/summary` records `shadowedSeqs`; source-event rendering also covers readable messages no checkpoint replaced. Recall is a pure function of that log: no new storage, index, or model call, so keyless replay stays deterministic. Offsets address characters of the rendered span, which is identical for identical logs. The design follows the [recallable compaction proposal](../../../.agents/notes/proposed/feature/2026-07-06-recallable-compaction.md); its frozen index stubs and separate state checkpoint are not implemented here.
 
 ### Source map
 
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: config, prompt section, both tools, page and search operations |
-| [`src/transcript.ts`](src/transcript.ts) | Checkpoint listing and transcript rendering |
+| [`src/transcript.ts`](src/transcript.ts) | Checkpoint listing, source-event lookup, and transcript rendering |
 
 </details>
 
@@ -96,7 +98,7 @@ The model receives one fixed recall guidance section.
 ##### Recall guidance
 
 ```markdown
-Checkpoints that condense earlier conversation may end with a footer naming a checkpoint id, and recalled memories name the event of their source message. The original messages are never lost: use history_read with a checkpoint id or a source event to read them page by page, or history_search to find an exact string, value, path, or error message across every checkpoint. Read the originals before relying on details that a checkpoint summary omits or only paraphrases.
+The session log preserves original conversation behind checkpoints and source-event views. Use history_read with a checkpoint id or an authorized source event to page through the original message, or history_search to find a literal string, value, path, or error across the session history; pass checkpoint to limit the search to one checkpoint. Read originals before relying on details omitted from a summary or the current request view.
 ```
 
 #### Token effect
@@ -139,7 +141,7 @@ Recalled text lands at the request tail and does not invalidate earlier cache en
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **Current session only** — the tools read the caller's own session; `dsh-tool-session-query` covers other sessions.
+- **Session scope** — default to the current session. Only `CONTINUUM_CROSS_SESSION_MEMORY=true` at plugin startup allows a different `session_id`, subject to workspace authorization. Continuum may restrict raw history to the current session even when sharing is enabled.
 - **Whole-log reads** — each call reads the complete session log through `ctx.sessionQuery.readSession`, which costs time linear in log length.
 - **Literal search** — matching is case-insensitive literal text, without regex or semantic matching.
 

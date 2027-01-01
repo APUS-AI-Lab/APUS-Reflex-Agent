@@ -39,6 +39,8 @@ ctx.sessions.list()              // every live session, in creation order
 
 ### Append and derive
 
+`session.containsEvent(event)` checks the exact event object, not just its sequence number. A copy or a different Session's event at the same position does not establish access. `session.executionEndpoint` returns the latest nonempty `exec/endpoint` declared after the inherited prefix. Without a local declaration, each remote provider uses its deployment default.
+
 `session.append(type, data, opts?)` commits one typed event — it snapshots and freezes the payload, validates it as lossless JSON, and notifies observers. `session.deriveMessages()` projects the log into the `Message[]` the model sees, incrementally and cached:
 
 ```text
@@ -48,6 +50,10 @@ session.deriveMessages()         // the derived model history
 ```
 
 Surface events (`system/message`, `developer/message`, `user/message`, `assistant/message`, `tool/result`) require `surfaceOp` in both typed events and append input. A replacement uses exactly `{ op: 'replace', startSeq, endSeq }`, with inclusive `SessionSeq` endpoints in current surface order. An Assistant message embeds its exact compact provider stream and forbids `sourceEventSeqs`. Known log-only events forbid both metadata fields and never produce a message.
+
+`turn/pre-step` records each proposed step's disposition — `entered`, `rejected`, or `cancelled` — with the inbox messages claimed for it and the identities admitted or passed over. An entered batch that differs from the loop's default (claimed messages plus projected runtime context) also carries the added and removed identities plus before/after digests. `turn/end` repeats a rejecting listener's `blockedReason` when it supplied one. A `tool/result` may carry the producing tool definition's `pluginOwner` and `executionBackend`; both are log-only, absent when the definition declares none, and absent for calls skipped before dispatch.
+
+`RequestHistory` is an optional request-history view service. `NativeRequestHistory.project(session, messages)` returns the already-derived messages unchanged without appending to or modifying the Session. Implementations may append log-only projection evidence, but must not modify existing events or message objects. `allowsSummaryCompaction(session)` tells automatic pressure/overflow recovery whether replacing history with a summary is compatible with the selected view; the native provider returns true. `assertRequestFits(request, contextWindow)` runs after the complete request is assembled and before its stream starts; the native provider leaves provider-owned overflow handling unchanged. AgentLoop uses `deriveMessages()` directly when the service is not mounted.
 
 `developer/message` stores tool-addition names and a `headerSeq` reference to an earlier `request/header`. The reference is required exactly when additions are present, and each name must identify exactly one complete schema in that header. Removals name the tool without a header reference. Historical headers remain available across restart, fork, and surface replacement; the current registry and latest header do not select an earlier addition's definition. `sourceEventSeqs` continues to describe derivation and replaced nodes.
 
@@ -89,7 +95,7 @@ The package is built on event sourcing: a `Session` is an append-only log of typ
 
 ### Request headers
 
-`request/header` stores a full canonical snapshot of the non-history request envelope with reason `initial`, `resume`, `change`, or `series`. An explicit message-series start, a surface replacement, or a plugin-owned message change writes a `series` snapshot when the envelope is unchanged; a simultaneous change uses `startsSeries: true`. Same-series steps, retries, and ordinary later turns inherit the latest snapshot. `adapterDefaults` distinguishes values resolved by the adapter from explicit settings, and `foldRequestHeader()` selects the latest snapshot. This self-contained record supports partial-window rendering and exact reconstruction at the cost of growth per message series; the [reconstructable-requests Agent Note](../../../.agents/notes/implemented/architecture/2026-07-05-reconstructable-requests.md) owns the detail.
+`request/header` stores a full canonical snapshot of the non-history request envelope with reason `initial`, `resume`, `change`, or `series`. An explicit message-series start, a surface replacement, or a plugin-owned message change writes a `series` snapshot when the envelope is unchanged; a simultaneous change uses `startsSeries: true`. Same-series steps, retries, and ordinary later turns inherit the latest snapshot. `adapterDefaults` distinguishes values resolved by the adapter from explicit settings, and `foldRequestHeader()` selects the latest snapshot. A snapshot may also carry `configRewrites` (call-config fields the request waterfall changed, aggregated per field without listener identity) and `omittedSections` (assembled sections that rendered empty). This self-contained record supports partial-window rendering and exact reconstruction at the cost of growth per message series; the [reconstructable-requests Agent Note](../../../.agents/notes/implemented/architecture/2026-07-05-reconstructable-requests.md) owns the detail.
 
 ### Source map
 
@@ -113,7 +119,7 @@ Every append uses the shared iterative `snapshotJsonValue()` pass, which reads, 
 
 ### The request header
 
-The loop logs a full canonical `request/header` snapshot (call config, adapter defaults, assembled tool schemas — the rendered system prompt is a `system/message` surface node, not header state) at each loop-instance boundary and on change; `foldRequestHeader(events)` reconstructs it by selecting the latest snapshot, making every conversation request a pure function of the log. Route metadata (`request/context`) is separate logged state appended only when the provider, model, capacity, or `systemPromptUpdate` mode differs; it records the actual prepared call's mode after prompt and user admission, rather than supplying that admission decision.
+The loop logs a full canonical `request/header` snapshot (call config, adapter defaults, assembled tool schemas — the rendered system prompt is a `system/message` surface node, not header state) at each loop-instance boundary and on change; `foldRequestHeader(events)` reconstructs it by selecting the latest snapshot, making every conversation request a pure function of the log. Route metadata (`request/context`) is separate logged state appended only when the provider, model, capacity, or `systemPromptUpdate` mode differs; it records the actual prepared call's mode after prompt and user admission, rather than supplying that admission decision. That append also snapshots the rendered prompt-section digests and the assembled tool-schema digest for the request; `requestContext()` folds only the route fields, so assembly facts never enter route comparisons.
 
 </details>
 

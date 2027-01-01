@@ -17,6 +17,9 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
+// Type-only: merges the loop's durable observation events (agent/inbox/cancelled,
+// turn/stopping, tool/execution-plan, tool/execution) onto SessionEventMap.
+import type {} from '../src/types.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -24,13 +27,13 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-async function harness(adapter: MockAdapter, maxParallelToolCalls?: number) {
+async function harness(adapter: MockAdapter, maxParallelToolCalls?: number, recordBodyEvidence = false) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(ToolRuntime, { recordBodyEvidence })
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, {
     agents: [],
@@ -226,7 +229,164 @@ describe('tool-call scheduler: grouping and barriers', () => {
   })
 })
 
+describe('tool-call scheduler: execution-plan observation', () => {
+  it('records parallel and fail-closed exclusive groups with their live classification', async () => {
+    const adapter = new MockAdapter([
+      multiCall([
+        { id: 'c1', name: 'p', args: { id: '1' } },
+        { id: 'c2', name: 'p', args: { id: '2' } },
+        { id: 'c3', name: 'w', args: { id: '3' } },
+      ]),
+      textResponse('done'),
+    ])
+    const ctx = await harness(adapter)
+    ctx.tools.register(defineContentToolFixture({
+      name: 'p',
+      description: 'parallel',
+      parameters: { id: { type: 'string', required: true } },
+      isConcurrencySafe: () => true,
+      async execute() { return [{ type: 'text', text: 'p' }] },
+    }))
+    // Fail-closed: a throwing classifier is not an exact `true`, so the call is exclusive.
+    ctx.tools.register(defineContentToolFixture({
+      name: 'w',
+      description: 'exclusive',
+      parameters: { id: { type: 'string', required: true } },
+      isConcurrencySafe: () => { throw new Error('classifier failed') },
+      async execute() { return [{ type: 'text', text: 'w' }] },
+    }))
+    const agent = await ctx.agentLoop.create(SessionId('plan-1'), { provider: 'mock', model: 'mock' })
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+
+    const plans = events(agent)
+      .filter(event => event.type === 'tool/execution-plan')
+      .map(event => event.data)
+    expect(plans).toEqual([
+      {
+        turn: 1,
+        step: 1,
+        scheduleMode: 'parallel',
+        parallelGroup: 1,
+        calls: [
+          { callId: 'c1', name: 'p', exactParallel: true, reclassifiedTo: 'parallel' },
+          { callId: 'c2', name: 'p', exactParallel: true, reclassifiedTo: 'parallel' },
+          { callId: 'c3', name: 'w', exactParallel: false, reclassifiedTo: 'exclusive' },
+        ],
+      },
+      {
+        turn: 1,
+        step: 1,
+        scheduleMode: 'exclusive',
+        exclusiveBarrier: true,
+        calls: [{ callId: 'c3', name: 'w', exactParallel: false, reclassifiedTo: 'exclusive' }],
+      },
+    ])
+  })
+
+  it('records a queued call reclassified exclusive after its tool is replaced', async () => {
+    const adapter = new MockAdapter([
+      multiCall([
+        { id: 'c1', name: 'x', args: { id: '1' } },
+        { id: 'c2', name: 'x', args: { id: '2' } },
+      ]),
+      textResponse('done'),
+    ])
+    const ctx = await harness(adapter, 1)
+    const initial = gatedParallelTool('x')
+    const replacement = gatedExclusiveTool('x')
+    const disposeInitial = ctx.tools.register(initial.tool)
+    ctx.on('tools/result', (exec) => {
+      if (exec.callId !== ToolCallId('c1')) return
+      disposeInitial()
+      ctx.tools.register(replacement.tool)
+    })
+    const agent = await ctx.agentLoop.create(SessionId('plan-2'), { provider: 'mock', model: 'mock' })
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await until(() => initial.started.length === 1)
+    initial.release('1')
+    await until(() => replacement.started.length === 1)
+    replacement.release('2')
+    await waitForIdle(ctx, agent)
+
+    const plans = events(agent)
+      .filter(event => event.type === 'tool/execution-plan')
+      .map(event => event.data)
+    expect(plans).toEqual([
+      {
+        turn: 1,
+        step: 1,
+        scheduleMode: 'parallel',
+        parallelGroup: 1,
+        calls: [
+          { callId: 'c1', name: 'x', exactParallel: true, reclassifiedTo: 'parallel' },
+          { callId: 'c2', name: 'x', exactParallel: false, reclassifiedTo: 'exclusive' },
+        ],
+      },
+      {
+        turn: 1,
+        step: 1,
+        scheduleMode: 'exclusive',
+        exclusiveBarrier: true,
+        calls: [{ callId: 'c2', name: 'x', exactParallel: false, reclassifiedTo: 'exclusive' }],
+      },
+    ])
+  })
+})
+
 describe('tool-call scheduler: model-order results despite out-of-order settlement', () => {
+  it.each([1, 2])('carries the persisted tool/call sequence into %i body calls', async (attempts) => {
+    const adapter = new MockAdapter([
+      multiCall([{ id: 'c1', name: 'link', args: { id: 'x' } }]),
+      textResponse('done'),
+    ])
+    const ctx = await harness(adapter, undefined, true)
+    const links: (number | undefined)[] = []
+    ctx.on('tools/execute', async (exec, next) => {
+      const first = await next()
+      return exec.name === 'link' && attempts === 2 ? next() : first
+    })
+    ctx.tools.register(defineContentToolFixture({
+      name: 'link',
+      description: 'Check the original proposal link.',
+      parameters: { id: { type: 'string', required: true } },
+      async execute(_args, exec) {
+        links.push(ctx.tools[TOOL_RUNTIME_SCHEDULER].proposalOf(exec))
+        if (attempts === 2 && links.length === 1) throw new Error('fixture execution failure')
+        return [{ type: 'text', text: 'done' }]
+      },
+    }))
+    const agent = await ctx.agentLoop.create(SessionId('proposal-test'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+    const proposal = events(agent).find(event => event.type === 'tool/call')
+    expect(proposal).toBeDefined()
+    expect(links).toEqual(Array.from({ length: attempts }, () => proposal?.seq))
+    const evidence = events(agent).filter(event => event.type === 'tool/body-execution')
+    expect(evidence.map(event => event.data.phase)).toEqual(attempts === 1
+      ? ['entered', 'returned'] : ['entered', 'threw', 'entered', 'returned'])
+    expect(evidence.every(event => event.ignorable === true)).toBe(true)
+    expect(evidence.every(event => event.data.proposalSeq === proposal?.seq)).toBe(true)
+    const ids = evidence.filter(event => event.data.phase === 'entered').map(event => event.data.invocationId)
+    expect(new Set(ids).size).toBe(attempts)
+    for (const [i, id] of ids.entries()) {
+      expect(evidence[i * 2 + 1]?.data.invocationId).toBe(id)
+      expect(evidence[i * 2 + 1]?.data.outcome).toEqual(
+        attempts === 1 || i === 1
+          ? { status: 'recorded', value: [{ type: 'text', text: 'done' }] }
+          : { status: 'recorded', value: { name: 'Error', message: 'fixture execution failure' } },
+      )
+      // 未声明来源时由注册入口兜底为发起注册的插件显示名，而不是 unattributed。
+      expect(evidence[i * 2]?.data.symbolRef).toBe(`${ctx.fiber.name}#link`)
+      expect(evidence[i * 2]?.data.arguments).toEqual({
+        status: 'recorded', value: { id: 'x' },
+      })
+    }
+    // 返回值与抛出值现在按约定记录；敏感内容由部署侧口径决定，不再由测试兜底屏蔽。
+  })
+
   it('commits tool/result in model order even when a later call settles first', async () => {
     const adapter = new MockAdapter([
       multiCall([{ id: 'c1', name: 'p', args: { id: '1' } }, { id: 'c2', name: 'p', args: { id: '2' } }]),

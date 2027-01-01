@@ -33,6 +33,9 @@ const RESULT: CompactionResult = {
 }
 
 class LoaderCompactionEngine extends CompactionEngine {
+  declare assessPressure?: never
+  declare replayPressurePolicyIdentity?: never
+
   override compactIfNeeded(
     _agent: CompactionAgentContext,
     _trigger: CompactionTrigger,

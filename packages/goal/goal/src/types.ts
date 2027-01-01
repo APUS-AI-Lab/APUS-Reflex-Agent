@@ -11,7 +11,7 @@
  */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 
 /** Identifies one goal across its durable revisions. */
 export type GoalId = Branded<'GoalId'>
@@ -119,6 +119,8 @@ export interface GoalProjection {
 export interface GoalProjectionState {
   /** Latest valid current goal, or null before creation and after clear. */
   readonly current: GoalProjection | null
+  /** Native record that last changed the durable projection; null before any change. */
+  readonly sourceSeq: SessionSeq | null
   /** Goal identities already created in this Session, retained to reject reuse. */
   readonly seenGoalIds: GoalId[]
   /** First strict replay failure, or null while the durable stream is valid. */

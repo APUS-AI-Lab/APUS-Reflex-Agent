@@ -26,7 +26,7 @@
  * @module @deepseek-ai/dsh-storage-json/src/per-record-unit
  */
 
-import { mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Dirent } from 'node:fs'
 import { StorageError } from '@deepseek-ai/dsh-storage'
@@ -98,6 +98,45 @@ async function loadPerRecordState(descriptor: KvUnitDescriptor, dir: string): Pr
       return false
     }))).some(Boolean)
   if (!hasNewDocuments) await bootstrapLegacyUnit(descriptor, dir, state)
+  return state
+}
+
+/**
+ * Read the legacy whole-unit document without materializing it into the tree.
+ * @param descriptor - Static identity and shape of the unit.
+ * @param dir - The per-record unit directory (`<root>/<name>`).
+ * @returns the legacy global value and declared-table records, or undefined
+ * when the file is missing, foreign, malformed, or stamped with an
+ * unaccepted version.
+ */
+async function readLegacyDocument(descriptor: KvUnitDescriptor, dir: string): Promise<UnitState | undefined> {
+  let text: string | undefined
+  try {
+    text = await readFile(join(dirname(dir), `${descriptor.name}.json`), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  let document: { unit?: { name?: unknown; version?: unknown }; global?: unknown; tables?: unknown }
+  try {
+    document = JSON.parse(text) as { unit?: { name?: unknown; version?: unknown }; global?: unknown; tables?: unknown }
+  } catch {
+    return undefined
+  }
+  if (document.unit?.name !== descriptor.name) return undefined
+  const stamped = document.unit.version
+  if (typeof stamped !== 'number' || !acceptedStamps(descriptor).includes(stamped)) return undefined
+  if (typeof document.tables !== 'object' || document.tables === null) return undefined
+  const state: UnitState = {
+    version: descriptor.version,
+    global: document.global ?? null,
+    tables: new Map(descriptor.tables.map(name => [name, new Map<string, unknown>()])),
+  }
+  for (const [table, records] of Object.entries(document.tables as Record<string, unknown>)) {
+    const target = state.tables.get(table)
+    if (target === undefined || typeof records !== 'object' || records === null) continue
+    for (const [key, value] of Object.entries(records)) target.set(key, value)
+  }
   return state
 }
 
@@ -214,11 +253,63 @@ export class PerRecordJsonUnit implements KvUnit {
     return { tables, global: state.global }
   }
 
+  async getRecord(table: string, key: string): Promise<unknown> {
+    this.assertOpen()
+    assertSafeKey(this.descriptor.name, key)
+    const path = join(this.tableDir(table), `${key}.json`)
+    const stored = await readRecord(path, acceptedStamps(this.descriptor))
+    if (stored !== undefined) return stored
+    if (await this.hasDocumentPath()) return undefined
+    // Only a unit with no document path anywhere still reads from its legacy
+    // source, matching the open-time bootstrap condition exactly.
+    const legacy = await this.legacyState()
+    return legacy?.tables.get(table)?.get(key)
+  }
+
+  async listRecordKeys(table: string): Promise<readonly string[]> {
+    this.assertOpen()
+    const dir = this.tableDir(table)
+    try {
+      const entries = await readdir(dir, { withFileTypes: true })
+      return entries.filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+        .map(entry => entry.name.slice(0, -5)).filter(key => SAFE_KEY_RE.test(key))
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+      throw error
+    }
+  }
+
   /** Durably replace one record: its own document, atomically. */
   async putRecord(table: string, key: string, value: unknown): Promise<void> {
     this.assertOpen()
     assertSafeKey(this.descriptor.name, key)
     await this.tracked(this.writeDocument(join(this.tableDir(table), `${key}.json`), value))
+  }
+
+  /**
+   * Prepare the temporary files together. Only the next durable prefix can become visible.
+   * @param table - Declared table name.
+   * @param records - One bounded group in publication order.
+   */
+  async putRecordsOrdered(table: string, records: readonly { key: string; value: unknown }[]): Promise<void> {
+    this.assertOpen()
+    const dir = this.tableDir(table)
+    const documents = records.map(({ key, value }) => {
+      assertSafeKey(this.descriptor.name, key)
+      return { path: join(dir, `${key}.json`), data: serializeRecord(this.descriptor.version, value) }
+    })
+    await this.tracked((async () => {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      let prior: Promise<void> | undefined
+      const writes = documents.map(({ path, data }) => {
+        prior = writeAtomic(path, data, prior)
+        return prior
+      })
+      // An early preparation failure must not abandon any in-flight file or its cleanup.
+      for (const result of await Promise.allSettled(writes)) {
+        if (result.status === 'rejected') throw result.reason
+      }
+    })())
   }
 
   /** Durably delete one record. Idempotent: a missing key is a no-op. */
@@ -251,6 +342,60 @@ export class PerRecordJsonUnit implements KvUnit {
       throw new Error(`unit '${this.descriptor.name}' does not declare a global slot`)
     }
     await this.tracked(this.writeDocument(join(this.dir, 'global.json'), value))
+  }
+
+  async getGlobal(): Promise<unknown> {
+    this.assertOpen()
+    if (!this.descriptor.hasGlobal) return null
+    const stored = await readRecord(join(this.dir, 'global.json'), acceptedStamps(this.descriptor))
+    if (stored !== undefined) return stored
+    // A shard written before the migration committed `global.json` is crash
+    // residue: the legacy whole-unit file still owns this unit's global slot,
+    // so its value stays authoritative until the commit lands. This is a read
+    // only — the unit does not materialize the legacy tree here.
+    const legacy = await readLegacyDocument(this.descriptor, this.dir)
+    return legacy?.global ?? null
+  }
+
+  /**
+   * Read the legacy whole-unit source without materializing it into this tree.
+   * @returns bootstrapped state from a valid legacy file, or undefined when none applies.
+   */
+  private async legacyState(): Promise<UnitState | undefined> {
+    try {
+      await readFile(join(dirname(this.dir), `${this.descriptor.name}.json`), 'utf8')
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    const state: UnitState = {
+      version: this.descriptor.version,
+      global: null,
+      tables: new Map(this.descriptor.tables.map(name => [name, new Map<string, unknown>()])),
+    }
+    await bootstrapLegacyUnit(this.descriptor, this.dir, state)
+    return state
+  }
+
+  /** Whether any declared record document or the global document exists. */
+  private async hasDocumentPath(): Promise<boolean> {
+    try {
+      await stat(join(this.dir, 'global.json'))
+      return true
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    for (const table of this.descriptor.tables) {
+      let entries
+      try {
+        entries = await readdir(join(this.dir, table), { withFileTypes: true })
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      if (entries.some(entry => entry.name.endsWith('.json'))) return true
+    }
+    return false
   }
 
   /* jscpd:ignore-start -- the two unit classes are standalone; the drain/guard lifecycle mirrors the shared KvUnit contract */

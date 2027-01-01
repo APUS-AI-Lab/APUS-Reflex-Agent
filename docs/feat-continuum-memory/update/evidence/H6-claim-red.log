@@ -1,0 +1,54 @@
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+The plugin "vite-tsconfig-paths" is detected. Vite now supports tsconfig paths resolution natively via the resolve.tsconfigPaths option. You can remove the plugin and set resolve.tsconfigPaths: true in your Vite config instead.
+
+ RUN  v4.1.8 /home/Project/Harness/APUS-Reflex-Agent
+
+ ❯ |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts (8 tests | 2 failed) 96ms
+   × recovers the first shard of a source when the cursor write was interrupted 11ms
+   × rejects conflicting payloads for older events still waiting to be delivered 10ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts > recovers the first shard of a source when the cursor write was interrupted
+Error: monitor outbox shard conflicts with its committed queue
+ ❯ degrade packages/session/session-telemetry-autoeval/src/outbox.ts:164:9
+    162| async function degrade(unit: KvUnit, state: State): Promise<never> {
+    163|   await unit.setGlobal(globalSnapshot({ ...state, phase: 'degraded' }))
+    164|   throw new Error('monitor outbox shard conflicts with its committed q…
+       |         ^
+    165| }
+    166|
+ ❯ claimShards packages/session/session-telemetry-autoeval/src/outbox.ts:146:51
+ ❯ Function.open packages/session/session-telemetry-autoeval/src/outbox.ts:261:13
+ ❯ packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts:84:23
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  |thread-safe| packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts > rejects conflicting payloads for older events still waiting to be delivered
+AssertionError: promise resolved "false" instead of rejecting
+
+- Expected:
+Error {
+  "message": "rejected promise",
+}
+
++ Received:
+false
+
+ ❯ packages/session/session-telemetry-autoeval/tests/outbox-crash.spec.ts:104:80
+    102|     await outbox.enqueue(source(1))
+    103|     await expect(outbox.enqueue(source(0))).resolves.toBe(false)
+    104|     await expect(outbox.enqueue({ ...source(0), event: { body: 'differ…
+       |                                                                                ^
+    105|     expect(await unit.getRecord('events', '1')).toMatchObject({ event:…
+    106|   } finally {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 6 passed (8)
+   Start at  15:54:37
+   Duration  583ms (transform 280ms, setup 278ms, import 67ms, tests 96ms, environment 0ms)
+

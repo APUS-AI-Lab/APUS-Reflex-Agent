@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AttachmentError, AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
@@ -30,6 +31,7 @@ const SIGNAL = new AbortController().signal
 const activeContexts: Context[] = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   for (const ctx of activeContexts.splice(0)) await ctx.fiber.dispose()
 })
 
@@ -166,6 +168,66 @@ function surfaceText(session: Session): string {
 }
 
 describe('history recall over compaction checkpoints', () => {
+  it('checks current attachment bytes only for history_read', async () => {
+    const mounted = await mount()
+    const id = AttachmentId(`sha256:${'b'.repeat(64)}`)
+    const file = { attachmentId: id, name: 'evidence.bin', bytes: 3 }
+    const readFile = vi.fn(async function* () { yield new Uint8Array([1, 2, 3]) })
+    const release = mounted.ctx.provide('attachments', { readFileStream: readFile } as never)
+    mounted.session.append('turn/start', { turn: 1 })
+    const event = mounted.session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'literal anchor' }, { type: 'file', attachment: file }],
+    }), { surfaceOp: 'append' })
+    expect(text(await mounted.call('history_search', { query: 'literal anchor' }))).toContain('literal anchor')
+    expect(readFile).not.toHaveBeenCalled()
+    expect(text(await mounted.call('history_read', { event: event.seq }))).toContain(`event #${event.seq}, block 2 (file): readable`)
+    expect(readFile).toHaveBeenCalledOnce()
+    readFile.mockImplementationOnce(async function* () {
+      await Promise.resolve()
+      throw new AttachmentError('absent', 'ATTACHMENT_NOT_FOUND')
+    })
+    expect(text(await mounted.call('history_read', { event: event.seq }))).toContain(`event #${event.seq}, block 2 (file): missing`)
+    readFile.mockImplementationOnce(async function* () {
+      await Promise.resolve()
+      throw new AttachmentError('bytes changed', 'ATTACHMENT_CORRUPT')
+    })
+    expect(text(await mounted.call('history_read', { event: event.seq }))).toContain(`event #${event.seq}, block 2 (file): unverified`)
+    readFile.mockImplementationOnce(async function* () {
+      await Promise.resolve()
+      throw new AttachmentError('provider cannot verify files', 'ATTACHMENT_FILES_UNSUPPORTED')
+    })
+    expect(text(await mounted.call('history_read', { event: event.seq }))).toContain(`event #${event.seq}, block 2 (file): unsupported`)
+    release()
+    expect(text(await mounted.call('history_read', { event: event.seq }))).toContain(`event #${event.seq}, block 2 (file): unsupported`)
+  })
+
+  it('reads only the image reference on the requested page and leaves the text unchanged', async () => {
+    const mounted = await mount({ pageChars: 1000 })
+    const attachment = { attachmentId: AttachmentId(`sha256:${'c'.repeat(64)}`), mediaType: 'image/png' as const,
+      bytes: 3, width: 1, height: 1 }
+    const readImage = vi.fn(async () => ({ ref: attachment, data: new Uint8Array([1, 2, 3]) }))
+    mounted.ctx.provide('attachments', { readImage } as never)
+    mounted.session.append('turn/start', { turn: 1 })
+    const originalText = 'x'.repeat(1500)
+    const event = mounted.session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: originalText }, { type: 'image', attachment }],
+    }), { surfaceOp: 'append' })
+    const first = text(await mounted.call('history_read', { event: event.seq }))
+    expect(first).not.toContain('Attachment readback')
+    expect(readImage).not.toHaveBeenCalled()
+    expect(first).toContain(`event ${event.seq} offset 1000`)
+    const second = text(await mounted.call('history_read', { event: event.seq, offset: 1200 }))
+    expect(second).toContain('[image]')
+    expect(second).toContain(`event #${event.seq}, block 2 (image): readable`)
+    expect(readImage).toHaveBeenCalledOnce()
+    mounted.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    mounted.session.append('turn/start', { turn: 2 })
+    const checkpoint = await compactHead(mounted, 1)
+    const fromCheckpoint = text(await mounted.call('history_read', { checkpoint, offset: 1200 }))
+    expect(fromCheckpoint).toContain(`event #${event.seq}, block 2 (image): readable`)
+    expect(readImage).toHaveBeenCalledTimes(2)
+  })
+
   it('registers the recall guidance and both tools', async () => {
     const mounted = await mount()
     const names = mounted.ctx.tools.schemas().map(tool => tool.name)
@@ -221,9 +283,59 @@ describe('history recall over compaction checkpoints', () => {
 
     const outer = text(await mounted.call('history_read', { checkpoint: second }))
     expect(outer).toContain(`checkpoint c${first}`)
+    const source = mounted.session.snapshotEvents().find(event => event.type === 'tool/result'
+      && event.data.message.content.some(block => block.type === 'text' && block.text.includes('ERR_ANCHOR_1')))!
     const found = text(await mounted.call('history_search', { query: 'err_anchor_1' }))
-    expect(found).toContain(`- c${first} offset`)
-    expect(found).toMatch(/scanned 2 checkpoint\(s\), matched 1/u)
+    expect(found).toContain(`- event #${String(source.seq)} offset`)
+    expect(found).toMatch(/matched 1/u)
+  })
+
+  it.each(['continuum-active', 'native'] as const)('scopes the replay question search in %s mode', async (historyMode) => {
+    const { session, call } = await mount()
+    session.append('turn/start', { turn: 1 })
+    const fact = session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'The train takes 45 minutes.' }],
+    }), { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [], message: createMessage({
+        role: 'assistant', source: { kind: 'model', provider: 'imported-history', model: 'unknown' },
+        content: [{ type: 'text', text: 'The train stops downtown.' }],
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('debug/history-replay', {
+      version: 1, replayId: 'commute', fingerprint: 'commute-history', receipt: {
+        replayId: 'commute', sessionId: session.id, replayedMessages: 2, replayedTurns: 1, admittedRecords: 0,
+        deduplicatedRecords: 0, rejectedCandidates: 0, failedCandidates: 0, uncoveredSources: 0,
+        sourcePersistence: 'durable', indexPersistence: 'durable', historyMode, canPrompt: true,
+      },
+    })
+    session.append('turn/start', { turn: 2 })
+    const question = session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'How long is the train ride?' }],
+    }), { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      turn: 2, step: 1, stream: [], message: createMessage({
+        role: 'assistant', source: { kind: 'model', provider: MODEL, model: MODEL },
+        content: [{ type: 'tool-call', id: ToolCallId('search'), name: 'history_search', arguments: '{"query":"train"}' }],
+      }),
+    }, { surfaceOp: 'append' })
+    const found = text(await call('history_search', { query: 'TRAIN' }))
+    expect(found).toContain(`event #${fact.seq} offset 0`)
+    expect(found).toContain('User: The train takes 45 minutes.')
+    expect(found).toContain('Assistant: The train stops downtown.')
+    if (historyMode === 'continuum-active') {
+      expect(found).not.toContain('How long')
+      expect(found).not.toContain('[tool call')
+      expect(found).toContain('matched 2')
+    } else {
+      expect(found).toContain('How long')
+      expect(found).toContain('[tool call history_search]')
+    }
+    expect(text(await call('history_read', { event: question.seq }))).toContain('How long')
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 3 })
+    expect(text(await call('history_search', { query: 'TRAIN' }))).toContain('How long')
   })
 
   it('limits a search to one checkpoint and reports truncation', async () => {
@@ -234,7 +346,7 @@ describe('history recall over compaction checkpoints', () => {
     const limited = text(await mounted.call('history_search', { query: 'ERR_ANCHOR', checkpoint }))
     expect(limited).toMatch(/scanned 1 checkpoint\(s\), matched 1, truncated/u)
     const none = text(await mounted.call('history_search', { query: 'never-written' }))
-    expect(none).toContain('No match (scanned 1 checkpoint(s), matched 0)')
+    expect(none).toMatch(/No match \(scanned \d+ message\(s\), matched 0\)/u)
   })
 
   it('rejects unknown checkpoints, bad offsets, blank queries, and agent-less callers', async () => {
@@ -259,7 +371,7 @@ describe('history recall over compaction checkpoints', () => {
     expect(errorCode(agentless)).toBe('HISTORY_RECALL_NO_AGENT')
   })
 
-  it('reads from the message of a recalled source event, and rejects ambiguous or uncompacted targets', async () => {
+  it('reads from a recalled source event and rejects ambiguous targets', async () => {
     const mounted = await mount()
     appendTurns(mounted.session, 1, 3)
     const checkpoint = await compactHead(mounted, 6)
@@ -270,9 +382,56 @@ describe('history recall over compaction checkpoints', () => {
     expect(page.split('\n\n')[1]).toMatch(new RegExp(`^#${second.seq} User: request 2:`, 'u'))
     expect(page).not.toContain('request 1:')
     const later = mounted.session.snapshotEvents().findLast(event => event.type === 'user/message')!
-    expect(errorCode(await mounted.call('history_read', { event: later.seq }))).toBe('HISTORY_RECALL_UNKNOWN_EVENT')
+    const laterPage = await mounted.call('history_read', { event: later.seq })
+    expect(errorCode(laterPage)).toBeUndefined()
+    expect(text(laterPage)).toContain(`Source event #${String(later.seq)}`)
     expect(errorCode(await mounted.call('history_read', { event: second.seq, checkpoint }))).toBe('HISTORY_RECALL_INVALID_TARGET')
     expect(errorCode(await mounted.call('history_read', {}))).toBe('HISTORY_RECALL_INVALID_TARGET')
+  })
+
+  it('does not open another session in the same workspace when sharing was not enabled at startup', async () => {
+    vi.stubEnv('CONTINUUM_CROSS_SESSION_MEMORY', undefined)
+    const mounted = await mount()
+    vi.stubEnv('CONTINUUM_CROSS_SESSION_MEMORY', 'true')
+    const other = mounted.ctx.sessions.create(SessionId('other'), { meta: { createdAt: 2, cwd: '/work' } })
+    appendTurns(other, 1, 1)
+    for (const name of ['history_read', 'history_search'] as const) {
+      const args = name === 'history_read' ? { event: 1 } : { query: 'request' }
+      const result = await mounted.call(name, { ...args, session_id: 'other' })
+      expect(errorCode(result)).toBe('HISTORY_RECALL_UNAUTHORIZED')
+    }
+  })
+
+  it('reads an authorized source session and refuses an unauthorized one', async () => {
+    vi.stubEnv('CONTINUUM_CROSS_SESSION_MEMORY', 'true')
+    const mounted = await mount()
+    const other = mounted.ctx.sessions.create(SessionId('other'), { meta: { createdAt: 2, cwd: '/work' } })
+    const event = other.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'OTHER_SECRET fact' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const read = await mounted.call('history_read', { session_id: 'other', event: event.seq })
+    expect(JSON.stringify(read)).toContain('OTHER_SECRET fact')
+    const found = await mounted.call('history_search', { session_id: 'other', query: 'OTHER_SECRET' })
+    expect(JSON.stringify(found)).toContain('OTHER_SECRET')
+    const denied = await mounted.call('history_read', { session_id: 'outside', event: event.seq })
+    expect(JSON.stringify(denied)).toContain('HISTORY_RECALL_UNAUTHORIZED')
+  })
+
+  it('reads and searches a source event that no checkpoint replaced', async () => {
+    const mounted = await mount()
+    appendTurns(mounted.session, 1, 2)
+    const target = mounted.session.snapshotEvents()
+      .find(event => event.type === 'user/message' && event.data.content.some(
+        block => block.type === 'text' && block.text.startsWith('request 1:'),
+      ))!
+
+    const page = text(await mounted.call('history_read', { event: target.seq }))
+    expect(page).toContain(`Source event #${target.seq}`)
+    expect(page).toContain('User: request 1:')
+
+    const found = text(await mounted.call('history_search', { query: 'ERR_ANCHOR_2' }))
+    expect(found).toContain('ERR_ANCHOR_2')
+    expect(found).toMatch(/matched 1/u)
   })
 
   it('presents each call by its target and marks both tools safe to run concurrently', async () => {
@@ -281,7 +440,7 @@ describe('history recall over compaction checkpoints', () => {
     const search = mounted.ctx.tools.get('history_search')
     expect(read?.presentCall?.({ checkpoint: 7 })).toMatchObject({ kind: 'read', title: 'Recall checkpoint c7' })
     expect(read?.presentCall?.({ event: 12 })).toMatchObject({ kind: 'read', title: 'Recall event #12' })
-    expect(search?.presentCall?.({ query: 'ERR' })).toMatchObject({ kind: 'search', title: 'Search compacted history', rawInput: 'ERR' })
+    expect(search?.presentCall?.({ query: 'ERR' })).toMatchObject({ kind: 'search', title: 'Search session history', rawInput: 'ERR' })
     expect(read?.isConcurrencySafe?.({ checkpoint: 7 })).toBe(true)
     expect(search?.isConcurrencySafe?.({ query: 'ERR' })).toBe(true)
     expect(text(await mounted.call('history_read', { checkpoint: 1 }))).toContain('known checkpoints: (none)')

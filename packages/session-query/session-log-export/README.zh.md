@@ -27,6 +27,8 @@ kind: "package-reference"
 
 当 Web bundle 需要让用户导出会话日志时使用本包。它需要 Connection、命令注册表、Session 查询与持久化以及附件服务。挂载插件，然后在 Session Header 的更多操作菜单中选择 `下载 Session 日志` 或输入 `/export`；浏览器会下载 `dsh-session-<id>.zip`。
 
+要从「轨迹」页查询 Observation，请在宿主设置 `AUTOEVAL_HUB_URL` 和 `AUTOEVAL_OBSERVATION_READ_TOKEN`。读取凭据不能与事件回调、评测流水线或轨迹导出的凭据相同。未启用查询时，本地时间线和日志下载仍可使用。
+
 挂载 `ui-message-feedback` 时，同一菜单还提供“反馈”，打开已有的 Session 反馈弹窗。打开或关闭该弹窗不会导出 Session 或提交反馈。反馈入口随反馈插件的可用状态显示；导出功能保持独立可用。
 
 ### 何时选择
@@ -47,6 +49,16 @@ Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands` �
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `compressionLevel` | `6` | 每个 ZIP 条目的 DEFLATE 级别，范围为 0 到 9。 |
+| `observationTimeoutMs` | `15000` | 查询时限（毫秒），包括本地身份核对和读取 Hub 响应。 |
+| `observationMaxBytes` | `16777216` | 单页解压后的字节上限。超限时拒绝整页，不裁剪正文。 |
+
+### 查询会话节点
+
+浏览器通过当前 Web 入口的 `api/observation-tree` 发起 GET 请求，只能传 `session_id` 和分页参数。每页最多 200 个节点，续页同时传 `offset` 和前一页的 `snapshot_id`。宿主不转发浏览器凭据，也不跟随重定向。
+
+[查询代理](src/observation.ts) 在当前操作者的本地会话中读取 `monitor/run-intent`，跳过从父会话继承的记录。连续的 Web 多轮使用首轮登记的 `traceUserId`；单次运行附带运行编号；评测附带评测与题目编号。身份缺失、冲突或来源不属于本会话及其可读后代时，整页拒绝。若 Hub 返回投递进度，宿主还会核对运行编号是否已在本会话登记。登记标识用于核对归属，不能替代登录；不同操作者仍需隔离 Web 宿主及会话存储。
+
+只有显式的 `previousRunId: null` 才能证明 Web 链首，缺键的旧 Web 登记不能授权查询。授权通过后，宿主仅在本地队列与会话、运行和 Hub 轨迹一致时附加页顶层 `delivery`，列出投递阶段 `phase`、受理位置 `acceptedThrough`、保存位置 `storedThrough`、尾记录入队标志 `finalEnqueued` 和轨迹标识 `traceId`。查询不发送事件，也不改节点输出；缺少回执不代表投递失败。
 
 ### 命令约定
 

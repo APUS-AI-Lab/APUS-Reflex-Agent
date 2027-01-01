@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-14-continuum-hybrid.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-14-continuum-hybrid.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-14-continuum-hybrid:
+  en: 574fa36d982dc2ba
+  zh: 6d3173e51d9feb58
+/2026-12-14-continuum-hybrid/summary:
+  en: 247e1e6379aa6b07
+  zh: 9c51b02c5a06c74e
+/2026-12-14-continuum-hybrid/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-14-continuum-hybrid/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-14-continuum-hybrid/compatibility:
+  en: aa916f0032fdec45
+  zh: 4f6d5a1edd65cda6
+/2026-12-14-continuum-hybrid/verification:
+  en: b745db35608708dd
+  zh: 06ea3c223133b747
+/2026-12-14-continuum-hybrid/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

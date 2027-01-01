@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
-import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from '../src/call-config.ts'
+import {
+  agentLoopRequestPrefixEnd, callConfigEquals, isAgentLoopRequest, markAgentLoopRequest,
+  recordAgentLoopRequestPrefixEnd,
+} from '../src/call-config.ts'
 import { ReasoningEffortId } from '../src/brand.ts'
 import type { GenerateOptions } from '../src/types.ts'
 
@@ -98,5 +101,56 @@ describe('agent-loop request identity', () => {
     expect(markAgentLoopRequest(request)).toBe(request)
     expect(isAgentLoopRequest(request)).toBe(true)
     expect(isAgentLoopRequest(copy)).toBe(false)
+  })
+
+  it('recognizes a mark made by another copy of this module in the same realm', () => {
+    // One process loads both `src` (tsx Host) and `lib` (deployment copy).
+    // A module-local set would answer `false` from the second copy, which is
+    // exactly how a recorder reading this predicate silently skipped every
+    // loop-built request.
+    const key = Symbol.for('dsh.llm.agent-loop-requests')
+    const previous: unknown = Reflect.get(globalThis, key)
+    try {
+      Reflect.deleteProperty(globalThis, key)
+      // Re-import under a fresh query so this is a second module instance.
+      const request: GenerateOptions = { provider: 'mock', model: 'model', messages: [] }
+      const sibling = new WeakSet<GenerateOptions>()
+      Reflect.set(globalThis, key, sibling)
+      sibling.add(request)
+
+      expect(isAgentLoopRequest(request)).toBe(true)
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, key)
+      else Reflect.set(globalThis, key, previous)
+    }
+  })
+})
+
+describe('agent-loop request prefix end', () => {
+  it('records the committed prefix end on the request object', () => {
+    const request: GenerateOptions = { provider: 'mock', model: 'model', messages: [] }
+    const sibling: GenerateOptions = { ...request }
+
+    expect(agentLoopRequestPrefixEnd(request)).toBeUndefined()
+    recordAgentLoopRequestPrefixEnd(request, 20)
+    expect(agentLoopRequestPrefixEnd(request)).toBe(20)
+    expect(agentLoopRequestPrefixEnd(sibling)).toBeUndefined()
+  })
+
+  it('reads a prefix end recorded by another copy of this module in the same realm', () => {
+    const key = Symbol.for('dsh.llm.agent-loop-request-prefix-ends')
+    const previous: unknown = Reflect.get(globalThis, key)
+    try {
+      Reflect.deleteProperty(globalThis, key)
+      const request: GenerateOptions = { provider: 'mock', model: 'model', messages: [] }
+      const table = new WeakMap<GenerateOptions, number>()
+      Reflect.set(globalThis, key, table)
+      table.set(request, 31)
+
+      expect(agentLoopRequestPrefixEnd(request)).toBe(31)
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, key)
+      else Reflect.set(globalThis, key, previous)
+    }
   })
 })

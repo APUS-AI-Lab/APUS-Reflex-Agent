@@ -106,6 +106,12 @@ export interface TurnProcessChatData {
   readonly messageCount: number
   readonly toolCallCount: number
   readonly subagentCount: number
+  /** Whether the current retry after a model timeout has started. */
+  readonly timeoutRetry?: {
+    readonly retry: number
+    readonly maxRetries?: number
+    readonly started: boolean
+  }
 }
 
 /**

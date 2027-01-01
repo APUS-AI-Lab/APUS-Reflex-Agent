@@ -1,0 +1,1604 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {
+      "key": "event:continuum/history-projection",
+      "kind": "event",
+      "event": "continuum/history-projection",
+      "surface": false,
+      "digest": "effbc9557a4a342a10a5d6d263723db0bd26ab018a865912fad2c6ee5496fd92",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 7,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 8,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "capacityStatus",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "historyRetainTokens",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "omittedCount",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "retainedCount",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "retainedMessageIds",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "step",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "turn",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 6,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "array",
+            "element": 5
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/history-projection"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:continuum/memory-recall-decision",
+      "kind": "event",
+      "event": "continuum/memory-recall-decision",
+      "surface": false,
+      "digest": "a32ff7b03a0c316e5008f1d790e257473e470ba6923f679097ba5ee6cd92ff32",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 90,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 91,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "activeRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "alreadyPresentRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "candidateRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "failureCode",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "injectedRecords",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "outcome",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "queryChars",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "queryFacts",
+                "type": 8,
+                "optional": true
+              },
+              {
+                "name": "queryOrigin",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "querySource",
+                "type": 14,
+                "optional": true
+              },
+              {
+                "name": "reason",
+                "type": 37,
+                "optional": false
+              },
+              {
+                "name": "recallId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "resultMessageId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "selectionFacts",
+                "type": 51,
+                "optional": true
+              },
+              {
+                "name": "step",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "turn",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "selector-required"
+          },
+          {
+            "kind": "union",
+            "types": [
+              5,
+              6,
+              7
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "failed"
+          },
+          {
+            "kind": "literal",
+            "value": "injected"
+          },
+          {
+            "kind": "literal",
+            "value": "skipped"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "goalObjective",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "lengthUtf16",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "lookupPolicy",
+                "type": 10,
+                "optional": false
+              },
+              {
+                "name": "origin",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "queryText",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "requestMessages",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "selectedSource",
+                "type": 18,
+                "optional": true
+              },
+              {
+                "name": "sourceChecks",
+                "type": 22,
+                "optional": false
+              },
+              {
+                "name": "sourceLocation",
+                "type": 33,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "status",
+                "type": 34,
+                "optional": false
+              },
+              {
+                "name": "surfaceMessages",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "sourcePriority",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "textRule",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 9
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              14,
+              15
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "execution-text"
+          },
+          {
+            "kind": "literal",
+            "value": "latest-user-message"
+          },
+          {
+            "kind": "literal",
+            "value": "session-goal"
+          },
+          {
+            "kind": "array",
+            "element": 17
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "role",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "sourceKind",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "text",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              19,
+              21
+            ]
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 20,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "goal_projection"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "messageId",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 23
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "location",
+                "type": 24,
+                "optional": false
+              },
+              {
+                "name": "result",
+                "type": 28,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              20,
+              25,
+              26,
+              27
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "pre_step_messages"
+          },
+          {
+            "kind": "literal",
+            "value": "session_surface"
+          },
+          {
+            "kind": "literal",
+            "value": "surface_execution_text"
+          },
+          {
+            "kind": "union",
+            "types": [
+              29,
+              30,
+              31,
+              32
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "empty"
+          },
+          {
+            "kind": "literal",
+            "value": "not_consulted"
+          },
+          {
+            "kind": "literal",
+            "value": "selected"
+          },
+          {
+            "kind": "literal",
+            "value": "absent"
+          },
+          {
+            "kind": "union",
+            "types": [
+              20,
+              25,
+              26
+            ]
+          },
+          {
+            "kind": "union",
+            "types": [
+              35,
+              36
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "no_query"
+          },
+          {
+            "kind": "literal",
+            "value": "resolved"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "empty-store"
+          },
+          {
+            "kind": "literal",
+            "value": "error"
+          },
+          {
+            "kind": "literal",
+            "value": "no-candidates"
+          },
+          {
+            "kind": "literal",
+            "value": "no-controller"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query"
+          },
+          {
+            "kind": "literal",
+            "value": "no-query-match"
+          },
+          {
+            "kind": "literal",
+            "value": "no-store"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-empty"
+          },
+          {
+            "kind": "literal",
+            "value": "stale"
+          },
+          {
+            "kind": "literal",
+            "value": "step-rejected"
+          },
+          {
+            "kind": "literal",
+            "value": "unavailable"
+          },
+          {
+            "kind": "literal",
+            "value": "cancelled"
+          },
+          {
+            "kind": "literal",
+            "value": "consumer-inactive"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "actualSelectedCount",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "appliedOrder",
+                "type": 52,
+                "optional": false
+              },
+              {
+                "name": "appliedSource",
+                "type": 55,
+                "optional": true
+              },
+              {
+                "name": "coverage",
+                "type": 59,
+                "optional": false
+              },
+              {
+                "name": "duplicateSelections",
+                "type": 61,
+                "optional": false
+              },
+              {
+                "name": "eligible",
+                "type": 63,
+                "optional": false
+              },
+              {
+                "name": "endedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "excluded",
+                "type": 65,
+                "optional": false
+              },
+              {
+                "name": "invalidSelections",
+                "type": 74,
+                "optional": false
+              },
+              {
+                "name": "maxTotalBytes",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "renderedBytes",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "type": 77,
+                "optional": false
+              },
+              {
+                "name": "selectionPath",
+                "type": 79,
+                "optional": false
+              },
+              {
+                "name": "selectorResult",
+                "type": 83,
+                "optional": true
+              },
+              {
+                "name": "startedAt",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "topKApplied",
+                "type": 89,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 53
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "appliedRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "recordEventSeq",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "recordSessionId",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "revision",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              56,
+              57,
+              58
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "jev"
+          },
+          {
+            "kind": "literal",
+            "value": "baseline"
+          },
+          {
+            "kind": "literal",
+            "value": "off"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "complete",
+                "type": 60,
+                "optional": false
+              },
+              {
+                "name": "missingEvidence",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "boolean"
+          },
+          {
+            "kind": "array",
+            "element": 62
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "retainedInputIndex",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "selectedInputIndex",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 64
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              },
+              {
+                "name": "score",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "array",
+            "element": 66
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "inputRank",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "reason",
+                "type": 67,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              43,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "excerpt-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "index-prefilter"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-duplicate"
+          },
+          {
+            "kind": "literal",
+            "value": "selection-unknown-id"
+          },
+          {
+            "kind": "literal",
+            "value": "byte-budget"
+          },
+          {
+            "kind": "literal",
+            "value": "candidate-limit"
+          },
+          {
+            "kind": "array",
+            "element": 75
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "reason",
+                "type": 76,
+                "optional": false
+              },
+              {
+                "name": "recordId",
+                "type": 9,
+                "optional": false
+              },
+              {
+                "name": "selectedInputIndex",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "literal",
+            "value": "outside_fresh_candidates"
+          },
+          {
+            "kind": "array",
+            "element": 78
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "excerptEnd",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "excerptStart",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "finalRank",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "record",
+                "type": 54,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              80,
+              81,
+              82
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "controller_without_selector"
+          },
+          {
+            "kind": "literal",
+            "value": "direct_store"
+          },
+          {
+            "kind": "literal",
+            "value": "controller_with_selector"
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "baselineIds",
+                "type": 11,
+                "optional": false
+              },
+              {
+                "name": "failure",
+                "type": 9,
+                "optional": true
+              },
+              {
+                "name": "mode",
+                "type": 84,
+                "optional": false
+              },
+              {
+                "name": "outcome",
+                "type": 87,
+                "optional": false
+              },
+              {
+                "name": "selectedIds",
+                "type": 11,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "union",
+            "types": [
+              58,
+              85,
+              86
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "active"
+          },
+          {
+            "kind": "literal",
+            "value": "shadow"
+          },
+          {
+            "kind": "union",
+            "types": [
+              56,
+              57,
+              58,
+              88
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "unknown"
+          },
+          {
+            "kind": "literal",
+            "value": false
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "continuum/memory-recall-decision"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:debug/history-replay-progress",
+      "kind": "event",
+      "event": "debug/history-replay-progress",
+      "surface": false,
+      "digest": "c619ae828f6e46eb6a0e1c61da0715659a50882ae7d8093ab02fb872ff9d8540",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 17,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 18,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "closedTurn",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "compactionId",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "compactionThroughSeq",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "nextMessageIndex",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "pressureEvidence",
+                "type": 4,
+                "optional": true
+              },
+              {
+                "name": "pressureFailure",
+                "type": 5,
+                "optional": true
+              },
+              {
+                "name": "pressureOutcome",
+                "type": 12,
+                "optional": true
+              },
+              {
+                "name": "pressureTokens",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "replayId",
+                "type": 3,
+                "optional": false
+              },
+              {
+                "name": "thresholdTokens",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "throughSeq",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 16,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": "inferred-from-closed-turn"
+          },
+          {
+            "kind": "union",
+            "types": [
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "assessment-failed"
+          },
+          {
+            "kind": "literal",
+            "value": "compaction-failed"
+          },
+          {
+            "kind": "literal",
+            "value": "no-safe-range"
+          },
+          {
+            "kind": "literal",
+            "value": "route-unknown"
+          },
+          {
+            "kind": "literal",
+            "value": "still-pressured"
+          },
+          {
+            "kind": "literal",
+            "value": "summary-disabled"
+          },
+          {
+            "kind": "union",
+            "types": [
+              13,
+              14,
+              15
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "below-threshold"
+          },
+          {
+            "kind": "literal",
+            "value": "compacted"
+          },
+          {
+            "kind": "literal",
+            "value": "failed"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "literal",
+            "value": "debug/history-replay-progress"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:exec/endpoint",
+      "kind": "event",
+      "event": "exec/endpoint",
+      "surface": false,
+      "digest": "45313cf8af8118a9a541e92c59296fc1d9f83334dbae5b37b458fd6a89c0e7fe",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "endpoint",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "requestId",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "exec/endpoint"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:job/registered",
+      "kind": "event",
+      "event": "job/registered",
+      "surface": false,
+      "digest": "71913ccb3bbce68c93c17840f457c4ec9c48aae67a344a13bdd1f2d0bf4b2528",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 4,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 5,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "jobId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "kind",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "label",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "owner",
+                "type": 2,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "job/registered"
+          }
+        ]
+      }
+    },
+    {
+      "key": "event:monitor/run-intent",
+      "kind": "event",
+      "event": "monitor/run-intent",
+      "surface": false,
+      "digest": "6a08a51773ef1d20ed7b8a994663ab4c3cca66083ec16ab0e61f262f487ba2ef",
+      "schema": {
+        "root": 0,
+        "nodes": [
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "data",
+                "type": 1,
+                "optional": false
+              },
+              {
+                "name": "ignorable",
+                "type": 15,
+                "optional": true
+              },
+              {
+                "name": "seq",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "time",
+                "type": 16,
+                "optional": false
+              },
+              {
+                "name": "type",
+                "type": 17,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "object",
+            "properties": [
+              {
+                "name": "benchmark",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "caseId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "datasetSha256",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "datasetVersion",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "evaluationId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "harness",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "requestId",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "rootSessionId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "runId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "runUser",
+                "type": 2,
+                "optional": true
+              },
+              {
+                "name": "traceUserId",
+                "type": 2,
+                "optional": false
+              },
+              {
+                "name": "traceUserIdSource",
+                "type": 3,
+                "optional": true
+              },
+              {
+                "name": "triggerKind",
+                "type": 7,
+                "optional": false
+              },
+              {
+                "name": "version",
+                "type": 14,
+                "optional": false
+              }
+            ],
+            "indices": []
+          },
+          {
+            "kind": "primitive",
+            "type": "string"
+          },
+          {
+            "kind": "union",
+            "types": [
+              4,
+              5,
+              6
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "account-hour"
+          },
+          {
+            "kind": "literal",
+            "value": "explicit"
+          },
+          {
+            "kind": "literal",
+            "value": "hour-only"
+          },
+          {
+            "kind": "union",
+            "types": [
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ]
+          },
+          {
+            "kind": "literal",
+            "value": "condition"
+          },
+          {
+            "kind": "literal",
+            "value": "debug-replay"
+          },
+          {
+            "kind": "literal",
+            "value": "evaluation"
+          },
+          {
+            "kind": "literal",
+            "value": "manual"
+          },
+          {
+            "kind": "literal",
+            "value": "schedule"
+          },
+          {
+            "kind": "literal",
+            "value": "sdk"
+          },
+          {
+            "kind": "literal",
+            "value": 1
+          },
+          {
+            "kind": "literal",
+            "value": true
+          },
+          {
+            "kind": "primitive",
+            "type": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "monitor/run-intent"
+          }
+        ]
+      }
+    }
+  ],
+  "types": []
+}
