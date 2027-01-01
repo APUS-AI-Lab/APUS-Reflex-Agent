@@ -109,6 +109,22 @@ interface UplinkSource {
   readonly abort: (reason: unknown) => void
 }
 
+/** Optional Web deployment routing after Connection admission, never a client-supplied owner. */
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    webSessionUplink: {
+      emit(frame: TypertRemoteEventFrame): void
+      ask(
+        event: string, agentId: string, request: Readonly<Record<string, unknown>>, signal?: AbortSignal,
+      ): Promise<TypertRemoteEventOutcome>
+    }
+    webSessionRuntime: {
+      invoke(endpoint: string, payload: unknown, signal: AbortSignal): Promise<ConnectionRpcResult> | undefined
+      stream(endpoint: string, payload: unknown, signal: AbortSignal): Promise<AsyncIterable<unknown>> | undefined
+    }
+  }
+}
+
 interface RegisteredRemoteEventSource {
   readonly lifetime: AbortController
   readonly done: Promise<void>
@@ -428,6 +444,8 @@ export class TypertGatewayService extends Service implements TypertGateway {
         return rpcFailure(error)
       }
     }
+    const routed = this.ctx.get('webSessionRuntime')?.invoke(endpoint, payload, signal)
+    if (routed) return routed.catch(rpcFailure)
     return this.invokeRpc(endpoint, payload, signal, peer)
   }
 
@@ -443,6 +461,11 @@ export class TypertGatewayService extends Service implements TypertGateway {
       // A Gateway-owned stream reads no uplink: releasing it now keeps its items out of the bounded inbox.
       releaseUplink(uplink)
       return this.openRemoteEvents(payload, signal)
+    }
+    const routed = this.ctx.get('webSessionRuntime')?.stream(endpoint, payload, signal)
+    if (routed) {
+      releaseUplink(uplink)
+      return routed
     }
     return this.openStream({ ...remoteRequest(endpoint, payload, signal, peer), uplink }, control)
   }
@@ -515,12 +538,52 @@ export class TypertGatewayService extends Service implements TypertGateway {
         if ('context' in dispatch) dispatch.reject(signal.reason)
         return
       }
-      if ('context' in dispatch) this.startRemoteEvent(dispatch)
-      else this.broadcastRemoteEvent(dispatch)
+      const uplink = this.ctx.get('webSessionUplink')
+      if (!uplink) {
+        if ('context' in dispatch) this.startRemoteEvent(dispatch)
+        else this.broadcastRemoteEvent(dispatch)
+      } else if ('context' in dispatch) {
+        try {
+          const projected = projectRemoteEventRequest(dispatch.request, dispatch.context.subject)
+          const lifetime = new AbortController()
+          const dispose = dispatch.context.value.effect(() => () => lifetime.abort(), 'worker: remote event')
+          const active = AbortSignal.any([signal, lifetime.signal, ...(projected.signal ? [projected.signal] : [])])
+          void uplink.ask(dispatch.event, dispatch.context.agentId, projected.request, active)
+            .then(dispatch.resolve, dispatch.reject).finally(() => { void dispose() })
+        } catch (error) { dispatch.reject(error) }
+      } else uplink.emit(dispatch)
     }
     if (!signal.aborted) {
       throw new Error('typert gateway: forwarded Remote event source ended unexpectedly')
     }
+  }
+
+  /**
+   * Forward an event from a private worker connection.
+   * @param frame - Event and wire arguments selected by the worker.
+   */
+  acceptWorkerEvent(frame: TypertRemoteEventFrame): void {
+    this.broadcastRemoteEvent(frame)
+  }
+
+  /**
+   * Ask the connected browser on behalf of a worker.
+   * @param event - Decision event name.
+   * @param agentId - Original Agent identity.
+   * @param request - Browser-visible fields only.
+   * @param signal - Aborted when the worker withdraws its request or disconnects.
+   * @returns The browser decision for this request.
+   */
+  requestWorkerDecision(
+    event: string, agentId: string, request: Readonly<Record<string, unknown>>, signal: AbortSignal,
+  ): Promise<TypertRemoteEventOutcome> {
+    const subject = { id: agentId }
+    return new Promise((resolve, reject) => {
+      this.startRemoteEvent({
+        event, context: { agentId, subject, value: this.ctx }, request: { ...request, agent: subject, signal },
+        resolve, reject,
+      })
+    })
   }
 
   private broadcastRemoteEvent(frame: TypertRemoteEventFrame): void {

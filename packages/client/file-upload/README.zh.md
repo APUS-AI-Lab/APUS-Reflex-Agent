@@ -11,6 +11,8 @@ kind: "package-reference"
 
 本包让浏览器功能为一个 Session 存储 `Blob`、精确字节或 `ReadableStream<Uint8Array>`，并取得供后续 prompt 使用的不透明凭证。普通服务页面发送 Blob 和 stream 请求体时，不会在页面线程聚合全部字节；Host 位于其他执行上下文中的页面会在 Cordis 启动前提供 Fetch 形式的载体。调用方可以观察已消费字节并取消活动操作。stream 请求体只能消费一次，跨 Worker 边界时会转移所有权。精确字节使用生成的 Remote。
 
+启用 Web 运行时桥后，工作进程先核对接收文件的 Agent，主进程再保存上传的字节流。工作进程签发凭证前会再次核对接收方。凭证由当前 Agent 持有，不保存在主进程中。
+
 ## 目录
 
 - [使用本包](#use-this-package)

@@ -219,6 +219,12 @@ export class WebServer extends Service {
 
   /** Listen; resolves once the socket is bound (rejection = FAILED fiber). */
   async [Service.init](): Promise<void> {
+    // A Web Session worker composes the same controller plugins, but only
+    // the authenticated parent owns the HTTP and WebSocket listeners.
+    if (process.env.DSH_WEB_WORKER === '1' && process.env.DSH_WEB_ROOT_SESSION !== undefined) {
+      this.listenedPort = 0
+      return
+    }
     const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       /* v8 ignore next -- `?? '/'` arm: node:http always sets url on server
       requests; the field is only optional on the client-side IncomingMessage type */

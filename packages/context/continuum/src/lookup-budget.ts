@@ -34,6 +34,18 @@ export class LookupProgress {
     this.seen.add(createHash('sha256').update(JSON.stringify([source, normalized])).digest('hex'))
   }
 
+  /** Count new archive excerpts, but require a classified contribution for ranked memory pages.
+   * @param tool - Name from the completed lookup.
+   * @param result - Its original output, before supervision adds advice.
+   * @param boundary - First event outside the replayed history, when applicable.
+   * @returns Whether this result advances the lookup.
+   */
+  gained(tool: string, result: Pick<ToolResultMessage, 'content' | 'isError'>, boundary?: number): boolean {
+    const before = this.contributions
+    const fresh = this.observe(tool, result, boundary)
+    return tool === 'memory_search' ? this.contributions > before : fresh
+  }
+
   /** Observe original returns in call order, never interpreting an error or an empty page as absence.
    * @param tool - Name from the corresponding tool call.
    * @param result - Returned blocks from the same call.
@@ -176,9 +188,7 @@ class LookupWindow {
       if (!tool) return
       this.pending.delete(message.toolCallId)
       this.searched = true
-      const before = this.evidence.contributions
-      const fresh = this.evidence.observe(tool, message, this.boundary)
-      if (tool === 'memory_search' ? this.evidence.contributions > before : fresh) this.gained = true
+      if (this.evidence.gained(tool, message, this.boundary)) this.gained = true
     } else if (event.type === 'step/end' && this.searched) {
       this.rounds++
       this.misses = this.gained ? 0 : this.misses + 1

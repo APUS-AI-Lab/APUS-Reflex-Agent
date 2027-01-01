@@ -188,7 +188,6 @@
           advice: true
           longTaskEvidence: !!js 'process.env.CONTINUUM_WORK_CHAIN === undefined ? (process.env.APUS_LONG_TASK === "1" ? true : undefined) : process.env.CONTINUUM_WORK_CHAIN === "1"'
           recallBudgetRanges: true
-          historyRetainRange: { min: 4096, max: 16384 }
         protectLexicalRecall: true
         userPartition: !!js 'process.env.CONTINUUM_MEMORY_USER_PARTITION?.trim()'
         indexPath: !!js 'process.env.CONTINUUM_MEMORY_INDEX_PATH?.trim()'

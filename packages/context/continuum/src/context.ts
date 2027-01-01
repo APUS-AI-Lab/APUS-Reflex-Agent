@@ -6,7 +6,6 @@ import { observedLimits, observedPage, observedPlan, observedVote } from './work
 import { objectVotes } from './object-votes.ts'
 import { candidateOptionVotes, rankPageVotes } from './candidate-options.ts'
 import { bindEvidenceGroup, minimumWitnesses, TaskEvidence, type EvidenceCondition, type EvidenceGroup } from './evidence-group.ts'
-import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import { EvidencePass, answerChecks, arithmeticPremises, evidenceChecks, evidenceOf } from './coverage.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
@@ -385,7 +384,7 @@ export interface ContinuumMemorySelector {
     readonly groupLimit?: number | undefined
     readonly groupMembers?: number | undefined
     readonly groupBytes?: number | undefined
-    readonly historyBudget?: ContinuumRequestHistory['historyBudget']
+    readonly historyBudget?: Readonly<{ min: number; base: number; max: number }> | undefined
     /** Independent allowances; the caller resolves each answer against its own range. */
     readonly recallBudgets?: RecallBudgets | undefined
     readonly used?: { readonly steps: number; readonly searches: number; readonly stalled: number } | undefined
@@ -649,7 +648,7 @@ export function installContinuumMemoryContext(
 }
 
 type RecallHistory = RequestHistory & Partial<Pick<ContinuumRequestHistory,
-  'preview' | 'historyBudget' | 'prepareWorkBatch' | 'bindRecent' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
+  'preview' | 'prepareWorkBatch' | 'bindRecent' | 'bindWork' | 'clearRecall' | 'restrictHistory' | 'guardLookup' | 'guardRecall'
   | 'coveringRecall' | 'retainedRecallRows' | 'replacesPriorRecall' | 'delivered' | 'deliveredChoices' | 'deliveredReadbacks' | 'olderEvidence' | 'prepareEvidence' | 'collectsEvidence'>>
 
 /**
@@ -1051,17 +1050,8 @@ export function installContinuumMemoryControllerContext(
         const ranges = !recent && (work.mode === 'active' || (independent && budgetOnly)) && message && ticket.principal.scopes.length && controller.state().mode === 'active'
           && selector.runtimeConfiguration?.().mode === 'active' ? config.recallBudgets : undefined
         const usage = ranges && usageFor(session, turn)
-        let historyBudget = budgetOnly || plan.shadow || (separate && !recent) ? undefined : history.historyBudget
         const optional: Partial<Record<RecallBudgetKey, NonNullable<RecallBudgets[RecallBudgetKey]>>> = {}
-        if ((ranges || historyBudget) && (rows.length || budgetOnly) && valid()) {
-          const meter = ctx.get('tokenMeter')
-          let remaining = historyBudget?.min ?? 0
-          for (const row of native) {
-            if (remaining < 0 || !historyBudget) break
-            remaining -= meter?.estimateMessage(row) ?? estimateMessage(row)
-          }
-          // A partial ballot cannot tell whether an omitted group is safe to drop from history.
-          if (remaining >= 0 || rows.length < plan.groups.length) historyBudget = undefined
+        if (ranges && (rows.length || budgetOnly) && valid()) {
           const records = controller.authorizedCorpus(ticket)?.length ?? 0
           for (const key of Object.keys(ranges ?? {}) as RecallBudgetKey[]) {
             if (budgetOnly === (key === 'maxRefs' || key === 'maxBytes')) continue
@@ -1101,7 +1091,6 @@ export function installContinuumMemoryControllerContext(
             ? Math.min(settings.evidencePlan.pointBudget ?? Infinity, settings.evidencePlan.groupLimit ?? Infinity) : undefined,
           groupMembers: settings.evidencePlan?.groupMembers,
           groupBytes: settings.evidencePlan?.groupBytes,
-          historyBudget,
           ...(used ? { recallBudgets: optional, used } : {}),
           revision: JSON.stringify([ticket.generation, ticket.principal,
             ctx.get('sessionProjections')?.stateOf(agent.session, 'goal')?.current?.goal.revision]),
@@ -1125,8 +1114,6 @@ export function installContinuumMemoryControllerContext(
                   scopes: scopeRefs(ticket.principal.scopes), ruleVersion: vote?.ruleVersion,
                   groups: rows.map(row => row.ids),
                   ...(state ? { refs: state.refs, chain: state.chain, advised: state.advised, invalidated: state.invalidated } : {}),
-                  ...(historyBudget ? { historyRetainRange: { min: historyBudget.min, max: historyBudget.max },
-                    historyRetainTokens: historyBudget.base } : {}),
                   ...(used ? { recallBudgets: optional, used } : {}) },
                 output: { ...(vote && observedVote(vote)), applied: answer?.applied, reused: answer?.reused?.map(observedVote),
                   budgetChoice: answer?.budgetChoice, recallChoices: answer?.recallChoices,
@@ -1208,7 +1195,7 @@ export function installContinuumMemoryControllerContext(
     await delivery()
     if (independent) bindTask(task)
     if (!notice && work?.advice && preparedWork && history?.bindWork && config.evidencePlan?.mode === 'active') {
-      const progress = taskProgress(preparedWork)
+      const progress = taskProgress(preparedWork, decision.messages)
       if (progress) {
         preparedWork = progress.plan
         history.bindWork(session, preparedWork)

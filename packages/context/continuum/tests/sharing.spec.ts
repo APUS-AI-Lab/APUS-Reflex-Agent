@@ -102,6 +102,7 @@ it.each(['reader', 'peer'] as const)('checks projected evidence after closing th
   const peer = agent('peer')
   create(reader, 'local', 'I prefer black ink.')
   create(peer, 'other', 'I prefer blue ink.')
+  reader.session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 1 })
   reader.session.append('turn/start', { turn: 1 })
   const current: boolean[] = []
   ctx.provide('continuumMemorySelector', {

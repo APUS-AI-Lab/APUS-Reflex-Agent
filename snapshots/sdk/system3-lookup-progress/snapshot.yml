@@ -1,0 +1,8 @@
+version: 1
+scenario: system3-lookup-progress
+profile: sdk
+composition: sdk-system3-lookup-progress
+recording: authored
+header:
+  class: sdk-system3-lookup-progress
+  pin: true

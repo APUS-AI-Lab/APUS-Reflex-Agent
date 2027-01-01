@@ -146,6 +146,10 @@ class HarnessConfig:
     history_import_timeout_seconds: float = 300.0
 
 
+class _PromptReceiptTimeout(TimeoutError):
+    """The prompt frame was sent but its enqueue receipt did not arrive in time."""
+
+
 class HarnessClient:
     """Synchronous JSON-RPC client for the APUS Reflex Harness SDK runtime over stdio."""
 
@@ -932,7 +936,8 @@ class HarnessClient:
                             self._responses.pop(request_id, None)
                         diagnostics = self._runtime_diagnostics()
                         suffix = f"\n{diagnostics}" if diagnostics else ""
-                        raise TimeoutError(
+                        timeout_type = _PromptReceiptTimeout if method == "session/prompt" else TimeoutError
+                        raise timeout_type(
                             f"{method} timed out waiting for APUS Reflex Harness runtime{suffix}"
                         )
                     wait_timeout = (
@@ -1182,7 +1187,14 @@ class HarnessClient:
             for patch in self.config.patches
             for argument in ("--patch", str(Path(patch).expanduser().resolve()))
         )
-        return (*base, "--profile", self.config.profile, *patches)
+        args = (*base, "--profile", self.config.profile, *patches)
+        if "DSH_WEB_ROOT_SESSION" in env:
+            if self.config.profile != "web" or not self.config.patches:
+                raise ValueError("Web workers require a Web profile and deployment patch")
+            for key in ("DSH_SERVICE_TOKEN", "DSH_WEB_BRIDGE_TOKEN", "DSH_DEPLOYMENT_ENV_FILE"):
+                env.pop(key, None)
+            return (*args, "--host", "127.0.0.1", "--port", "0", "--no-open")
+        return args
 
     def _unsubscribe_notifications(self, subscription_id: str) -> None:
         with self._lock:

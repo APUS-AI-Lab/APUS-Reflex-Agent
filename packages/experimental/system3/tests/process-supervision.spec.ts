@@ -35,12 +35,15 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
   const adapter = new MockAdapter(script)
   ctx.effect(() => ctx.llm.registerAdapter(['mock'], adapter))
   let runs = 0
+  const bashCalls: string[] = []
+  const state: { onBash?: (cmd: string) => number | { exitCode: number; output: string } | undefined } = {}
   ctx.tools.register(defineTool({
     name: 'bash', description: 'Run a command.', parameters: { command: { type: 'string', required: true }, description: { type: 'string' }, workdir: { type: 'string' } },
     output: { schema: { type: 'object', properties: { exitCode: { type: 'integer', required: true }, output: { type: 'string', required: true } }, additionalProperties: false },
       render: (_args, value) => [{ type: 'text', text: `${value.output}\nexit ${String(value.exitCode)}` }] },
     execute: (args) => {
-      const planned = shell[args.command] ?? 0
+      bashCalls.push(args.command)
+      const planned = state.onBash?.(args.command) ?? shell[args.command] ?? 0
       runs += 1
       return Promise.resolve(typeof planned === 'number' ? { exitCode: planned, output: `run ${String(runs)}: ${args.command}` } : planned)
     },
@@ -51,7 +54,7 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
     execute: () => Promise.resolve(['a', 'b']),
   }))
   ctx.tools.register(defineTool({
-    name: 'probe', description: 'Report a status.', parameters: {},
+    name: 'probe', description: 'Report a status.', parameters: { command: { type: 'string' } },
     output: { schema: { type: 'object', properties: { exitCode: { type: 'string', required: true } }, additionalProperties: false },
       render: (_args, value) => [{ type: 'text', text: value.exitCode }] },
     execute: () => Promise.resolve({ exitCode: 'unknown' }),
@@ -63,7 +66,7 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
       execute: args => args.fail === true ? Promise.reject(new Error(`${name} failed`)) : Promise.resolve(`${name} ok`),
     }))
   }
-  const agent = await ctx.agentLoop.create(SessionId('supervised'), { provider: 'mock', model: 'mock' })
+  const agent = await ctx.agentLoop.create(SessionId('supervised'), { provider: 'mock', model: 'mock' }, { cwd: '/repo' })
   const ask = async (text: string): Promise<void> => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -72,13 +75,76 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0], confi
   const advised = (request: GenerateOptions | undefined): string[] => (request?.messages ?? [])
     .filter(message => message.role === 'user' && message.source?.kind === 'system3-supervision')
     .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
-  return { ctx, agent, adapter, ask, notices, advised }
+  return { ctx, agent, adapter, ask, notices, advised, bashCalls, state }
 }
 
 const bash = (id: string, command: string) => toolCallResponse(id, 'bash', { command })
 const call = (id: string, name: string, fail = false) => toolCallResponse(id, name, fail ? { fail } : {})
 
 const longTask = { budgetMs: 10_800_000, reserveMs: 1_800_000 }
+
+it('reassesses repeated reads after a full interval, then starts over after an edit', async () => {
+  const reads = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => bash(`${prefix}${i}`, 'cat a'))
+  const h = await setup([...reads('a', 6), call('edit', 'edit'), ...reads('b', 3), bash('verify', 'npm test'), textResponse('done')],
+    { longTask, stalledSteps: 3 }, { 'cat a': { exitCode: 0, output: 'unchanged' } })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Update the parser')
+  expect(h.notices().map(n => n.subject)).toEqual(['repeated-read', 'repeated-read', 'repeated-read'])
+  expect(h.advised(h.adapter.requests[5])).toHaveLength(1)
+  expect(h.advised(h.adapter.requests[6])[1]).toContain('上次提醒')
+  expect(h.advised(h.adapter.requests[10])[2]).toContain('验证')
+})
+
+it('checks for a change of approach even when the shell reads keep changing', async () => {
+  const h = await setup([...Array.from({ length: 12 }, (_, i) => bash(`b${i}`, `cat source${i}`)), textResponse('end')], { longTask })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Fix the parser')
+  expect(h.notices().map(n => n.subject)).toEqual(['review-progress'])
+  expect(h.advised(h.adapter.requests[12])[0]).toContain('最小')
+})
+
+it('automatically commits dirty work at interval steps and ignores clean or manual turns when disabled', async () => {
+  let dirty = true
+  const h = await setup([bash('b1', 'cat a'), bash('b2', 'cat b'), bash('b3', 'cat c'), bash('b4', 'cat d'),
+    textResponse('one'), bash('b5', 'cat e'), textResponse('two')], { autoCommit: { intervalSteps: 3, timeoutMs: 5000 } })
+  h.state.onBash = (cmd) => {
+    if (cmd.includes('status --porcelain')) return dirty ? { exitCode: 0, output: ' M a.ts' } : { exitCode: 0, output: '' }
+    if (cmd.includes('add -A')) { dirty = false; return { exitCode: 0, output: '' } }
+    if (cmd.includes('commit')) return { exitCode: 0, output: '[main 1234567] checkpoint' }
+    return undefined
+  }
+  await h.ask('Change things')
+  const commits = h.bashCalls.filter(c => c.includes('commit') && !c.startsWith('bash -c'))
+  expect(commits, h.bashCalls.join('\n')).toHaveLength(1)
+  expect(commits[0]).toContain('git -C')
+  expect(h.agent.session.snapshotEvents().some(e => e.type === 'system3/process-notice' && e.data.subject === 'auto-commit')).toBe(true)
+  // Disabled by default: never run git commands.
+  const plain = await setup([bash('c1', 'cat a'), bash('c2', 'cat b'), textResponse('done')])
+  await plain.ask('Look around')
+  expect(plain.bashCalls.some(c => c.startsWith('git '))).toBe(false)
+})
+
+it('skips auto-commit when the model already committed, handles missing identity and dirty turn end', async () => {
+  const h = await setup([bash('own', 'git commit -m fix'), call('change', 'edit'), textResponse('end')],
+    { autoCommit: { intervalSteps: 10, timeoutMs: 5000 } })
+  let dirty = false
+  h.ctx.on('tools/post-execute', (exec, _result, next) => { if (exec.name === 'edit') dirty = true; return next() })
+  h.state.onBash = (cmd) => {
+    if (cmd.startsWith('git commit')) return { exitCode: 0, output: '[main abcdef12] fix' }
+    if (cmd.includes('status --porcelain')) return { exitCode: 0, output: dirty ? ' M a.ts' : '' }
+    if (cmd.includes('add -A')) return { exitCode: 0, output: '' }
+    if (cmd.includes('user.name=APUS')) { dirty = false; return { exitCode: 0, output: '[main fedcba9] checkpoint' } }
+    if (cmd.includes('commit')) return { exitCode: 128, output: 'Author identity unknown\nfatal: unable to auto-detect email address' }
+    return undefined
+  }
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'manual' }) } as never)
+  await h.ask('Do work and commit')
+  const commits = h.bashCalls.filter(c => c.startsWith('git -C ') && c.includes('commit'))
+  expect(commits.length).toBe(2)
+  expect(commits[1]).toContain('user.name=APUS')
+  expect(dirty).toBe(false)
+})
+
 
 it('flags repeated successful reads across steps, not distinct shell evidence or a post-edit check', async () => {
   const command = 'cd /work && cat a.ts'
@@ -121,6 +187,18 @@ it('does not classify changing results as repeated reads', async () => {
   expect(h.notices()).toEqual([])
 })
 
+it('does not advise a stall while the same observation keeps changing, but detects a later stall', async () => {
+  const reads = Array.from({ length: 9 }, (_, i) => bash(`r${i}`, 'cat state'))
+  const h = await setup([...reads, textResponse('done')], { longTask, stalledSteps: 3 })
+  let revision = 0
+  h.state.onBash = () => ({ exitCode: 0, output: `revision ${Math.min(++revision, 7)}` })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Inspect successive revisions')
+  expect(h.advised(h.adapter.requests[7])).toEqual([])
+  expect(h.notices().map(row => row.subject)).toEqual(['repeated-read'])
+  expect(h.advised(h.adapter.requests[9])).toHaveLength(1)
+})
+
 it.each(['evaluation', 'manual'])('reserves delivery time only on an opted-in %s run', async (triggerKind) => {
   const h = await setup([call('first', 'read'), call('second', 'read'), call('third', 'read'), textResponse('done')], { longTask })
   h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind }) } as never)
@@ -156,6 +234,56 @@ it('advises once per repeated failure and per failure count, and shows the turn 
     { rule: 'repeated-error', subject: 'bash', count: 2, advised: true },
     { rule: 'failed-attempts', subject: null, count: 3, advised: true },
   ])
+})
+
+it.each(['manual', 'evaluation'])('distinguishes two failures on the same shell in a %s turn', async (triggerKind) => {
+  const h = await setup([bash('a', 'npm test a'), bash('b', 'npm test a'), bash('other', 'pwd'),
+    bash('again', 'npm test a'), bash('c', 'npm test b'), bash('d', 'npm test b'), textResponse('done')],
+  { stalledSteps: 20, failedAttempts: 10, longTask }, {
+    'npm test a': { exitCode: 1, output: 'parser failed' },
+    'npm test b': { exitCode: 1, output: 'cache failed' },
+  })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind }) } as never)
+  await h.ask('Check the parser and the cache')
+  expect(h.notices().map(n => [n.rule, n.count])).toEqual([['repeated-error', 2], ['repeated-error', 2]])
+  expect(h.adapter.requests.map(h.advised).map(items => items.length)).toEqual([0, 0, 1, 1, 1, 1, 2])
+})
+
+it('separates identical errors from different operations', async () => {
+  const h = await setup(['a', 'a', 'b', 'b'].map((s, i) => bash(`b${i}`, `npm test ${s}`)).concat([textResponse('done')]),
+    { failedAttempts: 10, stalledSteps: 10 })
+  h.state.onBash = () => ({ exitCode: 1, output: 'assertion failed' })
+  await h.ask('Check both targets')
+  expect(h.notices().map(n => n.count)).toEqual([2, 2])
+})
+
+it('reoffers a repeated error omitted from the request, but not after dispatch', async () => {
+  const h = await setup([bash('a', 'npm test'), bash('b', 'npm test'), bash('c', 'npm test'), bash('d', 'npm test'),
+    textResponse('done')], { failedAttempts: 10, stalledSteps: 10 }, { 'npm test': 1 })
+  let omitted: string | undefined
+  const { NativeRequestHistory } = await import('@deepseek-ai/dsh-session')
+  class Filter extends NativeRequestHistory {
+    override project(_session: Agent['session'], messages: readonly import('@deepseek-ai/dsh-llm').Message[]) {
+      return messages.filter((m) => {
+        if (m.source.kind === 'system3-supervision') omitted ??= m.id
+        return m.id !== omitted
+      })
+    }
+  }
+  new Filter(h.ctx)
+  await h.ask('Check the parser')
+  expect(h.adapter.requests.map(r => h.advised(r).length)).toEqual([0, 0, 0, 1, 1])
+  expect(h.notices().map(n => n.count)).toEqual([2, 3])
+})
+
+it('reopens a repeated check failure only after the same check succeeds', async () => {
+  const h = await setup([...Array.from({ length: 6 }, (_, i) => bash(`a${i}`, 'npm test a')), textResponse('done')],
+    { stalledSteps: 20, failedAttempts: 10 })
+  let n = 0
+  h.state.onBash = () => ++n === 4 ? { exitCode: 0, output: 'passed' } : { exitCode: 1, output: 'parser failed' }
+  await h.ask('Test again after recovery')
+  expect(h.notices().map(n => [n.rule, n.count])).toEqual([['repeated-error', 2], ['repeated-error', 2]])
+  expect(h.adapter.requests.map(h.advised).map(items => items.length)).toEqual([0, 0, 1, 1, 1, 1, 2])
 })
 
 it('advises recovery without a human only for the current evaluation delivery', async () => {
@@ -251,6 +379,124 @@ it('accepts a piped check as evidence only when its output shows no failure', as
   expect(h.adapter.requests).toHaveLength(5)
 })
 
+it.each([
+  ['probe', 'npm test', 'unknown'],
+  ['bash', 'npm run build', 'compiled'],
+  ['bash', 'tsc', 'checked'],
+  ['bash', 'npm test', 'No tests found, exiting with code 0'],
+  ['bash', 'npm test', '1 failed'],
+  ['bash', 'npm test || true', ''],
+  ['bash', 'npm test | tail', ''],
+  ['bash', 'echo npm test', 'npm test'],
+])('does not clear an edit on an inconclusive %s check: %s (%s)', async (name, command, output) => {
+  const h = await setup([call('change', 'edit'), toolCallResponse('check', name, { command }), textResponse('done'),
+    textResponse('not confirmed')], { shellTools: ['bash', 'probe'], verifyPattern: 'npm test|npm run build|tsc' },
+  { [command]: { exitCode: 0, output } })
+  await h.ask('Check the change')
+  expect(h.notices().map(row => row.rule)).toEqual(['missing-evidence'])
+  expect(h.advised(h.adapter.requests[3])).toEqual([supervisionAdvice('missing-evidence', undefined, 1)])
+})
+
+it.each(['evaluation', 'manual'])('distinguishes fresh check results from proof of a change on %s turns', async (triggerKind) => {
+  const commands = ['npm run build', 'tsc', 'cd src && pytest tests', 'cd lib && MODE=test go test ./...', 'npm test api']
+  const h = await setup([call('edit', 'edit'), ...commands.map((cmd, i) => bash(`c${i}`, cmd)),
+    textResponse('done'), textResponse('verification incomplete')],
+  { longTask, stalledSteps: 2, verifyPattern: '\\b(npm run build|tsc|pytest|go test|npm test)\\b' }, {
+    'npm run build': { exitCode: 0, output: 'compiled' },
+    tsc: { exitCode: 0, output: '' },
+    'cd src && pytest tests': { exitCode: 0, output: '2 passed in 0.3s' },
+    'cd lib && MODE=test go test ./...': { exitCode: 0, output: 'ok lib' },
+    'npm test api': { exitCode: 1, output: 'one new failure' },
+  })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind }) } as never)
+  await h.ask('Check the change')
+  expect(h.notices().map(n => n.rule)).toEqual(['missing-evidence'])
+  expect(h.advised(h.adapter.requests.at(-1))).toEqual([supervisionAdvice('missing-evidence', undefined, 1)])
+})
+
+it('recognizes a test outcome at the long review threshold, without certifying a compound check', async () => {
+  const h = await setup([call('edit', 'edit'), bash('a', 'cat a'), bash('b', 'cat b'), bash('c', 'cat c'),
+    bash('test', 'cd src && pytest'), textResponse('done'), textResponse('limited')],
+  { longTask, stalledSteps: 2, verifyPattern: 'pytest' }, { 'cd src && pytest': { exitCode: 0, output: '12 passed' } })
+  h.ctx.provide('sessionRunContext', { of: () => ({ triggerKind: 'evaluation' }) } as never)
+  await h.ask('Investigate and test')
+  expect(h.notices().map(n => n.rule)).toEqual(['missing-evidence'])
+})
+
+it.each([0, 1])('distinguishes a new direct result from unchanged reruns (exit %i)', async (exitCode) => {
+  const h = await setup([...Array.from({ length: 4 }, (_, i) => bash(`c${i}`, 'npm test')), textResponse('done')],
+    { stalledSteps: 2, failedAttempts: 4 })
+  let run = 0
+  h.state.onBash = () => ({ exitCode, output: `${++run === 1 ? 'first' : 'second'} result in ${run}.1s` })
+  await h.ask('Investigate the tests')
+  expect(h.advised(h.adapter.requests[3])?.join(' ')).not.toContain('没有成功')
+  expect(h.notices().filter(n => n.rule === 'no-progress')).toEqual([{ version: 1, rule: 'no-progress', count: 2, advised: true }])
+  expect(h.notices().some(n => n.rule === 'failed-attempts')).toBe(exitCode !== 0)
+  expect(h.notices().some(n => n.rule === 'repeated-error')).toBe(exitCode !== 0)
+})
+
+it.each(['echo npm test', 'rg "npm test" src', 'npm test --help', 'npm test || true', 'npm test | tail', 'npm test; echo ok',
+  'cd src && echo npm test', 'npm test --collect-only'])('does not infer progress from an unconfirmed command: %s', async (command) => {
+  const h = await setup([bash('before', 'unrelated'), bash('command', command), textResponse('done')], { stalledSteps: 2 })
+  await h.ask('Inspect the results')
+  expect(h.notices().map(n => n.rule)).toEqual(['no-progress'])
+})
+
+it.each([
+  ['git branch --show-current; git diff --stat; python -m pytest -q tests 2>&1 | tail -5', '12 passed in 0.2s', true],
+  ['git branch -D branch; pytest | tail -5', '12 passed in 0.2s', false],
+  ['git diff --stat; git status -s; python -m pytest -q tests 2>&1 | tail -5', '12 passed in 0.2s', true],
+  ['pytest -q | tail -n 4', '1 failed, 2 passed in 0.1s', true],
+  ['pytest -q | tail', 'no test summary', false],
+  ['echo pytest | tail', '12 passed in 0.2s', false],
+  ['cat <<EOF\npytest -q | tail\nEOF', '12 passed in 0.2s', false],
+  ['pytest || echo ok', '12 passed in 0.2s', false],
+  ['pytest | tail', '0 passed in 0.2s', false],
+] as const)('uses a fresh runner summary only for progress: %s (%s)', async (command, output, progress) => {
+  const h = await setup([call('edit', 'edit'), bash('run', command), textResponse('done'), textResponse('limited')],
+    { stalledSteps: 1, verifyPattern: 'pytest' }, { [command]: { exitCode: 0, output } })
+  await h.ask('Check the edit')
+  expect(h.notices().map(n => n.rule)).toEqual(progress ? ['missing-evidence'] : ['no-progress', 'missing-evidence'])
+})
+
+it('does not let a masked failure hide behind an earlier passing command', async () => {
+  const h = await setup([call('e', 'edit'), bash('ok', 'npm test api'), bash('fail', 'pnpm test ui | tail'),
+    textResponse('done'), textResponse('partial')], {}, { 'pnpm test ui | tail': { exitCode: 0, output: '1 failed' } })
+  await h.ask('Check both changes')
+  expect(h.notices().map(row => row.rule)).toEqual(['missing-evidence'])
+})
+
+it('a failed follow-up check reopens verification, but a subsequent pass resolves it', async () => {
+  const h = await setup([call('e', 'edit'), bash('ok', 'npm test'), bash('fail', 'pnpm test'), textResponse('done'),
+    bash('retry', 'npm test'), textResponse('verified')], {}, { 'pnpm test': 1 })
+  await h.ask('Check both targets')
+  expect(h.notices().map(row => row.rule)).toEqual(['missing-evidence'])
+  expect(h.adapter.requests).toHaveLength(6)
+})
+
+it('counts only new source evidence as progress, never empty pages or repeated excerpts', async () => {
+  const lookup = (i: number) => toolCallResponse(`s${i}`, 'history_search', { query: `query ${i}` })
+  const h = await setup([lookup(1), lookup(2), lookup(3), lookup(4), lookup(5), lookup(6), textResponse('done')],
+    { stalledSteps: 3 })
+  const { default: Memory } = await import('../../../context/continuum/src/service.ts')
+  const { default: Jev } = await import('../../apus-dsh-jev-plugin/src/index.ts')
+  await h.ctx.plugin(Jev, { endpoint: 'http://127.0.0.1:1', model: 'fixture' })
+  await h.ctx.plugin(Memory, { enabled: true, mode: 'active', admission: 'explicit', scopes: ['workspace'] })
+  expect(h.ctx.get('continuumMemory')?.state().enabled).toBe(true)
+  const pages = ['- event #1 offset 0: …first…', '- event #2 offset 0: …second…', '- event #3 offset 0: …third…',
+    '- event #3 offset 9: …third…', 'No match.', '- event #1 offset 0: …first…']
+  h.ctx.tools.register(defineTool({ name: 'history_search', description: 'Search the archive.',
+    parameters: { query: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => pages.shift() ?? '',
+  }))
+  await h.ask('Find records')
+  expect(pages).toHaveLength(0)
+  expect(h.advised(h.adapter.requests[3])).toEqual([])
+  expect(h.advised(h.adapter.requests[6])).toHaveLength(1)
+  expect(h.notices().map(row => row.rule)).toEqual(['no-progress'])
+})
+
 it('counts a successful progress tool, such as a search, as progress', async () => {
   const h = await setup([call('r1', 'read'), call('s1', 'search'), call('r2', 'read'), call('r3', 'read'), textResponse('found')],
     { stalledSteps: 3 })
@@ -296,7 +542,33 @@ it('records without advising in observe mode, counts stalled tool calls, and ign
   expect(h.adapter.requests).toHaveLength(4)
 })
 
-it('treats a successful delegation as a change and a new person message as a fresh start', async () => {
+it('does not infer an edit from a handoff, a pre-existing diff or a read-only question', async () => {
+  const h = await setup([call('d', 'delegate'), bash('old', 'git diff'), textResponse('investigated'), textResponse('done')], {},
+    { 'git diff': { exitCode: 0, output: 'diff --git a/x b/x\n-old\n+new' } })
+  await h.ask('Compare the evidence without editing')
+  expect(h.notices()).toEqual([])
+  expect(h.bashCalls).toEqual(['git diff'])
+  expect(h.adapter.requests).toHaveLength(3)
+})
+
+it.each([false, true])('tracks a shell change by comparing observations, including a later revision: %s', async (changedAgain) => {
+  const h = await setup([bash('initial', 'git diff'), bash('apply', 'apply_patch < patch'), bash('changed', 'git diff'),
+    bash('test', 'npm test'), bash('next', 'git diff'), textResponse('done'), textResponse('limited')])
+  const diffs = ['', 'diff --git a/x b/x\n-old\n+new', `diff --git a/x b/x\n-old\n+${changedAgain ? 'revised' : 'new'}`]
+  h.state.onBash = command => command === 'git diff' ? { exitCode: 0, output: diffs.shift() ?? '' } : undefined
+  await h.ask('Update the implementation')
+  expect(h.notices().map(row => row.rule)).toEqual(changedAgain ? ['missing-evidence'] : [])
+  expect(h.bashCalls).toEqual(['git diff', 'apply_patch < patch', 'git diff', 'npm test', 'git diff'])
+})
+
+it('keeps a failed target open after a different check passes', async () => {
+  const h = await setup([call('e', 'edit'), bash('fail', 'npm test api'), bash('ok', 'npm test ui'), textResponse('done'),
+    textResponse('unconfirmed')], {}, { 'npm test api': 1 })
+  await h.ask('Check both targets')
+  expect(h.notices().map(row => row.rule)).toEqual(['missing-evidence'])
+})
+
+it('counts a successful delegation as progress and starts fresh on a new person message', async () => {
   const h = await setup([call('d1', 'delegate'), bash('v1', 'npm test'), textResponse('done'),
     call('f1', 'read', true), textResponse('first'), call('f2', 'read', true), textResponse('second')])
   await h.ask('delegate it')
@@ -365,6 +637,7 @@ it('rejects invalid thresholds and patterns at load', async () => {
 })
 
 it('words each advice for the main model', () => {
+  expect(supervisionAdvice('missing-evidence', undefined, 1)).toBe('[System3 过程监督] 本轮观察到文件变化，但尚未确认相关行为已通过验证。请核对实际差异和测试结果；构建成功不能代替行为验证。若无法验证，请说明限制。')
   expect(supervisionAdvice('no-progress', undefined, 6)).toBe('[System3 过程监督] 最近 6 次工具调用没有成功的修改、委派、验证或信息读取。请重新评估方法、换一种策略，或向用户说明卡在哪里。')
   expect(supervisionAdvice('repeated-error', undefined, 2)).toContain('`` 已经第 2 次')
 })

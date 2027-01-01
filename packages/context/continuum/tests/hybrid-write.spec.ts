@@ -401,6 +401,7 @@ describe('hybrid create indexing', () => {
     await Promise.resolve()
     await h.service.whenSettled(h.agent)
     expect(h.agent.session.snapshotEvents().some(event => event.type === 'continuum/memory-index-rebuilt')).toBe(true)
+    h.agent.session.append('request/context', { provider: 'recording', model: 'recording', contextWindow: 1 })
     h.agent.session.append('turn/start', { turn: 2 })
     const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Suggest homegrown ingredients.' }] })
     const result = await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
@@ -452,6 +453,7 @@ describe('hybrid create indexing', () => {
         return { mode: 'active', outcome: 'jev', baselineIds: rows.map(row => row.id), selectedIds: ids,
           evaluation: thresholdEvidence(ids) }
       }
+      h.agent.session.append('request/context', { provider: 'recording', model: 'recording', contextWindow: 1 })
       h.agent.session.append('turn/start', { turn: 2 })
       const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'red green' }] })]
       const result = await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
@@ -701,6 +703,7 @@ describe('hybrid create indexing', () => {
       }
       await h.service.whenSettled(h.agent)
       expect(await h.ctx.sessions.flush(session)).toBe(true)
+      session.append('request/context', { provider: 'recording', model: 'recording', contextWindow: 1 })
       session.append('turn/start', { turn: 1 })
       const question = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Which ink do I prefer now?' }] })
       const decision = await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
@@ -735,6 +738,7 @@ describe('hybrid create indexing', () => {
     await vi.waitFor(() => expect(observed.get('memory_relation')).toMatchObject({
       input: { left: { recordId: 'a', revision: 1 }, right: { recordId: 'b', revision: 1 } }, output: { status: 'committed' },
     }))
+    session.append('request/context', { provider: 'recording', model: 'recording', contextWindow: 1 })
     session.append('turn/start', { turn: 1 })
     const question = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Which ink do I prefer now?' }] })
     await agentEvents(h.ctx, h.agent).waterfall('agent/pre-step', {
@@ -1944,6 +1948,11 @@ describe('hybrid create indexing', () => {
     try {
       ask('The meeting moved from Monday to Tuesday.')
       await vi.waitFor(() => { expect(h.agent.session.snapshotEvents().some(e => e.type === 'turn/end')).toBe(true) })
+      const source = h.agent.session.snapshotEvents().find(e => e.type === 'user/message' && e.data.source.kind === 'user')!
+      h.agent.session.append('user/message', createUserMessage({ source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+        content: [{ type: 'text', text: 'Prior scheduling discussion.' }] }), {
+        surfaceOp: { op: 'replace', startSeq: source.seq, endSeq: source.seq }, sourceEventSeqs: [source.seq],
+      })
       ask('When is the meeting?')
       await vi.waitFor(() => { expect(h.adapter.requests).toHaveLength(2) })
       const messages = h.adapter.requests[1]!.messages

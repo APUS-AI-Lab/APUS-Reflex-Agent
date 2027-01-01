@@ -226,8 +226,6 @@ function repeatedOutput(messages: readonly Message[], work: WorkPlan, prices: Re
 
 /** Select complete authorized messages, retaining their original order. */
 export class ContinuumRequestHistory extends RequestHistory {
-  /** Immutable choices for the work judge; it cannot supply its own token count. */
-  readonly historyBudget?: Readonly<{ min: number; base: number; max: number }>
   private readonly work = new WeakMap<Session, WorkPlan>()
   private readonly recentPlans = new WeakMap<Session, WorkPlan>()
 
@@ -488,12 +486,11 @@ export class ContinuumRequestHistory extends RequestHistory {
   ) {
     const range = config.historyRetainRange
     const base = config.historyRetainTokens
-    if (range && (base === undefined || ![range.min, base, range.max].every(value => Number.isSafeInteger(value) && value > 0)
-      || range.min > base || base > range.max)) {
+    if (range && (![range.min, range.max].every(value => Number.isSafeInteger(value) && value > 0)
+      || range.min > range.max || (base !== undefined && (!Number.isSafeInteger(base) || range.min > base || base > range.max)))) {
       throw new RangeError('Expected positive integer tokens: historyRetainRange.min <= historyRetainTokens <= historyRetainRange.max')
     }
     super(ctx)
-    if (range && base !== undefined) this.historyBudget = Object.freeze({ min: range.min, base, max: range.max })
     this.meter = ctx.get('tokenMeter')
     ctx.on('session/event', (session, event) => {
       const view = this.pendingView.get(session)
@@ -949,13 +946,6 @@ export class ContinuumRequestHistory extends RequestHistory {
     if (!state.enabled || state.mode !== 'active') {
       return this.config.evidenceRecall ? messages.filter(message => message.source.kind !== 'continuum-memory') : [...messages]
     }
-    const budget = this.historyBudget
-    const choice = !recentPlan?.shadow && recentPlan?.budgetChoice
-    const retainTokens = !budget ? this.config.historyRetainTokens
-      : choice === 'increase' ? budget.max : choice === 'decrease' ? budget.min : budget.base
-    if (retainTokens === undefined || !Number.isSafeInteger(retainTokens) || retainTokens < 1) {
-      throw new Error('Continuum active request history requires a positive historyRetainTokens budget')
-    }
     // Existing Session event-read migration is deferred; this view only reads committed source events.
     // oxlint-disable-next-line typescript/no-deprecated
     const events = session.snapshotEvents()
@@ -1008,7 +998,20 @@ export class ContinuumRequestHistory extends RequestHistory {
     const combinations: string[][] = []
     const bases: { choice: Omit<HistoryChoice, 'receipts'>; slots: readonly (readonly string[])[] }[] = []
     const dependentOnly = new Set<string>()
-    let optionalTokens = retainTokens
+    // Price the mandatory request once. Neither an old profile nor a work vote can impose a second window.
+    const allowance = () => {
+      const window = session.requestContext()?.contextWindow
+      if (window === undefined) return Number.MAX_SAFE_INTEGER
+      const header = session.requestHeader()
+      const required = messages.filter(m => mandatory.has(m.id) || recentIds.has(m.id) || m.id === latestRecall)
+      if (!header) return Math.max(0, window - required.reduce((total, m) =>
+        total + (this.meter?.estimateMessage(m) ?? estimateMessage(m)), 0))
+      const request = { ...header.config, messages: required, toolHistory: session.toolHistory(),
+        ...(header.tools ? { tools: header.tools } : {}) }
+      const used = this.meter?.measureRequest(request) ?? estimateRequestWithoutMeter(request)
+      return Math.max(0, window - (header.config.maxTokens ?? 0) - used)
+    }
+    let optionalTokens = 0
     const tracker = this.config.evidencePlan?.mode === 'active' ? this.rounds.get(session) ?? new RecentRounds(this.config.evidencePlan.groupedEvidence) : undefined
     if (tracker) {
       this.rounds.set(session, tracker)
@@ -1021,6 +1024,7 @@ export class ContinuumRequestHistory extends RequestHistory {
         if (round.some(id => tracker.isImported(id)) && !tracker.intact(session, events, surface, round)) continue
         for (const id of round) recentIds.add(id)
       }
+      optionalTokens = allowance()
       const ballots = historyAllowed && !recentPlan?.shadow
         ? [...recentPlan?.historyVotes ?? [], ...evidence?.phase === 'settled' ? [evidence] : []] : []
       for (const decision of ballots) {
@@ -1127,7 +1131,7 @@ export class ContinuumRequestHistory extends RequestHistory {
           for (const id of round) recentIds.add(id)
         }
       }
-    }
+    } else optionalTokens = allowance()
     const interpretations = new Map<string, readonly string[]>()
     if (historyAllowed && !recentPlan?.shadow && tracker) {
       const surface = new Map<string, Message>(messages.map(m => [m.id, m]))
@@ -1449,6 +1453,8 @@ export class ContinuumRequestHistory extends RequestHistory {
         }
       }
     }
+    const duplicate = active?.notice && active.groups.find(g => g.ids[0] === active.notice)?.coveredBy
+    if (duplicate && view.some(m => m.id === duplicate)) view = view.filter(m => m.id !== active?.notice)
     if (!record) {
       if (historyAllowed) inspect?.(view, events)
       return view
@@ -1495,7 +1501,7 @@ export class ContinuumRequestHistory extends RequestHistory {
       retainedMessageIds: view.map(message => String(message.id)),
       retainedCount: view.length,
       omittedCount: messages.length - retained,
-      historyRetainTokens: retainTokens,
+      historyRetainTokens: 0,
       ...(capacityStatus === undefined ? {} : { capacityStatus }),
     })
     if (this.config.evidencePlan?.mode === 'active' && !capture) {
@@ -1529,7 +1535,7 @@ export class ContinuumRequestHistory extends RequestHistory {
           captureObservationEvidence(this.ctx, session, 'history_selection', () => valid() ? {
             metadata: { ...metadata, lane: 'recent', phase: 'dispatched',
               requestDigest: recentPlan.evidence?.requestDigest, preparedSeq: recentPlan.evidence?.preparedSeq },
-            output: { retainedMessageIds: recorded.data.retainedMessageIds, historyRetainTokens: retainTokens },
+            output: { retainedMessageIds: recorded.data.retainedMessageIds, historyRetainTokens: 0 },
           } : undefined, valid)
         }
         const grants: (() => boolean)[] = []

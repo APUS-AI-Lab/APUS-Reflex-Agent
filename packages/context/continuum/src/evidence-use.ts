@@ -935,6 +935,21 @@ export function evidenceNotice(session: Session, view: readonly Message[], event
   const note = createUserMessage({ source: { kind: 'continuum-work', form: 'notice', summary },
     content: [{ type: 'text', text }] })
   const current = clocks?.current
-  return { note, matches: actual => isDeepStrictEqual(material(actual), original)
-    && grants.every(check => check()) && (!votes || work?.current() === true) && (!sources.length || current?.(sources) === true) }
+  // A pre-step listener can insert a workspace instruction after preparation. Only accept an
+  // extra native instruction from this step; every original message must still match in order.
+  const preparedThrough = session.seq
+  return { note, matches: (actual) => {
+    const final = material(actual)
+    if (final.length > original.length) {
+      // oxlint-disable-next-line typescript/no-deprecated -- Check the committed instruction, never its source tag alone.
+      const appended = session.snapshotEvents().slice(Number(preparedThrough))
+      const instructions = appended.flatMap(event => event.type === 'user/message'
+        && String(event.data.source.kind) === 'agent-instructions' ? [event.data] : [])
+      const extra = new Set(instructions.map(m => m.id))
+      if (!instructions.length || new Set(final.map(m => m.id)).size !== final.length
+        || !isDeepStrictEqual(final.filter(m => extra.has(m.id)), instructions)
+        || !isDeepStrictEqual(final.filter(m => !extra.has(m.id)), original)) return false
+    } else if (!isDeepStrictEqual(final, original)) return false
+    return grants.every(check => check()) && (!votes || work?.current() === true) && (!sources.length || current?.(sources) === true)
+  } }
 }

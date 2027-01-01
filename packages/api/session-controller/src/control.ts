@@ -13,6 +13,15 @@ import type {
   SessionProjectionValues,
 } from './types.ts'
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    webControlPool: {
+      subscribe(push: (frame: Extract<SessionControlFrame, { type: 'projection' }>) => void): () => void
+      snapshots(signal: AbortSignal): Promise<SessionControlBaseline[]>
+    }
+  }
+}
+
 /** Owns the Host-wide Session control stream. */
 export class SessionControlController {
   private readonly streams = new Set<ControlQueue>()
@@ -43,10 +52,24 @@ export class SessionControlController {
     signal.throwIfAborted()
     const queue = new ControlQueue()
     this.streams.add(queue)
+    const pool = this.ctx.get('webControlPool')
+    const unsubscribe = pool?.subscribe(frame => queue.push(frame))
     try {
-      yield { type: 'baseline', value: this.baseline() }
-      yield* queue.iterate(signal)
+      const baseline = this.baseline()
+      if (pool) {
+        for (const snapshot of await pool.snapshots(signal)) {
+          Object.assign(baseline.projections, snapshot.projections)
+        }
+      }
+      signal.throwIfAborted()
+      yield { type: 'baseline', value: baseline }
+      for await (const frame of queue.iterate(signal)) {
+        // A worker can publish an update while another worker is still taking its snapshot.
+        if (pool && frame.type === 'projection' && frame.seq <= (baseline.projections[frame.sessionId]?.asOfSeq ?? -1)) continue
+        yield frame
+      }
     } finally {
+      unsubscribe?.()
       this.streams.delete(queue)
       queue.end()
     }

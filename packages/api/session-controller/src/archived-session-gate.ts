@@ -24,10 +24,11 @@ export const ArchivedSessionGate: Plugin.Object<void> = {
   name: 'archived-session-gate',
   inject: ['agents', 'sessions', 'workspaceRegistry'],
   apply(ctx: Context): void {
-    ctx.on('agent/pre-step', (payload, next) =>
-      underArchivedSession(ctx, payload.agent)
-        ? Promise.resolve({ kind: 'reject' as const })
-        : next())
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const host = ctx.get('webWorkspaces')
+      const archived = host ? await host.archived() : ctx.workspaceRegistry.archivedSessionIds
+      return underArchivedSession(ctx, payload.agent, archived) ? { kind: 'reject' as const } : next()
+    })
   },
 }
 
@@ -38,10 +39,10 @@ export const ArchivedSessionGate: Plugin.Object<void> = {
  * independent conversation.
  * @param ctx - Host context.
  * @param agent - the Agent proposing a step.
+ * @param archived - Current archive membership from the owning registry.
  * @returns whether an archived Session owns the step.
  */
-export function underArchivedSession(ctx: Context, agent: Agent): boolean {
-  const archived = ctx.workspaceRegistry.archivedSessionIds
+export function underArchivedSession(ctx: Context, agent: Agent, archived = ctx.workspaceRegistry.archivedSessionIds): boolean {
   let header = agent.session.header
   const visited = new Set<SessionId>()
   while (!visited.has(header.id)) {

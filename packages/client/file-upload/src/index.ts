@@ -19,6 +19,8 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Host storage and staged-receipt service for browser file uploads. */
     fileUploads: FileUploads
+    /** The worker validates the receiver before storage and issues the receipt afterwards. */
+    webFileStage: (sessionId: SessionId, save: () => Promise<FileAttachmentRef>, signal?: AbortSignal) => Promise<FileUploadValue>
   }
 }
 
@@ -122,12 +124,32 @@ export class FileUploads extends TypertRemoteService {
     readonly signal?: AbortSignal
     readonly name?: string
   }): Promise<FileUploadValue> {
-    const agent = await this.resolveAgent(request.sessionId)
-    return this.commit(agent, async () => this.ctx.attachments.saveFileStream({
+    const stage = this.ctx.get('webFileStage')
+    const save = () => this.ctx.attachments.saveFileStream({
       data: request.data,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.name === undefined ? {} : { name: request.name }),
-    }))
+    })
+    if (stage) return stage(request.sessionId, () => this.store(save), request.signal)
+    return this.commit(await this.resolveAgent(request.sessionId), save)
+  }
+
+  /**
+   * Reject an unavailable or ineligible receiver before the host consumes bytes.
+   * @param sessionId - Requested upload destination.
+   */
+  async checkReceiver(sessionId: SessionId): Promise<void> {
+    this.assertOrdinaryAgent(await this.resolveAgent(sessionId))
+  }
+
+  /**
+   * Stage a file saved by the Web host under the receiving Agent. Not a Remote method.
+   * @param sessionId - Session which owns the upload.
+   * @param file - durable reference returned by the host attachment store.
+   * @returns the worker-local receipt.
+   */
+  async stageStored(sessionId: SessionId, file: FileAttachmentRef): Promise<FileUploadValue> {
+    return this.commit(await this.resolveAgent(sessionId), async () => file)
   }
 
   /**
@@ -180,11 +202,9 @@ export class FileUploads extends TypertRemoteService {
     this.retire(agent.session, requestId)
   }
 
-  private async commit(agent: Agent, save: () => Promise<FileAttachmentRef>): Promise<FileUploadValue> {
-    this.assertOrdinaryAgent(agent)
-    let file: FileAttachmentRef
+  private async store(save: () => Promise<FileAttachmentRef>): Promise<FileAttachmentRef> {
     try {
-      file = await save()
+      return await save()
     } catch (error) {
       if (this.ctx.attachments.isAttachmentError(error)) {
         throw new RemoteError('session/attachment-invalid' as never, error.message, { reason: error.code } as never)
@@ -196,6 +216,11 @@ export class FileUploads extends TypertRemoteService {
         { cause: error },
       )
     }
+  }
+
+  private async commit(agent: Agent, save: () => Promise<FileAttachmentRef>): Promise<FileUploadValue> {
+    this.assertOrdinaryAgent(agent)
+    const file = await this.store(save)
     if (this.ctx.agents.get(agent.id) !== agent) {
       throw new RemoteError(
         'session/not-found',

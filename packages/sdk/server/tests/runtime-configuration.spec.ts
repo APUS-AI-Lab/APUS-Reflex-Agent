@@ -85,7 +85,7 @@ describe('SDK configuration facts', () => {
     expect(result.runtimeFeatures).toEqual({ memory: sample.active, decisions: sample.decisions })
     expect(result.runtimeConfiguration).toEqual({
       version: 1,
-      memory: { mode: sample.memory, enabled: sample.memory !== 'off', admission: 'user-message', executionAdmission: 'verified', historyRetainTokens: 1234 },
+      memory: { mode: sample.memory, enabled: sample.memory !== 'off', admission: 'user-message', executionAdmission: 'verified', historyRetainTokens: null },
       jev: { enabled: sample.decisions, mode: sample.selector, selection: sample.selection, minRelevance: 0.82 },
     })
     expect(result.deploymentFacts).toEqual({

@@ -145,3 +145,22 @@ it.each([16, 64])('bounds the native waiting queue at %i independently of its si
     await ctx.fiber.dispose()
   }
 })
+
+it('bounds unconfigured request pool concurrency by default below overload level', async () => {
+  const ctx = new Context()
+  await ctx.plugin(Jev, { endpoint: 'http://localhost', model: 'default', questionsPerRequest: 1 })
+  let active = 0
+  let peak = 0
+  const dispose = ctx.jev.register({ info: { id: 'probe', model: 'test', endpoint: 'http://localhost' }, decide: async (request) => {
+    active++
+    peak = Math.max(active, peak)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    active--
+    return { model: 'test', answers: { [Object.keys(request.questions)[0]!]: { type: 'noul' as const, noul: 0.9 } } }
+  } })
+  try {
+    await Promise.all(Array.from({ length: 80 }, (_, i) => ctx.jev.decide(decision('d' + i, 1))))
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(48)
+  } finally { dispose(); await ctx.fiber.dispose() }
+})

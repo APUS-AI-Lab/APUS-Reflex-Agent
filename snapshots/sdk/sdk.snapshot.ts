@@ -134,6 +134,8 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
   'continuum-tail-recall': { expectedFinalResponse: 'Quartzlaunch release code MERIDIAN-731.', preserveReplayInput: true },
   'continuum-relevance': { expectedFinalResponse: 'PIN 7319; Friday.', preserveReplayInput: true },
   'continuum-source-pages': { expectedFinalResponse: 'SOURCE_RECONSTRUCTED', sourceSeed: 'source.seed.json' },
+  'system3-check-progress': { expectedFinalResponse: 'File size checked; behavior remains unverified.' },
+  'system3-lookup-progress': { expectedFinalResponse: 'LOOKUP_COMPLETE' },
   'system3-shadow': { expectedFinalResponse: 'SDK snapshot OK' },
   'reflex-supervision': { expectedFinalResponse: 'SDK snapshot OK' },
   'reflex-semantic-supervision': { expectedFinalResponse: 'SDK snapshot OK' },
@@ -483,7 +485,9 @@ function turnActions(log: string): TurnAction[] {
 function postTurnEventTypes(log: string): string[] {
   const values = records(log)
   const finalTurnEnd = values.findLastIndex(record => record.type === 'turn/end')
-  return values.slice(finalTurnEnd + 1).flatMap(record => typeof record.type === 'string' ? [record.type] : [])
+  // The last durability receipt can be produced during close. Check every receipt in the persisted transcript below.
+  return values.slice(finalTurnEnd + 1).flatMap(record =>
+    typeof record.type === 'string' && record.type !== 'session/flushed' ? [record.type] : [])
 }
 
 function materializeInput(
@@ -877,6 +881,19 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
       )
       reconcileCatalogCreationTimes(ordered.map(log => log.content), 'validate')
       const actualContext = contextOf(ordered, cwd)
+      if (scenario.name === 'system3-lookup-progress') {
+        const events = records(ordered[0]!.content)
+        const calls = events.filter(e => e.type === 'tool/call')
+        expect(calls.map(e => (e.data as JsonObject).name)).toEqual(Array(4).fill('history_search'))
+        const notices = events.filter(e => e.type === 'system3/process-notice')
+        expect(notices).toMatchObject([{ data: { rule: 'no-progress', count: 2, advised: true } }])
+        expect(events.indexOf(notices[0]!)).toBeGreaterThan(events.indexOf(calls[3]!))
+        const end = events.find(e => e.type === 'turn/end')
+        expect(end).toMatchObject({ data: { reason: { kind: 'completed' } } })
+        const receipt = events.findLast(e => e.type === 'session/flushed')
+        expect(receipt).toMatchObject({ data: { throughSeq: expect.any(Number) } })
+        expect((receipt!.data as JsonObject).throughSeq).toBeGreaterThanOrEqual(Number(end!.seq))
+      }
       if (scenario.name === 'system3-completion-review' || scenario.name === 'system3-completion-review-stale') {
         const stale = scenario.name === 'system3-completion-review-stale'
         const updatedObjective = 'Read completion-evidence.txt and verify COMPLETION_EVIDENCE_OK for the updated goal before completing.'

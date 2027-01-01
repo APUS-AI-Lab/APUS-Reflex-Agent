@@ -12,7 +12,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import ContinuumMemory, { type ContinuumMemoryAdmitter } from '@deepseek-ai/dsh-continuum'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -340,11 +340,11 @@ describe('two-phase history through a real Loader composition', () => {
             if (lookup === 'errors') throw new Error('Source event is not a readable message')
             if (lookup === 'restored blocks') {
               const reference = `1:${Math.min(executions, 2)}`
-              return [{ type: 'text', text: JSON.stringify({ matches: [{ reference }], more: false }) }]
+              return [{ type: 'text', text: JSON.stringify({ matches: [{ reference, excerpt: `Source ${reference}` }], more: false }) }]
             }
             if (lookup === 'paging' || lookup === 'new sources') {
               const start = lookup === 'paging' ? Math.min(executions, 2) : executions
-              return [{ type: 'text', text: `Source event #1, characters ${start}–${start + 1} of 32:` }]
+              return [{ type: 'text', text: `Source event #1, characters ${start}–${start + 1} of 32:\n\n${start}\n\n[more]` }]
             }
             return [{ type: 'text', text: 'No match (scanned 3 message(s), matched 0).' }]
           },
@@ -831,6 +831,14 @@ describe('two-phase history through a real Loader composition', () => {
         await agent.whenIdle()
         expect(adapter.requests).toHaveLength(1)
         return
+      }
+      if (memoryEnabled) {
+        // A compacted prefix exercises real recall and persisted replay without an artificial one-token cap.
+        const session = context.agents.get(sessionId)!.session
+        session.append('user/message', createUserMessage({ source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+          content: [{ type: 'text', text: 'Earlier conversation.' }] }), {
+          surfaceOp: { op: 'replace', startSeq: sources[0]!.seq, endSeq: sources[2]!.seq }, sourceEventSeqs: sources.map(e => e.seq),
+        })
       }
       await server.prompt({
         sessionId: String(sessionId),

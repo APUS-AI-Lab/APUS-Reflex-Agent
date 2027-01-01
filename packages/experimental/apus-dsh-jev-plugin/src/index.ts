@@ -130,6 +130,7 @@ export interface Config {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 48
 const DEFAULT_PROVIDER_ID = 'system-one'
 
 /** Validate complete provider settings while allowing an empty first-run configuration. */
@@ -217,7 +218,7 @@ export default class Jev extends TypertRemoteService {
     const bounded = this.strictStructuredDecision || this.stopOnProviderFailure
       || config.maxInFlightBytes !== undefined || config.maxRequestBytes !== undefined
       || config.maxQueuedBytes !== undefined || config.maxQueuedRequests !== undefined
-    this.maxConcurrentRequests = config.maxConcurrentRequests ?? (bounded ? 4 : undefined)
+    this.maxConcurrentRequests = config.maxConcurrentRequests ?? (bounded ? 4 : DEFAULT_MAX_CONCURRENT_REQUESTS)
     this.maxInFlightBytes = config.maxInFlightBytes ?? (bounded ? 65_536 : undefined)
     this.maxRequestBytes = config.maxRequestBytes ?? (bounded ? Math.min(32_768, this.maxInFlightBytes ?? 32_768) : undefined)
     if (this.maxInFlightBytes !== undefined && this.maxRequestBytes !== undefined && this.maxRequestBytes > this.maxInFlightBytes) {

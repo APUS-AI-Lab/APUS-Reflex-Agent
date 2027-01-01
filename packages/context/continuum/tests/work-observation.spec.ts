@@ -157,7 +157,7 @@ it('keeps reused history ballots separate from the next matching step’s work l
   }, () => Promise.resolve({ kind: 'enter' as const, messages }))
   expect(events).toContainEqual(expect.objectContaining({ kind: 'history_selection',
     metadata: expect.objectContaining({ lane: 'recent', step: 2, phase: 'bound' }),
-    input: expect.objectContaining({ historyRetainRange: { min: 1, max: 2048 }, historyRetainTokens: 1024 }),
+    input: expect.not.objectContaining({ historyRetainRange: expect.anything() }),
     output: expect.objectContaining({ reused: [expect.objectContaining({ labels: [['finding']] })], budgetChoice: 'increase' }),
   }))
   expect(events).toContainEqual(expect.objectContaining({ kind: 'memory_budget_choice',
@@ -179,9 +179,10 @@ it('reads all host ceilings by their individual setting names', () => {
 })
 
 it('preserves both correction endpoints without exposing private scope names or unrelated links', () => {
-  const from = { id: MemoryId('old'), revision: 1, scope: 'private-scope',
+  type Endpoint = NonNullable<Parameters<typeof observedPage>[0]['corrections']>[number]['from']
+  const from: Endpoint = { id: MemoryId('old'), revision: 1, scope: 'private-scope',
     sourceRefs: [{ sessionId: SessionId('origin'), eventSeq: SessionSeq(3) }] }
-  const to = { ...from, id: MemoryId('new'), revision: 2, sourceRefs: [{ sessionId: SessionId('origin'), eventSeq: SessionSeq(4) }] }
+  const to: Endpoint = { ...from, id: MemoryId('new'), revision: 2, sourceRefs: [{ sessionId: SessionId('origin'), eventSeq: SessionSeq(4) }] }
   const page = observedPage({ rows: [], targets: [], links: [{ target: 0, kind: 'requires', ids: ['old', 'new'] }],
     corrections: [{ from, to, kind: 'correction' }] })
   expect(page.corrections).toEqual([{ kind: 'correction', from: { ...from, scope: expect.any(String) },

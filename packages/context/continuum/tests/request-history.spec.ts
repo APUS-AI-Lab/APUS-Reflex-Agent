@@ -60,6 +60,16 @@ function appendTurn(session: Session, turn: number, input: string, output: strin
   session.append('turn/end', { turn, reason: { kind: 'completed' } })
 }
 
+function routeWindow(session: Session, contextWindow: number) {
+  session.append('request/context', { provider: 'mock', model: 'mock', contextWindow })
+}
+
+class SmallWindow extends MockAdapter {
+  override async resolveModel(provider: string, model: string) {
+    return { ...await super.resolveModel(provider, model), context: { contextWindow: 2048 }, defaultMaxTokens: 128 }
+  }
+}
+
 class CapacityAdapter extends MockAdapter {
   override async resolveModel(provider: string, model: string) {
     return {
@@ -212,6 +222,35 @@ describe('Continuum request history', () => {
     expect(rows.reduce((sum, row) => sum + Buffer.byteLength(row.text), 0)).toBeLessThanOrEqual(400)
   })
 
+  it('fits the complete tool exchange against the route, ignoring both legacy history limits', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(TokenMeter)
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
+      historyRetainTokens: 8192, historyRetainRange: { min: 4096, max: 16384 },
+    })
+    const session = ctx.sessions.create(SessionId('route-sized-history'))
+    const question = user('Check the last failure before editing.')
+    const pair = workPair('trace', 'bash', { command: 'inspect' }, 'failure details '.repeat(8000))
+    const config = { provider: 'mock', model: 'mock', maxTokens: 4096 }
+    const tools = [{ name: 'inspect', description: 'Read the test results.', parameters: {} }]
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', question, { surfaceOp: 'append' })
+    session.append('request/header', { reason: 'initial', header: { config, tools } })
+    const messages = [question, ...pair]
+    const point = { turn: 1, step: 2 }
+    const exact = ctx.tokenMeter.measureRequest({ ...config, tools, messages }) + config.maxTokens
+    expect(ctx.tokenMeter.estimateMessage(pair[1])).toBeGreaterThan(16384)
+    session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: exact })
+    expect(history.preview(session, messages, point).map(m => m.id)).toEqual(messages.map(m => m.id))
+    expect(history.project(session, messages, point).map(m => m.id)).toEqual(messages.map(m => m.id))
+    session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: exact - 1 })
+    expect(history.project(session, messages, point)).toEqual([question])
+  })
+
   it('keeps current input and recall while omitting unrelated older messages', async () => {
     const ctx = new Context()
     contexts.push(ctx)
@@ -229,6 +268,7 @@ describe('Continuum request history', () => {
     expect(history).toBeDefined()
     expect(ctx.get('continuumMemory')?.state()).toMatchObject({ enabled: true, mode: 'active' })
     const session = ctx.sessions.create(SessionId('bounded-history'))
+    routeWindow(session, 1)
     expect(history!.allowsSummaryCompaction(session)).toBe(false)
     appendTurn(session, 1, 'unrelated old question', 'unrelated old answer', 'stale recall')
     appendTurn(session, 2, 'current question', 'current answer', 'selected original')
@@ -237,7 +277,7 @@ describe('Continuum request history', () => {
     const projected = history!.project(session, native, { turn: 2, step: 1 })
     expect(history!.constructor.name).toBe('ContinuumRequestHistory')
     const record = session.snapshotEvents().findLast(event => event.type === 'continuum/history-projection')
-    expect(record?.data).toMatchObject({ historyRetainTokens: 1 })
+    expect(record?.data).toMatchObject({ historyRetainTokens: 0 })
     const text = projected.flatMap(message => message.content).flatMap(
       block => block.type === 'text' ? [block.text] : [],
     ).join('\n')
@@ -258,6 +298,7 @@ describe('Continuum request history', () => {
     await ctx.plugin(SessionStore)
     const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, { historyRetainTokens: 1 })
     const session = ctx.sessions.create(SessionId('guarded-history'))
+    routeWindow(session, 1)
     appendTurn(session, 1, 'original evidence', 'answer', 'old recall')
     appendTurn(session, 2, 'current question', 'response', 'dependent recall')
     const all = session.deriveMessages()
@@ -375,6 +416,7 @@ describe('Continuum request history', () => {
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     const session = ctx.sessions.create(SessionId('work-receipts'))
+    routeWindow(session, 1024)
     const pair = (key: string, text: string) => {
       const id = ToolCallId(key)
       return [createAssistantMessage({ source: { provider: 'test', model: 'test' },
@@ -418,7 +460,8 @@ describe('Continuum request history', () => {
     const latest = pair('latest', change === 'new' ? 'existing line\nnew line' : 'existing line', change === 'error')
     const cost = (rows: typeof prior) => rows.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0)
     const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) },
-      { historyRetainTokens: Math.max(cost(latest), cost(receipt)) })
+      {})
+    routeWindow(session, Math.max(cost(latest), cost(receipt)))
     const point = { turn: 1, step: 4 }
     history.bindWork(session, { ...point, current: () => true,
       groups: [latest, receipt, prior].map((group, i) => ({ ids: group.map(m => m.id), priority: [0, -1, 2][i]! })) })
@@ -465,7 +508,8 @@ describe('Continuum request history', () => {
     const cost = (pair: typeof latest) => pair.reduce((n, m) => n + ctx.tokenMeter.estimateMessage(m), 0)
     const historyRetainTokens = cost(receipt) + Math.max(cost(failure), cost(latest))
     const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) },
-      { historyRetainTokens })
+      {})
+    routeWindow(session, historyRetainTokens)
     const plan = workPlan(native)
     history.bindWork(session, plan)
     expect(history.project(session, native, plan)).toEqual([...failure, ...latest])
@@ -592,6 +636,7 @@ describe('Continuum request history', () => {
       contexts.push(ctx)
       await ctx.plugin(SessionStore)
       const session = ctx.sessions.create(SessionId('confirmed-lookup'))
+      if (kind === 'oversized') routeWindow(session, 1)
       const native = kind.startsWith('history_') || kind === 'wrong-source'
       const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
         historyRetainTokens: kind === 'oversized' ? 1 : 2048, evidenceRecall: true,
@@ -654,6 +699,7 @@ describe('Continuum request history', () => {
       contexts.push(ctx)
       await ctx.plugin(SessionStore)
       const session = ctx.sessions.create(SessionId('two-readings'))
+      if (scenario === 'displaced') routeWindow(session, 1)
       const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
         historyRetainTokens: scenario === 'displaced' ? 1 : 2048, evidenceRecall: true,
         evidencePlan: { mode: 'active', verifyPremises: true, groupedEvidence: true }, historyAllowed: () => true,
@@ -808,6 +854,20 @@ describe('Continuum request history', () => {
       retainedCount: ids.length, omittedCount: 0, historyRetainTokens: 2048, work: reject })
     expect(view(58)).not.toContain(diff[1].id)
     expect(view(58)).toContain(edit[1].id)
+    const changeIds = edit.map(row => row.id)
+    for (const labels of [[], ['verified'], ['result']]) {
+      const point = { turn: 1, step: 58 }
+      const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings, point, () => true)
+      const vote = { ...reject, groups: [changeIds], labels: [labels] }
+      const judged = applyWorkAnswers(plan, vote, false).plan
+      expect.soft(judged.groups.find(g => g.ids[0] === edit[0].id)?.taskEvidence).toBe(true)
+      history.bindWork(session, judged)
+      expect.soft(history.project(session, session.deriveMessages(), point).map(m => m.id)).toEqual(expect.arrayContaining(changeIds))
+      expect.soft(view(58)).toEqual(expect.arrayContaining(changeIds))
+    }
+    const replay = registry.restore({}, session.snapshotEvents(), SessionLogOffset(0), session.header, session.inheritedEventCount)
+    expect(replay.checkpoint.continuumWork?.val).toEqual(registry.stateOf(session, 'continuumWork'))
+    expect(view(58)).not.toContain(check[1].id)
     session.append('user/message', user('Different task'), { surfaceOp: 'append' })
     expect(view(59)).not.toContain(edit[1].id)
   })
@@ -892,6 +952,44 @@ describe('Continuum request history', () => {
     expect(taskProgress({ ...plan, current: () => false })).toBeUndefined()
   })
 
+  it('keeps the failure cue only when the same-step repeat advice is absent from the actual request', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('advice-source'))
+    const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) },
+      { historyAllowed: () => true, evidencePlan: { mode: 'active' } })
+    const settings = { mode: 'active' as const, maxRefs: 32, maxBytes: 4096, maxAgeMs: 60000, advice: true, longTaskEvidence: true }
+    const registry = new SessionProjectionRegistry(ctx)
+    registry.register(workProjection(settings))
+    const point = { turn: 1, step: 2 }
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', user('Check the change.'), { surfaceOp: 'append' })
+    const [message, result] = workPair('failure', 'bash', { command: 'npm test' }, '[exit code: 1]')
+    session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
+    session.append('tool/result', { turn: 1, step: 1, message: result }, { surfaceOp: 'append' })
+    const plan = prepareWork(registry.stateOf(session, 'continuumWork')!, session.deriveMessages(), settings, point, () => true)
+    const repeat = createUserMessage({ source: { kind: 'system3-supervision', rule: 'repeated-error' } as never,
+      content: [{ type: 'text', text: 'Inspect the repeated failure before retrying.' }] })
+    const reminder = taskProgress(plan, [repeat])!
+    const gap = applyWorkAnswers(plan, { phase: 'settled', ruleVersion: 'fixture', requestDigest: 'test',
+      groups: [[message.id, result.id]], labels: [['gap']] }, true)
+    expect.soft(JSON.stringify(gap.notice?.content)).toContain('step 1')
+    expect.soft(JSON.stringify(gap.notice?.content)).not.toContain('npm test')
+    session.append('user/message', repeat, { surfaceOp: 'append' })
+    session.append('user/message', reminder.notice, { surfaceOp: 'append' })
+    history.bindWork(session, reminder.plan)
+    const all = session.deriveMessages()
+    const kept = history.project(session, all, point)
+    expect(kept).toContainEqual(repeat)
+    expect.soft(kept).not.toContainEqual(reminder.notice)
+    expect(history.project(session, all.filter(m => m.id !== repeat.id), point)).toContainEqual(reminder.notice)
+    expect.soft(registry.stateOf(session, 'continuumWork')?.advised).not.toBe(true)
+    const prefixEnd = session.snapshotEvents().at(-1)!.seq
+    session.append('llm/dispatch', { ...point, prefixEnd, sessionId: session.id })
+    expect(registry.stateOf(session, 'continuumWork')?.advised).toBe(true)
+  })
+
   it('links a fresh repeat to an outstanding change only when its evidence can be retained', () => {
     const edit = workPair('change', 'edit', { path: 'doc' }, 'updated')
     const read = workPair('inspect', 'read', { path: 'index' }, 'same')
@@ -963,7 +1061,8 @@ describe('Continuum request history', () => {
     const native = [...cue, ...needed, ...filler, ...latest]
     const budget = [...filler, ...latest].reduce((n, m) => n + ctx.tokenMeter.estimateMessage(m), 0)
     const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) },
-      { historyRetainTokens: budget })
+      {})
+    routeWindow(session, budget)
     const plan = workPlan(native)
     history.bindWork(session, plan)
     expect(history.project(session, native, plan)).toEqual([...needed, ...latest])
@@ -979,6 +1078,7 @@ describe('Continuum request history', () => {
     contexts.push(ctx)
     for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, TokenMeter]) await ctx.plugin(plugin)
     const session = ctx.sessions.create(SessionId('work-reuse'))
+    routeWindow(session, 1024)
     const args = { command: 'inspect --state' }
     const prior = workPair('prior', 'bash', args, stable ? 'available' : 'pending')
     const result = workPair('result', 'bash', args, 'available')
@@ -997,6 +1097,7 @@ describe('Continuum request history', () => {
     contexts.push(ctx)
     for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, TokenMeter]) await ctx.plugin(plugin)
     const session = ctx.sessions.create(SessionId('independent-reuse'))
+    routeWindow(session, 1024)
     const a = (id: string) => workPair(id, 'read', { file_path: 'spec' }, 'contract')
     const b = (id: string) => workPair(id, 'bash', { command: 'inspect' }, 'state')
     const newest = [...a('third'), ...b('fourth')]
@@ -1086,6 +1187,7 @@ describe('Continuum request history', () => {
       enabled: true, mode: 'active', admission: 'user-message', scopes: ['workspace'],
       historyRetainTokens: budget - 1,
     })
+    routeWindow(session, ctx.tokenMeter.estimateMessage(query) + budget - 1)
     const limitedHistory = ctx.get('requestHistory') as RequestHistory
     expect(limitedHistory.project(session, native, { turn: 1, step: 2 })).toEqual([query])
     expect(session.deriveMessages()).toEqual(native)
@@ -1098,6 +1200,7 @@ describe('Continuum request history', () => {
     })
     const history = ctx.get('requestHistory') as RequestHistory
     const position = { turn: 1, step: 2 }
+    routeWindow(session, ctx.tokenMeter.estimateMessage(query) + budget)
     expect(history.project(session, native, position)).toEqual(native)
 
     expect(history.project(session, [...native, ...native], position)).toEqual(native)
@@ -1117,7 +1220,7 @@ describe('Continuum request history', () => {
     expect(history.project(session, [query, query, call, left!, recall, recall, right!], position)).toEqual([query, recall])
   })
 
-  it('applies a bounded budget only to the authorized step in both preview and dispatch', async () => {
+  it('ignores legacy history votes for live, stale and shadow plans', async () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
@@ -1136,16 +1239,16 @@ describe('Continuum request history', () => {
     history.bindWork(session, { ...plan, budgetChoice: 'increase' })
     expect(history.preview(session, input, point)).toEqual(input)
     expect(history.project(session, input, point)).toEqual(input)
-    expect(allowance()).toBe(2048)
+    expect(allowance()).toBe(0)
     history.bindWork(session, { ...plan, budgetChoice: 'decrease' })
-    expect(history.project(session, input, point)).toEqual([question])
-    expect(allowance()).toBe(1)
+    expect(history.project(session, input, point)).toEqual(input)
+    expect(allowance()).toBe(0)
     history.project(session, input, { ...point, step: 3 })
-    expect(allowance()).toBe(128)
+    expect(allowance()).toBe(0)
     for (const changed of [{ shadow: true }, { current: () => false }, { turn: 2 }]) {
       history.bindWork(session, { ...plan, budgetChoice: 'increase', ...changed })
       history.project(session, input, point)
-      expect(allowance()).toBe(128)
+      expect(allowance()).toBe(0)
     }
   })
 
@@ -1435,6 +1538,7 @@ describe('Continuum request history', () => {
     const history = new ContinuumRequestHistory(ctx, { state: () => ({ enabled: true, mode: 'active', reason: 'ready' }) }, {
       historyRetainTokens: cost, evidenceRecall: true,
     })
+    routeWindow(session, ctx.tokenMeter.estimateMessage(query) + cost)
     const plan = workPlan(native)
     if (useWork) history.bindWork(session, plan)
     let current = true
@@ -1464,6 +1568,7 @@ describe('Continuum request history', () => {
       historyRetainTokens: Math.max(price(prior), price(optional)) + price(newest), evidenceRecall: true,
     })
     const point = { turn: 1, step: 4 }
+    routeWindow(session, ctx.tokenMeter.estimateMessage(query) + Math.max(price(prior), price(optional)) + price(newest))
     history.guardLookup(session, prior[1].toolCallId, () => true)
     expect(history.project(session, [query, ...prior, ...optional, ...newest], point)).toEqual([query, ...prior, ...newest])
     const failure = { ...optional[1], isError: true }
@@ -1631,6 +1736,7 @@ describe('Continuum request history', () => {
       objective: 'current requirement',
     })
     const session = agent.session
+    routeWindow(session, 1)
     appendTurn(session, 1, 'old unrelated input', 'old unrelated answer')
     session.append('turn/start', { turn: 2 })
     for (const [revision, text] of [[created.revision, 'old requirement'], [updated.revision, 'current requirement']] as const) {
@@ -1675,8 +1781,8 @@ describe('Continuum request history', () => {
       name: 'history_search', description: 'Read a previous fact.', parameters: {},
       async execute() { return [{ type: 'text', text: 'Atlas leaves Friday.' }] },
     }))
-    const adapter = new MockAdapter([
-      textResponse('noted'), textResponse('noted'), textResponse('noted'),
+    const adapter = new SmallWindow([
+      textResponse('noted'), textResponse('context '.repeat(1600)), textResponse('noted'),
       toolCallResponse('history-test', 'history_search', {}), textResponse('noted'), textResponse('noted'),
     ])
     ctx.llm.registerAdapter(['mock'], adapter)
@@ -1727,7 +1833,7 @@ describe('Continuum request history', () => {
       async execute() { return [{ type: 'text', text: ++reads === 1 ? receipt : 'updated contents '.repeat(2000) }] },
     }))
     const initial = tool === 'read' ? { path: 'branch' } : { command: switchAgain ? path : 'cat branch' }
-    const adapter = new MockAdapter([toolCallResponse('check', tool, initial),
+    const adapter = new SmallWindow([toolCallResponse('check', tool, initial),
       toolCallResponse('next', tool, tool === 'read' ? { path } : { command: path }), textResponse('done')])
     ctx.llm.registerAdapter(['mock'], adapter)
     const agent = await ctx.agentLoop.create(SessionId(`work-${tool}`), { provider: 'mock', model: 'mock' })

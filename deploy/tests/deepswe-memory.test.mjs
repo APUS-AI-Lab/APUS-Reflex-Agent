@@ -39,6 +39,19 @@ test('the final SDK layer keeps long-task recall and trajectory summaries togeth
   assert.equal(work.turnMemory.revisitAfterSteps, 5)
 })
 
+test('requires timed delivery checks even without optional environment defaults', () => {
+  const rows = compose(longTaskRows())
+  const supervision = rows.find(r => r.id === 'system3').config.processSupervision
+  assert.deepEqual(interpolate({ process: { env } }, supervision).longTask,
+    { budgetMs: 10800000, reserveMs: 1800000 })
+  assert.equal(rows.find(r => r.id === 'continuum-memory').config.workContext.historyRetainRange, undefined)
+  for (const disabled of [false, { intervalSteps: 0, timeoutMs: 15000 }]) {
+    supervision.autoCommit = disabled
+    assert.throws(() => verify(rows, env), /配置/)
+  }
+  assert.throws(() => verify(compose(longTaskRows()), { ...env, SYSTEM3_LONG_TASK_BUDGET_MS: 'invalid' }), /配置/)
+})
+
 test('refuses a later layer that restores turn budgets, adds pacing or silently drops the work chain', () => {
   for (const mutate of [
     rows => { delete rows.find(r => r.id === 'continuum-jev').config.recallClock },

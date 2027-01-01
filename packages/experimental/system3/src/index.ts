@@ -320,6 +320,10 @@ export default class System3 extends Service implements System3Service {
         budgetMs: z.number().step(1).min(1).required(),
         reserveMs: z.number().step(1).min(1).required(),
       })]).default(false),
+      autoCommit: z.union([z.const(false), z.object({
+        intervalSteps: z.number().step(1).min(1).required(),
+        timeoutMs: z.number().step(1).min(1).required(),
+      })]).default(false),
       repeatedError: z.number().step(1).min(1).required(),
       failedAttempts: z.number().step(1).min(1).required(),
       stalledSteps: z.number().step(1).min(1).required(),

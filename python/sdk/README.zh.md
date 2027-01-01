@@ -120,6 +120,16 @@ Node 进程提供 `deploymentFacts` 时，服务在开立轨迹前记录该进�
 
 每条源事件和 `run/end` 都携带 `run_id`、`request_id` 与 `trace_kind`。`run/start` 在 worker 启动前进入同一持久 outbox，以受理时间和 `trigger_kind` 开启轨迹。触发类型只允许 manual、sdk、schedule、condition、evaluation、debug-replay；有评测身份时强制为 evaluation，其余服务调用默认为 sdk。只有调用方显式声明时才记录 debug-replay，因为仅传入历史不能证明实际执行的是哪一条重放入口。触发值持久化并在恢复后沿用。普通任务使用 `trace_kind=run`，评测字段为空；`task_id` 不用作评测题号。真实评测使用 `trace_kind=evaluation_case`，且必须同时提供非空字符串 `evaluation_id` 和 `case_id`。服务在创建 run 前拒绝残缺的字段组合。`run_id` 和 `request_id` 通过既有 run 状态持久化，`trace_kind` 在每次上报时由保存的评测坐标重新推导；`trace_user_id` 仍只负责 Langfuse 用户分组。
 
-HTTP 服务使用 `DSH_REQUEST_TIMEOUT_SECONDS`（默认 30，必须为有限正数）限制控制请求和取消确认。`debug/session/replay-history` 使用独立的 `DSH_HISTORY_IMPORT_TIMEOUT_SECONDS`（默认 300，必须为有限正数）；普通提示仍使用控制请求预算。此上限不限制模型输出 token 数或整题运行时长；已完成 run 的取消请求仍返回其原完成状态。`DSH_MAX_OUTBOX_BYTES` 限制整个服务排队待发的源事件报告字节数（默认 268435456）。队列满时，事件生产者等待已投递批次释放容量；run 状态通过 `delivery_state.backpressure` 以及排队事件数和字节数报告这一等待。单个 runtime 的默认活动 Session 上限为 `DSH_MAX_OUTBOX_BYTES / DSH_SESSION_OUTBOX_RESERVE_BYTES`（后者默认 8388608，上限至少为 1）；`DSH_MAX_SESSIONS_PER_RUNTIME` 可显式覆盖这个推导值。新 Session 达到上限后等待容量，已经活动 Session 的后续 run 仍可受理。
+HTTP 服务使用 `DSH_REQUEST_TIMEOUT_SECONDS`（默认 30，必须为有限正数）限制控制请求和取消确认。`debug/session/replay-history` 使用独立的 `DSH_HISTORY_IMPORT_TIMEOUT_SECONDS`（默认 300，必须为有限正数）；普通提示仍使用控制请求预算。此上限不限制模型输出 token 数或整题运行时长；已完成 run 的取消请求仍返回其原完成状态。`DSH_MAX_OUTBOX_BYTES` 限制整个服务排队待发的源事件报告字节数（默认 268435456）。队列满时，事件生产者等待已投递批次释放容量；run 状态通过 `delivery_state.backpressure` 以及排队事件数和字节数报告这一等待。
+
+HTTP 服务只接受默认值 `DSH_RUNTIME_SCOPE=session`。每个根会话独占一个 Node 进程及其通信管道。Web 和内嵌 SDK 分别鉴权，共用进程池。独立评测服务另用自己的进程池、凭据和存储。`DSH_MAX_RUNTIMES` 在独立 HTTP 服务中默认为 4，在 Web 桥中默认为 32。独立服务要跑 32 并发，请设为 32。同一会话释放后，模型路由不变且原进程仍空闲时，后续任务可以复用该进程。达到上限时，服务回收最久未用的空闲进程。等待接单位置超时，`POST /v1/runs` 返回 429；能力探测无可用位置时返回 503。
+
+部署切换时，可将 `DSH_READ_ONLY_RUN_MANIFEST` 设为 JSON 文件的绝对路径。文件以已结束的运行 ID 为键，以对应 `state.json` 原始字节的 SHA-256 摘要为值。服务在接单前验证这些记录，保留请求去重，按需读取历史结果，不改写记录或重发回调。记录变化、任务未结束、存在历史种子或仍有排队事件时，服务拒绝启动。清单外的运行按原规则恢复。
+
+只有直接构造且未启用 HTTP 或 Web 配置的服务默认使用 `DSH_RUNTIME_SCOPE=route`，同一模型路由共享一个进程。此时 `DSH_MAX_SESSIONS_PER_RUNTIME` 可指定活动会话上限；未指定时按 `DSH_MAX_OUTBOX_BYTES / DSH_SESSION_OUTBOX_RESERVE_BYTES` 推导，后者默认 8388608，上限至少为 1。
+
+为独立服务使用单独的持久化目录 `DSH_HOME`。部署配置必须读取 `DSH_NATIVE_MONITOR_OUTBOX_ROOT`，SDK 会为每个会话分配固定子目录，避免其他进程误接管待投递事件。每个进程单独使用内存和历史缓存，应根据实际内存占用和进程数限制确定并发上限，不能只看 CPU 数量。
+
+如果提交提示后等待回执超时，SDK 先回收该会话的进程，再报告失败。此时不能确定任务是否已收到，SDK 不会重发。可在 `/readyz` 的 `session_runtime` 查看回执超时、取消失败和释放失败次数。业务结果不证明轨迹已完整投递，仍需核对 `delivery_state.monitor` 和 Hub 回执；原进程不可用时，监控状态显示为 `unverified`。
 
 另见 [Python 教程](../../docs/user/guide/python-sdk.zh.md)、[可运行示例](examples/README.zh.md) 和 [运行时 wheel 包参考](../sdk-runtime/README.zh.md)。

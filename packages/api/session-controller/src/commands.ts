@@ -57,6 +57,19 @@ import type {
   SessionRequestId,
 } from './types.ts'
 
+type WorkspaceTarget = Pick<Workspace, 'id' | 'path' | 'sessionIds' | 'attachSession'>
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    webWorkspaces: {
+      list(): Promise<readonly WorkspaceTarget[]>
+      archived(): Promise<readonly SessionId[]>
+    }
+    /** Destination assigned by the Web host before the fork opens a writer. */
+    webForkRoot: SessionId
+  }
+}
+
 interface WebTraceIdentity {
   readonly traceUserId: string
   readonly traceUserIdSource: 'account-hour' | 'hour-only'
@@ -131,9 +144,11 @@ export class SessionCommandController {
       throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
     }
     const sessionId = request.sessionId ?? brandString<SessionId>(`session-${randomUUID()}`)
-    let workspace: Workspace | undefined
+    let workspace: WorkspaceTarget | undefined
     if (request.workspaceId !== undefined) {
-      workspace = this.ctx.workspaceRegistry.get(request.workspaceId)
+      const host = this.ctx.get('webWorkspaces')
+      workspace = host ? (await host.list()).find(item => item.id === request.workspaceId)
+        : this.ctx.workspaceRegistry.get(request.workspaceId)
       if (workspace === undefined) {
         throw new RemoteError('workspace/not-found', `workspace "${request.workspaceId}" not found`, {
           workspaceId: request.workspaceId,
@@ -289,7 +304,7 @@ export class SessionCommandController {
       )
     }
     const seed = buildForkSeed(source.events, boundary)
-    let workspace: Workspace | undefined
+    let workspace: WorkspaceTarget | undefined
     try {
       workspace = await this.forkWorkspace(source.header)
     } catch (error) {
@@ -299,7 +314,7 @@ export class SessionCommandController {
         {},
       )
     }
-    const childId = brandString<SessionId>(`session-${randomUUID()}`)
+    const childId = this.ctx.get('webForkRoot') ?? brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
@@ -669,8 +684,9 @@ export class SessionCommandController {
     return { id: inspected.meta.id, header: inspected.meta, events: inspected.events }
   }
 
-  private async forkWorkspace(source: SessionHeader): Promise<Workspace | undefined> {
-    const workspaces = this.ctx.workspaceRegistry.list()
+  private async forkWorkspace(source: SessionHeader): Promise<WorkspaceTarget | undefined> {
+    const host = this.ctx.get('webWorkspaces')
+    const workspaces = host ? await host.list() : this.ctx.workspaceRegistry.list()
     const direct = workspaces.find(workspace => workspace.sessionIds.includes(source.id))
     if (direct !== undefined || source.origin !== 'subagent') return direct
     const lineage = await this.ctx.sessionQuery.traceSession(source.id)

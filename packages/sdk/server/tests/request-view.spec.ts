@@ -567,6 +567,18 @@ describe('buildRequestView', () => {
       send(agent, 'go')
       await waitForIdle(ctx, agent)
 
+      const storage = ctx.get('sessionPersistence')!
+      const open = storage.open.bind(storage)
+      let reads = 0
+      const observe = vi.spyOn(storage, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args)
+        const read = handle.read.bind(handle)
+        vi.spyOn(handle, 'read').mockImplementation((...params) => {
+          reads++
+          return read(...params)
+        })
+        return handle
+      })
       const dispatches = dispatchesOf(agent.session)
       expect(dispatches).toHaveLength(2)
       for (const [index, dispatch] of dispatches.entries()) {
@@ -593,7 +605,39 @@ describe('buildRequestView', () => {
           ...request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens },
           ...request.stop === undefined ? {} : { stop: request.stop },
         })
+        const settled = sessionEvents(agent.session).find(event =>
+          event.type === 'llm/dispatch-settled' && event.data.dispatchSeq === dispatch.seq)
+        if (settled?.type !== 'llm/dispatch-settled') throw new Error('missing settlement')
+        expect(view.settlementSeq).toBe(settled.data.settlementSeq)
       }
+      observe.mockRestore()
+      expect(reads).toBe(dispatches.length)
+    } finally {
+      dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps the exact dispatch prefix across a long durable log and a later turn', async () => {
+    const adapter = new RecordingAdapter([textResponse('first'), textResponse('later')])
+    const ctx = await makeHarness(adapter)
+    const dispose = installRequestDispatchRecorder(ctx)
+    try {
+      const id = SessionId('long-view')
+      const agent = await ctx.agentLoop.create(id, { provider: 'mock', model: 'mock' })
+      for (let i = 0; i < 8192; i++) {
+        agent.session.append('session/title', { title: `revision ${i}`, messageSeqs: [], source: { kind: 'user' } })
+      }
+      send(agent, 'original')
+      await waitForIdle(ctx, agent)
+      const dispatch = dispatchesOf(agent.session)[0]!
+      expect(Number(dispatch.seq)).toBeGreaterThan(8192)
+      send(agent, 'must not appear in the earlier view')
+      await waitForIdle(ctx, agent)
+      const view = await buildRequestView(ctx, { sessionId: id, dispatchSeq: dispatch.seq })
+      expect(view.messages).toEqual(adapter.requests[0]!.messages)
+      expect(view.settlementSeq).toBeDefined()
+      expect(view.turn).toBe(1)
     } finally {
       dispose()
       await ctx.fiber.dispose()

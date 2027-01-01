@@ -248,8 +248,11 @@ async function readDispatchFacts(ctx: Context, query: RequestViewQuery): Promise
     )
   }
   try {
-    const dispatchRead = await handle.read(Number(query.dispatchSeq), 1, options)
-    const dispatch = dispatchRead.events[0]
+    // Resolve all three facts from one contiguous snapshot. Each read can
+    // otherwise reopen and validate a different revision of a growing log.
+    const { events, eventState } = await handle.read(0, undefined, options)
+    const index = Number(query.dispatchSeq)
+    const dispatch = events[index]
     if (dispatch?.type !== 'llm/dispatch' || dispatch.seq !== query.dispatchSeq) {
       throw new RequestViewError(
         `session "${String(query.sessionId)}" has no llm/dispatch record at seq ${Number(query.dispatchSeq)}`,
@@ -260,26 +263,24 @@ async function readDispatchFacts(ctx: Context, query: RequestViewQuery): Promise
       throw new RequestViewError('the recorded dispatch does not own this Session prefix', 'PREFIX_UNAVAILABLE')
     }
     const prefixLength = Number(dispatch.data.prefixEnd) + 1
-    const prefixRead = await handle.read(0, prefixLength, options)
-    if (prefixRead.events.length < prefixLength) {
-      throw new RequestViewError(
-        `session "${String(query.sessionId)}" stores only ${prefixRead.events.length} of the ${prefixLength} events dispatch ${Number(query.dispatchSeq)} was derived from`,
-        'PREFIX_UNAVAILABLE',
-      )
+    // The dispatch itself proves its shorter prefix exists. A settlement
+    // may be arbitrarily far away; avoid copying the tail just to search it.
+    let settlementSeq: SessionSeq | undefined
+    for (let i = index + 1; i < events.length; i++) {
+      const event = events[i]
+      if (!event) continue
+      if (event.type === 'llm/dispatch-settled' && event.data.dispatchSeq === dispatch.seq) {
+        settlementSeq = event.data.settlementSeq
+        break
+      }
     }
-    // Read the whole tail: a bounded look-ahead could report "not recorded"
-    // for a settlement that is present, which is the approximation this view
-    // must never make.
-    const tailRead = await handle.read(Number(query.dispatchSeq) + 1, undefined, options)
-    const settlement = tailRead.events.find((event): event is Extract<SessionEvent, { type: 'llm/dispatch-settled' }> =>
-      event.type === 'llm/dispatch-settled' && event.data.dispatchSeq === dispatch.seq)
     return {
       header: handle.header,
       inheritedEventCount: handle.inheritedEventCount,
-      eventState: prefixRead.eventState,
+      eventState,
       dispatch,
-      settlementSeq: settlement?.data.settlementSeq,
-      events: prefixRead.events,
+      settlementSeq,
+      events: events.slice(0, prefixLength),
     }
   } finally {
     await handle.close()

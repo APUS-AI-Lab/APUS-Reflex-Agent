@@ -65,7 +65,7 @@ kind: "package-bundle"
 | `protocol` | `openjev` | 决策协议：OpenJev（`openjev`）、Typesafe（`typesafe`），或面向任意 OpenAI 兼容端点的 `chat-completions`。后者把每个问题写成文字提问——`noul` 问是非，`choice` 为每个选项给出一个字母——并从 `logprobs` 读取答案 token 的概率；`score` 没有这种问法，会被拒绝 |
 | `effort` | `low` | OpenJev 推理 effort：`low` 或 `high`；Typesafe 不发送该扩展 |
 | `timeoutMs` | `30000` | 每组发出后适用的服务超时，单位为毫秒。使用 `chat-completions` 时，同组问题依次请求，共用一次计时。调用方的取消信号也覆盖排队时间。 |
-| `maxConcurrentRequests` | 保护模式下为 `4` | 同一实例共用在途名额。未启用保护且未设置并发限制时直接发送。 |
+| `maxConcurrentRequests` | `48`（保护模式下为 `4`） | 同一实例共用在途名额。有界默认值让持续原生评分并发低于服务端预占重算阈值；显式配置可覆盖。 |
 | `maxQueuedRequests` | 在途名额上限的 16 倍 | 限制等待中的请求组数，不含已发出的请求。设为正整数会启用有界调度。等待组数或队列字节任一超限即返回 `rate-limited`。 |
 | `maxQueuedBytes` | 在途字节预算的 16 倍，未设在途预算时为 1 MiB | 单独限制队列中预留的输入字节。取得执行名额或取消后归还等待额度。 |
 | `maxOnlineBurst` | `4` | 后台有符合条件的请求时，在线请求连续获准次数不超过此值。回放与索引分类按后台优先级排队，普通主题判断、片段判断及其各个拆分请求都保留所属会话和后台优先级，各优先级内按会话轮转。 |

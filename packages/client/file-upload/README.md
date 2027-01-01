@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 This package lets browser features store a `Blob`, exact bytes, or a `ReadableStream<Uint8Array>` for one Session and receive an opaque receipt for a later prompt. Served pages send Blob and stream bodies without aggregating their bytes on the page thread; pages whose Host runs in another execution context supply a Fetch-shaped carrier before Cordis boots. Callers can observe consumed bytes and cancel an active operation. A stream body is consumed once and transfers ownership when it crosses a Worker boundary. Exact bytes use the generated Remote.
 
+With the Web runtime bridge, the worker checks the receiving Agent before the host stores the stream. The worker checks the receiver again before issuing a receipt. Receipts belong to the live Agent, not to the host.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

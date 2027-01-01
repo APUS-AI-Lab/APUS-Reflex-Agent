@@ -437,7 +437,6 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
   const work = scenario.startsWith('work')
   const ten = scenario === 'work-ten' || scenario === 'work-ten-history'
   const adaptive = ['work-grow', 'work-shrink', 'work-default', 'work-limited', 'work-bad-budget', 'work-ten-history'].includes(scenario)
-  const budgetQuestion = adaptive && scenario !== 'work-limited'
   const relation = scenario === 'work-pair' || scenario === 'work-independent'
   const exhausted = scenario === 'turn-budget'
   const partial = scenario === 'incomplete-labels'
@@ -508,13 +507,8 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
             expect(Object.keys(workQuestion.criteria).every(key => key.startsWith('g'))).toBe(true)
           }
         }
-        expect(Object.keys(input.questions)).toEqual(budgetQuestion ? ['work', 'historyBudget'] : ['work'])
-        if (budgetQuestion) {
-          expect(input.state).toMatchObject({ historyBudget: { min: 1, base: 128, max: 4096 } })
-          const budget = input.questions.historyBudget
-          if (budget?.type !== 'choice') throw new Error('Expected a bounded history decision')
-          expect(Object.keys(budget.criteria).sort()).toEqual(['decrease', 'default', 'increase'])
-        }
+        expect(Object.keys(input.questions)).toEqual(['work'])
+        expect(input.state).not.toHaveProperty('historyBudget')
         const question = input.questions.work
         if (question?.type !== 'choice') throw new Error('One complete paired classification required')
         const positive = ['g0_gap', 'g0_counter']
@@ -529,7 +523,7 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
           probabilities: Object.fromEntries(['decrease', 'default', 'increase'].map(name => [name, name === choice ? 0.9 : 0.05])) }
         response.end(JSON.stringify({ model: 'fixture-model', answers: {
           work: { type: 'choice', choice: 'g0_counter', confidence: 20 / total, probabilities },
-          ...(budgetQuestion ? { historyBudget: budget } : {}),
+          ...(adaptive && scenario !== 'work-limited' ? { historyBudget: budget } : {}),
         } }))
         return
       }
@@ -912,7 +906,11 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
         return next()
       })
     }
-    const Adapter = paging || delivery || standalone ? BoundedAdapter : MockAdapter
+    const Adapter = relation ? class extends MockAdapter {
+      override async resolveModel(provider: string, model: string) {
+        return { ...await super.resolveModel(provider, model), context: { contextWindow: 384 }, defaultMaxTokens: 128 }
+      }
+    } : paging || delivery || standalone ? BoundedAdapter : MockAdapter
     const adapter = new Adapter([textResponse(reply),
       ...(scenario === 'work-delta' ? [toolCallResponse('poll', 'check_status', {})] : []),
       ...(paging ? [(request: import('@deepseek-ai/dsh-llm').GenerateOptions) => {
@@ -946,7 +944,7 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
       await agent.whenIdle()
       expect(failures).toEqual([])
       if (ten) {
-        expect(requests.map(row => Object.keys(row.questions).length)).toEqual([budgetQuestion ? 2 : 1])
+        expect(requests.map(row => Object.keys(row.questions).length)).toEqual([1])
         expect(JSON.stringify(requests[0]?.state)).toContain(sourceText)
       }
       if (scenario === 'work-delta') {
@@ -983,9 +981,9 @@ it.each([['openjev', 'native-labels'], ['openjev', 'ordinary-labels'], ['openjev
       const finalView = events.findLast(event => event.type === 'continuum/history-projection')?.data
       expect(finalView?.retainedMessageIds).toEqual(sent.map(m => m.id))
       if (adaptive) {
-        expect(finalView?.historyRetainTokens).toBe(scenario === 'work-grow' ? 4096 : scenario === 'work-shrink' ? 1 : 128)
-        expect(JSON.stringify(sent).includes(reply)).toBe(scenario === 'work-grow')
-        expect(JSON.stringify(sent).includes(sourceText)).toBe(scenario !== 'work-shrink')
+        expect(finalView?.historyRetainTokens).toBe(0)
+        expect(JSON.stringify(sent)).toContain(reply)
+        expect(JSON.stringify(sent)).toContain(sourceText)
       }
       return
     }

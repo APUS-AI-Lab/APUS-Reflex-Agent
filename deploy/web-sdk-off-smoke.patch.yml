@@ -18,7 +18,7 @@
       config:
         endpoint: http://10.92.64.230:18164/v1/events
         approvedEndpoints: [http://10.92.64.230:18164/v1/events]
-        outboxRoot: /web-state/sdk-one-20261214/native-monitor-outbox
+        outboxRoot: !!js 'process.env.DSH_NATIVE_MONITOR_OUTBOX_ROOT || "/web-state/sdk-one-20261214/native-monitor-outbox"'
         pendingHandoffs: 65536
         maxQueueBytes: 67108864
         maxQueueItems: 8192

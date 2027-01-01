@@ -1602,6 +1602,11 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(next.events[0]).not.toBe(first.events[0])
   })
 
+  it('defaults maxReadbackBytes to cover concurrent active session prefixes', () => {
+    const resolved = JsonlSessionPersistence.Config({ root: '/tmp/unused-readback-default' }) as { maxReadbackBytes: number }
+    expect(resolved.maxReadbackBytes).toBeGreaterThanOrEqual(2 * 1024 * 1024 * 1024)
+  })
+
   it('reads one current file revision once for concurrent readers and sees the next append', async () => {
     const header = meta('current-singleflight', '/work')
     const path = rawLogPath(root, header.cwd, header.id)

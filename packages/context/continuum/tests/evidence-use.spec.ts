@@ -65,6 +65,16 @@ it('keeps only verified quote links and resolves calendar offsets inside the act
   expect(rendered).toContain('2.1 repeats 1.1')
   expect(repeated?.matches([repeat, message])).toBe(false)
   expect(repeated?.matches([message, repeat])).toBe(true)
+  const instruction = createUserMessage({ source: { kind: 'agent-instructions', form: 'instructions', changes: [] } as never,
+    content: [{ type: 'text', text: 'Check workspace scope.' }] })
+  const withInstruction = [message, instruction, repeat]
+  expect(repeated?.matches(withInstruction)).toBe(false)
+  session.append('user/message', instruction, { surfaceOp: 'append' })
+  expect(repeated?.matches(withInstruction)).toBe(true)
+  expect(repeated?.matches([message, instruction, instruction, repeat])).toBe(false)
+  expect(repeated?.matches([{ ...message, content: [] }, instruction, repeat])).toBe(false)
+  expect(repeated?.matches([message, { ...instruction, content: [] }, repeat])).toBe(false)
+  expect(repeated?.matches([instruction, repeat, message])).toBe(false)
 
   const prior = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Earlier context.' }] })
   const priorEvent = session.append('user/message', prior, { surfaceOp: 'append' })
@@ -483,8 +493,9 @@ it('does not turn a previous evidence index into a member of an optional history
 })
 
 class Adapter extends MockAdapter {
+  window = 32768
   override async resolveModel(provider: string, model: string) {
-    return { ...await super.resolveModel(provider, model), context: { contextWindow: 32768 }, defaultMaxTokens: 2048 }
+    return { ...await super.resolveModel(provider, model), context: { contextWindow: this.window }, defaultMaxTokens: 2048 }
   }
 }
 
@@ -562,6 +573,32 @@ it('delivers the pending member as a lead, not as a completed count, and rebuild
   expect(body).toContain('question [51,78)')
 })
 
+it.each(['set', 'remove'] as const)('keeps source references when an independent instruction arrives after preparation: %s', async (action) => {
+  const { ctx, recorder } = await load('active')
+  ctx.tools.register(defineContentToolFixture({ name: 'sample', description: 'Read.', parameters: {},
+    async execute() { return [{ type: 'text', text: '32' }] },
+  }))
+  const adapter = new Adapter([toolCallResponse('probe', 'sample', {}), textResponse('Done.')])
+  ctx.llm.registerAdapter(['recording'], adapter)
+  const sessionId = SessionId(`instruction-${action}`)
+  const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
+  const instruction = createUserMessage({ source: { kind: 'agent-instructions', form: 'instructions',
+    changes: [{ action, scope: 'workspace' }] } as never, content: [{ type: 'text', text: `Workspace instruction: ${action}` }] })
+  ctx.on('agent/pre-step', async ({ step }, next) => {
+    const result = await next()
+    if (result.kind !== 'enter' || step !== 2) return result
+    expect(result.messages.some(m => m.source.kind === 'continuum-work')).toBe(true)
+    return { ...result, messages: [instruction, ...result.messages] }
+  }, true)
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the reading.' }] }))
+  await agent.whenIdle()
+  await recorder.whenSettled(sessionId)
+  const messages = adapter.requests[1]!.messages
+  expect(messages.some(m => m.id === instruction.id)).toBe(true)
+  expect(messages.some(m => m.role === 'tool')).toBe(true)
+  expect(messages.filter(m => m.source?.kind === 'continuum-work' && m.source.summary === 'Evidence references')).toHaveLength(1)
+})
+
 it.each(['active', 'off', 'no-space', 'failed'] as const)('keeps call results and rebuilds the final notice: %s', async (mode) => {
   const enabled = mode !== 'off'
   const delivered = enabled && mode !== 'no-space'
@@ -575,6 +612,7 @@ it.each(['active', 'off', 'no-space', 'failed'] as const)('keeps call results an
   }))
   const adapter = new Adapter([toolCallResponse('entry-A', 'inspect', { sensor: 'opaque argument' }), textResponse('end'), textResponse('new')])
   ctx.llm.registerAdapter(['recording'], adapter)
+  if (mode === 'no-space') adapter.window = 2200
   const sessionId = SessionId('evidence-use')
   const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
   for (const text of ['Check the reading.', 'New task.']) {
@@ -621,6 +659,7 @@ it('charges the evidence notice before adding a task note to the same allowance'
   }))
   const adapter = new Adapter([toolCallResponse('a', 'sample', {}), textResponse('Done.')])
   ctx.llm.registerAdapter(['recording'], adapter)
+  adapter.window = 2240
   const sessionId = SessionId('shared-allowance')
   const agent = await ctx.agentLoop.create(sessionId, { provider: 'recording', model: 'recording' })
   ctx.continuumMemory.registerWorkAuthority?.({ verify: () => ({ facts: ['Calibrated.'], basis: 'Report' }) })

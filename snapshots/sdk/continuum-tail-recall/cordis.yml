@@ -42,8 +42,6 @@
         enabled: true
         admission: user-message
         candidatePool: lexical
-        # Force the original out of the recent view so this case actually exercises tail recall.
-        historyRetainTokens: 256
         workContext:
           mode: active
           maxRefs: 16

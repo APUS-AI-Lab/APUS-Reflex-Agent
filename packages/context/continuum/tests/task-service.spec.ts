@@ -100,7 +100,9 @@ it('compacts an already summarized span and continues the main loop with exact t
 
 it('keeps only the latest effective task snapshot in active bounded history', async () => {
   const { root, workspace } = await locations()
-  const h = await runtime(root, workspace, [textResponse('old assistant answer'), textResponse('current assistant answer')])
+  const h = await runtime(root, workspace, [textResponse('old assistant answer'.repeat(600)), textResponse('current assistant answer')])
+  vi.spyOn(h.adapter, 'resolveModel').mockResolvedValue({ provider: 'recording', id: 'recording', name: 'recording',
+    context: { contextWindow: 2048 }, defaultMaxTokens: 256 })
   await h.ctx.plugin(TokenMeter)
   h.ctx.provide('jev', {})
   await h.ctx.plugin(ContinuumMemory, {

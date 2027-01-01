@@ -330,6 +330,39 @@ describe('Continuum execution admission', () => {
     expect(h.adapter.requests).toEqual([])
   }, 2000)
 
+  it.each([1, 3])('settles overlapping judgements before reporting cancellation on turn %i', async (turns) => {
+    const controller = new AbortController()
+    const reason = new Error('debug history replay was cancelled')
+    const judging = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const h = await harness({
+      admission: 'user-message', executionAdmission: 'verified', historyReplayConcurrency: 2,
+      admitter: {
+        ...keepAllExecution(async (_agent, input) => {
+          if (input.candidates[0]?.content !== `Recorded answer ${turns}`) return []
+          judging.resolve(undefined)
+          await release.promise
+          return []
+        }),
+        classifyStoredMessage: async () => {
+          await judging.promise
+          controller.abort(reason)
+          return undefined
+        },
+      },
+    })
+    const { agent } = await seededConversation(h.ctx, 'cancel-overlap', turns)
+    const replay = h.ctx.continuumMemory.admitReplayedHistory(agent, undefined, undefined, controller.signal)
+    const outcome = replay.then(() => 'completed', (error: unknown) => error)
+    await judging.promise
+    await new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))
+    const beforeRelease = await Promise.race([outcome, 'waiting'])
+    release.resolve(undefined)
+    expect(await outcome).toBe(reason)
+    expect(beforeRelease).toBe('waiting')
+    expect(decisions(agent.session)).toEqual([])
+  })
+
   it('aborts the active replay window on agent disposal without starting another', async () => {
     const started = Promise.withResolvers<undefined>()
     const sources: string[] = []

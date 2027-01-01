@@ -68,6 +68,7 @@ function fixture(mode: 'active' | 'shadow' | 'off', bytes = 1200, maxEvidencePas
   installContinuumMemoryControllerContext(ctx, () => controller, () => ({ scopes: ['own'] }), config, () => selector,
     undefined, (_, id) => ({ tags: [], facets: facets.get(id) ?? [{ start: 0, end: 4, labels: labels.get(id) ?? [] }] }))
   async function run(query = 'What did the hotel and train cost in total?', pending?: UserMessage) {
+    session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: historyTokens })
     if (!budgets) session.append('turn/start', { turn: 1 })
     const messages = [human(query), ...(pending ? [pending] : [])]
     const result = await agentEvents(ctx, agent).waterfall('agent/pre-step', {
@@ -1218,7 +1219,8 @@ it.each(['user', 'assistant', 'background', 'fact'] as const)('nominates only li
   }
   const point = { turn: 1, step: 7 }
   const groups = history.olderEvidence(session, session.deriveMessages(), point, workContext)
-  history.bindWork(session, { ...point, groups, current: () => true, budgetChoice: 'increase' })
+  session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 2048 })
+  history.bindWork(session, { ...point, groups, current: () => true })
   expect(history.project(session, session.deriveMessages(), point).some(row => row.source.kind === 'continuum-memory')).toBe(role === 'user' || role === 'fact')
 })
 

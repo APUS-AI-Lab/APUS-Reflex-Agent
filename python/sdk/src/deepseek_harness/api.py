@@ -45,6 +45,8 @@ class DeepSeekHarnessConfig:
     # Stable authenticated account id supplied by the host, when one exists.
     # It is used only to group traces; it never enters the task prompt.
     current_user_id: str | None = None
+    # HTTP hosts enable dedicated roots. Direct SDK callers own their own client.
+    session_runtime: bool = False
 
 
 @dataclass(slots=True)

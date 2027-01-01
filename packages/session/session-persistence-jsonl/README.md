@@ -46,7 +46,7 @@ Choose this backend when consumers benefit from one artifact per session — nav
 |---|---|---|
 | `root` | required | Root directory for all session files |
 | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
-| `maxReadbackBytes` | `134217728` | Total uncompressed prefix budget for active writers. Set `0` to disable reuse. After an append, the reader verifies the old bytes against their digest before decoding new JSONL lines or Zstandard frames. A mismatch forces a full decode. A torn tail cannot seed the next read. |
+| `maxReadbackBytes` | `2147483648` | Total uncompressed prefix budget for active writers. The default retains several concurrent session logs so readers do not repeatedly decode full logs on the main thread. Set `0` to disable reuse. After an append, the reader verifies the old bytes against their digest before decoding new JSONL lines or Zstandard frames. A mismatch forces a full decode. A torn tail cannot seed the next read. |
 
 Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle.
 

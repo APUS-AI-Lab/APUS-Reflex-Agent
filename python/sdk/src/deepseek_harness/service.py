@@ -21,11 +21,15 @@ import inspect
 import json
 import math
 import os
+import socket
+import socketserver
+import stat
 import tempfile
 import threading
 import time
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +38,7 @@ from typing import Any, Callable
 from urllib.parse import SplitResult, urlencode, urlsplit
 
 from .api import DeepSeekHarness, DeepSeekHarnessConfig, SESSION_RELEASE_CAPABILITY
+from .attached_terminalbench import AttachedHarborEvaluation, AttachedTerminalBench
 from .attached_terminalbench_trace import AttachedTerminalBenchTrace
 from .client import (
     _HISTORY_DIAGNOSTIC_PERIOD,
@@ -42,11 +47,14 @@ from .client import (
     _HISTORY_SNAPSHOT_CAPABILITY,
     _history_replay_limit,
     _snapshot_id,
+    _JsonObjectResponse,
+    _PromptReceiptTimeout,
     _REPLAY_CONCURRENCY_CAPABILITY,
     _SessionMonitorStatusResponse,
     _write_history_diagnostic,
 )
 from .deployment_artifact import read_artifact_identity
+from .errors import HarnessError
 from .models import DeploymentFacts, RuntimeConfiguration
 
 # The create-run route accepts complete two-phase history in one JSON body.
@@ -396,6 +404,8 @@ class _RuntimeUsage:
     harness: Any
     started_at: float
     last_used_at: float
+    starting: bool = True
+    launch: threading.Lock = field(default_factory=threading.Lock)
 
 
 class _RequestConflict(ValueError):
@@ -965,9 +975,27 @@ class HarnessService:
         elif not isinstance(release_sessions_after_run, bool):
             raise TypeError("release_sessions_after_run must be a boolean")
         self._release_sessions_after_run = release_sessions_after_run
-        # One harness per route, keyed by what actually selects the model. Two
-        # runs naming the same route share it; a different route gets its own,
-        # because the model is fixed when the runtime is initialized.
+        self._web = os.environ.get("DSH_WEB_WORKER") == "1"
+        dedicated = self._web or config.session_runtime
+        scope = os.environ.get("DSH_RUNTIME_SCOPE", "session" if dedicated else "route").strip()
+        if scope not in {"route", "session"}:
+            raise ValueError("DSH_RUNTIME_SCOPE must be route or session")
+        if dedicated and scope != "session":
+            raise ValueError("HTTP services require DSH_RUNTIME_SCOPE=session")
+        self._web_token = os.environ.get("DSH_WEB_BRIDGE_TOKEN", "") if self._web else ""
+        self._web_leases: dict[tuple[str, ...], int] = {}
+        self._attached_preset = os.environ.get("DSH_ATTACHED_AGENT_PRESET", "").strip()
+        if self._web:
+            if not config.cwd or not Path(config.cwd).is_absolute() or not self._attached_preset:
+                raise ValueError("Web workers require a fixed workspace and preset")
+            self._attached_policies = [policy for policy in (
+                AttachedHarborEvaluation.from_environment(), AttachedTerminalBench.from_environment(),
+            ) if policy is not None]
+        self._per_session = scope == "session"
+        self._prompt_timeouts = 0
+        self._consecutive_prompt_timeouts = 0
+        if self._per_session and (config.env.get("DSH_RUNTIME_SOCKET") or os.environ.get("DSH_RUNTIME_SOCKET", "")).strip():
+            raise ValueError("DSH_RUNTIME_SCOPE=session requires an owned Node process")
         self._harnesses: dict[tuple[str, ...], _RuntimeUsage] = {}
         # A route's runtime is a whole Node process. Without a ceiling, every
         # model, endpoint or credential a caller names would leave one behind
@@ -1069,6 +1097,8 @@ class HarnessService:
         )
         if self._max_sessions_per_runtime < 1:
             raise ValueError("DSH_MAX_SESSIONS_PER_RUNTIME must be positive")
+        if self._per_session:
+            self._max_sessions_per_runtime = 1
         self._outbox_bytes = 0
         self._outbox_condition = threading.Condition()
         # 取消确认要等 worker 真正停下，而 SDK 的取消请求受调用方自己的请求预算
@@ -1095,11 +1125,43 @@ class HarnessService:
         )
         home = config.dsh_home or os.environ.get("DSH_HOME", "").strip()
         self._run_store = Path(home) / "evaluation-runs" if home else None
+        self._monitor_root = (
+            config.env.get("DSH_NATIVE_MONITOR_OUTBOX_ROOT")
+            or os.environ.get("DSH_NATIVE_MONITOR_OUTBOX_ROOT")
+            or (str(Path(home).expanduser().resolve() / "native-monitor-outbox") if home else None)
+        )
         # Recovery reads every persisted run; bound at runtime, not at startup.
         self._recovery_thread: threading.Thread | None = None
+        self._read_only_runs: dict[str, str] = {}
+        manifest = os.environ.get("DSH_READ_ONLY_RUN_MANIFEST", "").strip()
+        if manifest:
+            self._index_archived_runs(Path(manifest))
         if self._run_store is not None:
             self._run_store.mkdir(mode=0o700, parents=True, exist_ok=True)
             self._start_background_recovery()
+
+    def _index_archived_runs(self, manifest: Path) -> None:
+        """Fence pre-cutover outcomes and duplicate requests before opening intake."""
+        if self._run_store is None or not manifest.is_absolute():
+            raise ValueError("read-only runs require a run store and an absolute manifest path")
+        entries = json.loads(manifest.read_bytes())
+        if not isinstance(entries, dict):
+            raise ValueError("invalid read-only run manifest")
+        for run_id, expected in entries.items():
+            if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
+                raise ValueError("invalid read-only run identity")
+            raw = (self._run_store / run_id / "state.json").read_bytes()
+            data = json.loads(raw)
+            if (hashlib.sha256(raw).hexdigest() != expected or data.get("run_id") != run_id
+                    or data.get("protocol_version") != "2.0" or data.get("done") is not True
+                    or not data.get("terminal_status") or data.get("undelivered")
+                    or data.get("undelivered_records") or data.get("history_only")):
+                raise ValueError(f"read-only run {run_id} changed or is not terminal")
+            self._read_only_runs[run_id] = expected
+            request_id = data.get("request_id")
+            if request_id:
+                self._request_digests.setdefault(request_id, data.get("request_digest", ""))
+                self._settled_request_runs.setdefault(request_id, run_id)
 
     def _start_background_recovery(self) -> None:
         """Resume persisted runs without delaying the listening socket.
@@ -1374,11 +1436,25 @@ class HarnessService:
         settled, _error = _status_for_finish(result, self._max_tokens_as_success)
         return settled == data.get("terminal_status")
 
-    def _recover_reports(self) -> None:
+    def _recover_reports(self, *, archived: str | None = None) -> _Run | None:
+        """Recover live records, or decode one archived outcome without registering it."""
         assert self._run_store is not None
         resumed: list[_Run] = []
-        for path in self._run_store.glob("*/state.json"):
-            data = json.loads(path.read_text(encoding="utf-8"))
+        if archived is not None:
+            expected = self._read_only_runs[archived]
+            paths = [self._run_store / archived / "state.json"]
+        else:
+            paths = [p for p in self._run_store.glob("*/state.json") if p.parent.name not in self._read_only_runs]
+        for path in paths:
+            # Admission publishes the file and registers its worker under this
+            # lock. A late startup scan must not replace that live run.
+            with self._lock:
+                if path.parent.name in self._runs:
+                    continue
+            raw = path.read_bytes()
+            if archived is not None and hashlib.sha256(raw).hexdigest() != expected:
+                raise ValueError("read-only run changed after startup")
+            data = json.loads(raw)
             if data.get("protocol_version") != "2.0":
                 continue
             if data.get("history_only") or data.get("history_seed_run_id"):
@@ -1396,7 +1472,7 @@ class HarnessService:
             # and rewrite its whole state — hundreds of megabytes each once the
             # event history is in it — for no behavioural gain, and a few hundred
             # such runs keep the service from ever listening.
-            if self._is_settled(data):
+            if archived is None and self._is_settled(data):
                 continue
             store = self._record_store(path.parent.name)
             undelivered: list[dict[str, Any]] = [
@@ -1442,6 +1518,7 @@ class HarnessService:
                 delivery_error = f"{unverified_reports} queued report record(s) unverified"
             run = _Run(
                 run_id=path.parent.name,
+                route=self._runtime_key({}, data["session_id"]) if self._per_session else (),
                 task_id=data["task_id"],
                 instruction=data["instruction"],
                 session_id=data["session_id"],
@@ -1502,6 +1579,10 @@ class HarnessService:
                 history_timeline_sha256=data.get("history_timeline_sha256", ""),
                 replay_options={key: data[key] for key in self._replay_limits() if key in data},
             )
+            if archived is not None:
+                run.done.set()
+                run.worker_done.set()
+                return run
             for decision in data.get("request_views") or []:
                 # Older states have no record; the outbox body still carries
                 # whatever its first attempt sent, which the sender reuses.
@@ -1617,6 +1698,7 @@ class HarnessService:
                 self._report_result(run, run.terminal_status)
             self._persist_run(run)
         self._resume_sessions(resumed)
+        return None
 
     def _resume_sessions(self, resumed: list[_Run]) -> None:
         """Resume independent Sessions together without overlapping work on the same Session."""
@@ -1667,27 +1749,71 @@ class HarnessService:
             for worker in workers:
                 worker.join()
 
-    def _ensure_started(self, route: dict[str, str]) -> Any:
-        """Start this route's harness once, even when several runs ask together.
+    @contextmanager
+    def web_owner(self, session_id: str):
+        """Pin the same worker used by the SDK for a trusted browser operation."""
+        if not self._web or not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("a Web root Session is required")
+        key = self._runtime_key({}, session_id)
+        with self._session_activity:
+            if not self._accepting_runs:
+                raise _InputCapacityUnavailable("run intake is closed")
+            owners = self._owners_locked()
+            if key not in owners and len(owners) >= self._max_runtimes:
+                raise _InputCapacityUnavailable("no idle runtime slot available")
+            self._web_leases[key] = self._web_leases.get(key, 0) + 1
+        try:
+            yield self._ensure_started({}, session_id)
+        finally:
+            with self._session_activity:
+                self._web_leases[key] -= 1
+                if not self._web_leases[key]:
+                    del self._web_leases[key]
+                self._session_activity.notify_all()
 
-        Each run executes on its own worker thread, so two runs arriving
-        together reach this method together. ``start()`` checks whether a
-        runtime already exists and then spawns one, with no lock between the
-        check and the spawn: concurrent callers each pass the check and each
-        launch a runtime. The process that loses the assignment keeps running
-        as an orphan, and the reader thread ends up watching a pipe whose
-        writer is gone — the run then never receives its events.
+    def _owners_locked(self) -> set[tuple[str, ...]]:
+        return set(self._web_leases) | {
+            route for route, _ in self._active_session_runs.keys() | self._releasing_sessions
+        }
 
-        The lock makes the whole start one step. It is held across the spawn
-        on purpose: the expensive part happens once, and a caller that arrives
-        later simply waits for that one start instead of beginning its own.
-        """
+    def _reserve_web_root(self, harness: Any, run: _Run) -> None:
+        if self._web:
+            harness.client.request("embedded/reserve-root", {"sessionId": run.session_id},
+                                   response_model=_JsonObjectResponse)
+
+    def _runtime_key(self, route: dict[str, str], session_id: str) -> tuple[str, ...]:
+        key = _route_key(self._config_for(route))
+        return (*key, session_id) if self._per_session and session_id else key
+
+    def _ensure_started(self, route: dict[str, str], session_id: str = "") -> Any:
+        """Reserve a process before starting it. Only its own callers wait for startup."""
         config = self._config_for(route)
-        key = _route_key(config)
+        key = self._runtime_key(route, session_id)
+        if self._web:
+            config = replace(
+                config, dsh_home=os.environ.get("DSH_WEB_HOME") or config.dsh_home,
+                env={**config.env, "DSH_WEB_ROOT_SESSION": session_id},
+            )
+        if self._per_session and self._monitor_root:
+            # Recovery scans an entire delivery index. Never let another process
+            # claim an active Session's outbox, even during capability discovery.
+            owner = hashlib.sha256(session_id.encode()).hexdigest() if session_id else "probe"
+            config = replace(config, env={
+                **config.env,
+                "DSH_NATIVE_MONITOR_OUTBOX_ROOT": str(Path(self._monitor_root) / owner),
+            })
         now = time.monotonic()
         with self._start_lock:
+            if not self._accepting_runs:
+                raise _InputCapacityUnavailable("run intake is closed")
+            if self._per_session and not session_id:
+                # Capability queries do not own a Session or need a 33rd process.
+                for candidate in self._harnesses.values():
+                    if (candidate.route[:4] == key and not candidate.starting
+                            and getattr(candidate.harness, "is_alive", True)):
+                        return candidate.harness
             usage = self._harnesses.get(key)
-            if usage is not None:
+            if usage is not None and not usage.starting:
                 pid = getattr(usage.harness, "pid", _PID_UNKNOWN)
                 transport_alive = getattr(usage.harness, "is_alive", _PID_UNKNOWN)
                 if (
@@ -1710,6 +1836,16 @@ class HarnessService:
                 )
                 self._harnesses[key] = usage
             usage.last_used_at = now
+            if not self._per_session or not session_id:
+                return self._launch(usage)
+        # A slow initialize on one root must not block a sibling's cancellation.
+        with usage.launch:
+            if not self._accepting_runs:
+                raise _InputCapacityUnavailable("run intake is closed")
+            return self._launch(usage)
+
+    def _launch(self, usage: _RuntimeUsage) -> Any:
+        try:
             usage.harness.start()
             if self._release_sessions_after_run:
                 capabilities = getattr(usage.harness, "capabilities", None)
@@ -1720,24 +1856,47 @@ class HarnessService:
                         "resume is unavailable"
                     )
             return usage.harness
+        finally:
+            usage.starting = False
+
+    def _stop_owner(self, run: _Run, harness: Any) -> None:
+        """Fence an unconfirmed request before publishing failure. Never stop a replacement."""
+        with self._start_lock:
+            usage = self._harnesses.get(run.route)
+            if usage is None or usage.harness is not harness:
+                return
+            usage.starting = True  # reserve the slot until the process has exited
+        with usage.launch:
+            self._close_runtime(usage)
+        with self._start_lock:
+            if self._harnesses.get(run.route) is usage:
+                self._harnesses.pop(run.route)
+
+    def _prompt_failure(self, run: _Run, harness: Any, error: _PromptReceiptTimeout) -> str:
+        if not self._per_session:
+            return f"TimeoutError: {error}"
+        with self._lock:
+            self._prompt_timeouts += 1
+            self._consecutive_prompt_timeouts += 1
+        self._stop_owner(run, harness)
+        return f"TimeoutError: {error}; prompt delivery unconfirmed; not resent"
 
     def _retire_route_for_capacity_locked(self, now: float) -> None:
         """Free a runtime slot before a new route starts.
 
-        Retiring a runtime that a run is still using would end that run, so the
-        oldest idle route goes first. When every route is busy the new route is
-        still created — refusing work because a sibling route is busy would turn
-        a resource ceiling into an outage — but the count above the ceiling is
-        recorded so it is visible in ``runtime_states()``.
+        Only the legacy shared-route policy may exceed the ceiling. Dedicated
+        Sessions must wait at admission, never evict an active owner.
         """
         if len(self._harnesses) < self._max_runtimes:
             return
         idle = [
             (usage.last_used_at, key)
             for key, usage in self._harnesses.items()
-            if not self._route_is_busy(key)
+            if not usage.starting and not self._route_is_busy(key)
         ]
         if not idle:
+            if self._per_session:
+                raise _InputCapacityUnavailable("no idle runtime slot available")
             return
         _last_used, key = min(idle)
         usage = self._harnesses.pop(key)
@@ -1752,6 +1911,10 @@ class HarnessService:
     def _route_is_busy(self, key: tuple[str, ...]) -> bool:
         """Whether any run this service accepted is still assigned to the route."""
         with self._lock:
+            if self._per_session and len(key) == 5:
+                owner = (key, key[-1])
+                if key in self._web_leases or owner in self._active_session_runs or owner in self._releasing_sessions:
+                    return True
             return any(
                 not run.done.is_set() and run.route == key
                 for run in self._runs.values()
@@ -1763,6 +1926,12 @@ class HarnessService:
         Only the handle this service saved is touched: a broad process match
         could stop another route's runtime or an unrelated process.
         """
+        if self._per_session:
+            # Never let a late status query restart a retired process.
+            with self._lock:
+                for run in self._runs.values():
+                    if run.view_source is usage.harness:
+                        run.view_source = None
         close = getattr(usage.harness, "close", None)
         if close is None:
             return
@@ -1789,7 +1958,7 @@ class HarnessService:
             for key, usage in list(self._harnesses.items()):
                 if moment - usage.last_used_at < self._idle_runtime_seconds:
                     continue
-                if self._route_is_busy(key):
+                if usage.starting or self._route_is_busy(key):
                     continue
                 self._harnesses.pop(key)
                 self._close_runtime(usage)
@@ -1815,6 +1984,7 @@ class HarnessService:
                 {
                     "route": {"provider": usage.route[0], "model": usage.route[1]},
                     "pid": pid,
+                    **({"starting": usage.starting} if self._per_session else {}),
                     "alive": alive,
                     "busy": self._route_is_busy(usage.route),
                     "uptime_seconds": round(time.monotonic() - usage.started_at, 3),
@@ -1853,7 +2023,8 @@ class HarnessService:
         with self._start_lock:
             usages, self._harnesses = list(self._harnesses.values()), {}
         for usage in usages:
-            self._close_runtime(usage)
+            with usage.launch:
+                self._close_runtime(usage)
         with self._lock:
             runs = list(self._runs.values())
         for run in runs:
@@ -1920,7 +2091,9 @@ class HarnessService:
     def _replay_limits(self) -> dict[str, int]:
         # The pipeline owns per-evaluation scheduling; this service only caps the request.
         return {
-            "case_concurrency": min(self._max_runtimes, self._max_sessions_per_runtime, 32),
+            "case_concurrency": min(32, self._max_runtimes) if self._per_session else min(
+                self._max_runtimes, self._max_sessions_per_runtime, 32,
+            ),
             "history_replay_concurrency": self._max_history_replay_concurrency,
         }
 
@@ -2215,6 +2388,18 @@ class HarnessService:
             raise ValueError("TerminalBench trace task is not approved by the deployment")
         event_url = "" if is_trace else _event_url_from_task(task) or self._default_event_url
         exec_endpoint = _exec_endpoint_from_task(task)
+        if self._web and not is_trace:
+            approved = any(policy.allows(
+                task=task, exec_endpoint=exec_endpoint, callback_url=callback_url,
+                instruction=instruction, history=history, request_id=request_id,
+                evaluation_id=evaluation_id, requested_session=requested_session,
+            ) for policy in self._attached_policies)
+            if not approved:
+                if (task.get("llm") is not None or exec_endpoint or (cwd and cwd != self._config.cwd)
+                        or (agent_preset and agent_preset != self._attached_preset)):
+                    raise ValueError("Web runtime does not allow task route, workspace, preset or execution overrides")
+                cwd = self._config.cwd or ""
+                agent_preset = self._attached_preset
         for callback, url in (
             (self._trace_result_callback if is_trace else self._result_callback, callback_url),
             (self._event_callback, event_url),
@@ -2234,7 +2419,7 @@ class HarnessService:
             history_timeline_sha256=timeline_digest,
             history_reuse=history_reuse,
             replay_options=replay_options,
-            route=_route_key(self._config_for(route)),
+            route=self._runtime_key(route, requested_session or f"session-{run_id}"),
             callback_url=callback_url,
             request_id=request_id,
             request_digest=digest,
@@ -2282,7 +2467,7 @@ class HarnessService:
         with self._session_activity:
             deadline = (
                 time.monotonic() + (self._config.request_timeout_seconds or 30)
-                if request_bytes else None
+                if request_bytes or self._per_session else None
             )
             while True:
                 previous = self._requests.get(request_id) if request_id else None
@@ -2311,7 +2496,15 @@ class HarnessService:
                     raise _InputCapacityUnavailable("run intake is closed")
                 if self._pending_run_bytes + request_bytes > self._max_pending_run_bytes:
                     raise _InputCapacityUnavailable("pending run input capacity is temporarily full")
-                if session_key not in self._releasing_sessions and (
+                if self._per_session:
+                    # Reserve before acknowledging. A release still owns its slot;
+                    # never lose a second prompt to cancellation of the first.
+                    owners = self._owners_locked()
+                    running = self._active_session_runs.keys() | self._releasing_sessions
+                    if ((run.route in owners or len(owners) < self._max_runtimes)
+                            and all(sid != run.session_id for _, sid in running)):
+                        break
+                elif session_key not in self._releasing_sessions and (
                     session_key in self._active_session_runs
                     or self._route_session_count_locked(run.route) < self._max_sessions_per_runtime
                 ):
@@ -2339,7 +2532,8 @@ class HarnessService:
                 if run.cancel_requested:
                     return
                 self._record_progress(run, "starting")
-                harness = self._ensure_started(route)
+                harness = self._ensure_started(route, run.session_id)
+                self._reserve_web_root(harness, run)
                 if replay_options and not self._supports_replay_concurrency(harness):
                     raise RuntimeError("runtime no longer supports replay-concurrency-v1")
                 if timeline is not None and not self._supports_timeline(harness):
@@ -2427,33 +2621,18 @@ class HarnessService:
                 status = "succeeded"
             except _RunCancelled:
                 status = "cancelled"
+            except _PromptReceiptTimeout as error:
+                status = "failed"
+                error_message = self._prompt_failure(run, harness, error)
+                if self._per_session:
+                    harness = None
             except Exception as error:
                 status = "failed"
                 error_message = f"{type(error).__name__}: {error}"
             finally:
                 if completed is not None and status == "succeeded":
                     status, error_message = _status_for_finish(completed, self._max_tokens_as_success, run)
-                run.worker_done.set()
-                release_last = False
-                with self._session_activity:
-                    remaining = self._active_session_runs.get(session_key, 1) - 1
-                    if remaining > 0:
-                        self._active_session_runs[session_key] = remaining
-                    else:
-                        self._active_session_runs.pop(session_key, None)
-                        if self._release_sessions_after_run:
-                            self._releasing_sessions.add(session_key)
-                            release_last = True
-                    self._session_activity.notify_all()
-                self._finish_run(run, status, completed, error_message)
-                if release_last:
-                    try:
-                        self._release_session_after_run(run, harness)
-                    finally:
-                        with self._session_activity:
-                            self._releasing_sessions.discard(session_key)
-                            self._session_activity.notify_all()
-                run.worker_done.set()
+                self._settle_execution(run, harness, status, completed, error_message)
 
         def execute_charged() -> None:
             try:
@@ -2559,7 +2738,7 @@ class HarnessService:
                 self._report_result(run, "failed")
                 return
         # Resolve the same in-memory owner key used by runtime startup and cancellation.
-        run.route = _route_key(self._config_for(route))
+        run.route = self._runtime_key(route, run.session_id)
         session_key = run.route, run.session_id
         with self._session_activity:
             self._active_session_runs[session_key] = (
@@ -2576,7 +2755,8 @@ class HarnessService:
         try:
             run.view_source = None
             self._record_progress(run, "starting")
-            harness = self._ensure_started(route)
+            harness = self._ensure_started(route, run.session_id)
+            self._reserve_web_root(harness, run)
             if run.history_timeline_sha256 and not self._supports_timeline(harness):
                 raise RuntimeError("cannot resume a timed run without history-timeline-v1")
             run.view_source = harness
@@ -2615,6 +2795,10 @@ class HarnessService:
             status, error_message = _status_for_finish(completed, self._max_tokens_as_success, run)
         except _RunCancelled:
             status = "cancelled"
+        except _PromptReceiptTimeout as error:
+            error_message = self._prompt_failure(run, harness, error)
+            if self._per_session:
+                harness = None
         except Exception as error:  # noqa: BLE001 - a resumed run reports its own failure
             message = f"{type(error).__name__}: {error}"
             if "canPrompt" in str(error) or "not ready" in str(error):
@@ -2623,19 +2807,65 @@ class HarnessService:
                 )
             error_message = message
         finally:
-            run.worker_done.set()
-            with self._session_activity:
-                remaining = self._active_session_runs.get(session_key, 1) - 1
-                if remaining > 0:
-                    self._active_session_runs[session_key] = remaining
-                else:
-                    self._active_session_runs.pop(session_key, None)
-                self._session_activity.notify_all()
-            self._finish_run(run, status, completed, error_message)
-            if self._release_sessions_after_run and (run.history_only or run.history_seed_run_id):
-                # These Sessions are exclusive to a single request, even on a recovered run.
-                self._release_session_after_run(run, harness)
-            run.worker_done.set()
+            self._settle_execution(run, harness, status, completed, error_message, recovered=True)
+
+    def _settle_execution(
+        self, run: _Run, harness: Any, status: str, completed: dict[str, Any] | None,
+        error: str | None, *, recovered: bool = False,
+    ) -> None:
+        """Publish the result without surrendering the process during trace delivery."""
+        run.worker_done.set()
+        session_key = run.route, run.session_id
+        release = self._release_sessions_after_run and (
+            not recovered or self._per_session or run.history_only or run.history_seed_run_id
+        )
+        with self._session_activity:
+            remaining = self._active_session_runs[session_key] - 1
+            if remaining:
+                self._active_session_runs[session_key] = remaining
+            else:
+                del self._active_session_runs[session_key]
+                if release or self._per_session:
+                    self._releasing_sessions.add(session_key)
+            self._session_activity.notify_all()
+        try:
+            self._finish_run(run, status, completed, error)
+            if not remaining:
+                if self._per_session and harness is not None:
+                    self._drain_owner(run)
+                if release:
+                    self._release_session_after_run(run, harness)
+        finally:
+            if not remaining and (release or self._per_session):
+                with self._session_activity:
+                    self._releasing_sessions.discard(session_key)
+                    self._session_activity.notify_all()
+
+    def _drain_owner(self, run: _Run) -> None:
+        """Keep the original view producer alive while the last events are being delivered."""
+        if run.monitor_owner != "native":
+            sender = run.event_sender
+            if sender is not None:
+                sender.join(timeout=self._event_timeout * self._delivery_attempts)
+            return
+        # The business callback is independent of the Hub. Only its own closed
+        # receipt proves the native outbox no longer needs the Node process.
+        delay = max(self._retry_delay, 0.05)
+        deadline = time.monotonic() + self._event_timeout * self._delivery_attempts
+        while self._accepting_runs and run.view_source is not None:
+            monitor = self._native_monitor_state(run)
+            if monitor["state"] == "closed":
+                return
+            left = deadline - time.monotonic()
+            if left <= 0 or monitor["state"] in {"failed", "degraded", "unverified"}:
+                # Never infer success or change the verdict. Preserve the
+                # Session's recovery index and expose the unresolved delivery.
+                with run.delivery_condition:
+                    run.delivery_error = "native monitor closure not confirmed before release"
+                    self._save_delivery(run)
+                return
+            self._shutdown.wait(min(left, delay))
+            delay = min(self._event_timeout, delay * 2)
 
     def _release_session_after_run(self, run: _Run, harness: Any, *, force: bool = False) -> None:
         """Release a session once, including after an unconfirmed cancellation."""
@@ -2920,6 +3150,10 @@ class HarnessService:
         if (getattr(notification, "method", "") == "session.event" and isinstance(source, str)
                 and isinstance(event.get("type"), str) and event["type"] and seq >= 0):
             self._record_progress(run, "executing", source=source, seq=seq)
+            if (self._per_session and source == run.session_id and source_phase is None
+                    and event["type"] == "turn/start"):
+                with self._lock:
+                    self._consecutive_prompt_timeouts = 0
         if not forward:
             return
         body = {
@@ -3224,9 +3458,12 @@ class HarnessService:
                             "base_url": run.route[2],
                             "api_key": run.route[3],
                         }
-                    source = self._ensure_started(route)
+                    source = self._ensure_started(route, run.session_id)
                     run.view_source = source
-                view = source.request_view(key[0], dispatch)
+                if self._per_session and isinstance(source, DeepSeekHarness):
+                    view = source.client.session_request_view(key[0], dispatch)
+                else:
+                    view = source.request_view(key[0], dispatch)
             except Exception as error:  # noqa: BLE001 - the source event survives without a view
                 rpc_error = (
                     f"request_view unavailable for dispatch {dispatch} of "
@@ -3441,7 +3678,7 @@ class HarnessService:
         if self._shutdown.is_set():
             problems.append("service is shutting down")
         runtimes = self.runtime_states()
-        dead = [state for state in runtimes if not state["alive"] and state["busy"]]
+        dead = [state for state in runtimes if not state["alive"] and state["busy"] and not state.get("starting")]
         if dead:
             problems.append(
                 f"{len(dead)} route(s) have a run assigned but no live runtime process"
@@ -3466,6 +3703,15 @@ class HarnessService:
             "runs": {"unfinished": len(unfinished), "stuck": stuck},
             "waiting_for_human": waiting_for_human,
         }
+        if self._per_session:
+            with self._lock:
+                report["session_runtime"] = {
+                    "limit": self._max_runtimes,
+                    "prompt_timeouts": self._prompt_timeouts,
+                    "consecutive_prompt_timeouts": self._consecutive_prompt_timeouts,
+                    "release_failures": sum(r.release_state == "failed" for r in self._runs.values()),
+                    "cancel_failures": sum(r.cancel_state == "cancel-failed" for r in self._runs.values()),
+                }
         return not problems, report
 
     def run_state(self, run_id: str, *, include_events: bool = False) -> dict[str, Any] | None:
@@ -3479,6 +3725,8 @@ class HarnessService:
         """
         with self._lock:
             run = self._runs.get(run_id)
+        if run is None and run_id in self._read_only_runs:
+            run = self._recover_reports(archived=run_id)
         if run is None:
             return None
         with run.delivery_condition:
@@ -3574,7 +3822,11 @@ class HarnessService:
         rather than the counters a previous call returned.
         """
         source = run.view_source
-        monitor_status = getattr(source, "monitor_status", None)
+        if self._per_session and isinstance(source, DeepSeekHarness):
+            # A read after eviction must not implicitly start another process.
+            monitor_status = source.client.session_monitor_status
+        else:
+            monitor_status = getattr(source, "monitor_status", None)
         if not callable(monitor_status):
             return {
                 "state": "unverified",
@@ -3635,6 +3887,8 @@ class HarnessService:
         Raises:
             RuntimeError: The harness could not confirm the cancellation.
         """
+        if run_id in self._read_only_runs:
+            return True  # Already terminal; cancellation cannot rewrite historical outcomes.
         with self._lock:
             run = self._runs.get(run_id)
             if run is None:
@@ -3662,7 +3916,7 @@ class HarnessService:
         try:
             with self._start_lock:
                 usage = self._harnesses.get(run.route)
-            if usage is not None:
+            if usage is not None and not (self._per_session and usage.starting):
                 usage.harness.cancel_session(run.session_id)
             if not run.worker_done.wait(timeout=wait):
                 raise RuntimeError("the run worker has not stopped after cancellation")
@@ -3671,7 +3925,9 @@ class HarnessService:
                 run.cancel_state = "cancel-failed"
                 run.error = f"cancellation failed: {type(error).__name__}: {error}"
                 self._save_delivery(run)
-            if self._release_sessions_after_run:
+            if self._per_session and usage is not None:
+                self._stop_owner(run, usage.harness)
+            elif self._release_sessions_after_run:
                 self._release_session_after_run(
                     run, usage.harness if usage is not None else None, force=True,
                 )
@@ -3738,15 +3994,18 @@ def config_from_environment() -> DeepSeekHarnessConfig:
     history_budget = float(os.environ.get("DSH_HISTORY_IMPORT_TIMEOUT_SECONDS", "300"))
     if not math.isfinite(history_budget) or history_budget <= 0:
         raise ValueError("DSH_HISTORY_IMPORT_TIMEOUT_SECONDS must be finite and positive")
+    web = os.environ.get("DSH_WEB_WORKER") == "1"
     return DeepSeekHarnessConfig(
+        session_runtime=True,
+        cwd=required("DSH_ATTACHED_CWD") if web else None,
         provider=required("LLM_PROVIDER"),
         model=required("LLM_MODEL"),
         dsh_bin=optional("DSH_BIN"),
         profile=optional("DSH_PROFILE") or "sdk",
         patches=patches,
         dsh_home=optional("DSH_HOME"),
-        base_url=required("LLM_BASE_URL"),
-        api_key=required("LLM_API_KEY"),
+        base_url=optional("LLM_BASE_URL") if web else required("LLM_BASE_URL"),
+        api_key=optional("LLM_API_KEY") if web else required("LLM_API_KEY"),
         initialize_timeout_seconds=float(
             os.environ.get("DSH_INITIALIZE_TIMEOUT", "300")
         ),
@@ -3764,7 +4023,7 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
             self.connection.settimeout(30)
 
         def _authorized(self) -> bool:
-            token = service._api_token
+            token = service._web_token if self.path == "/internal/web" else service._api_token
             if not token:
                 self.close_connection = True
                 self._reply(
@@ -3864,7 +4123,13 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
                 if service.replay_concurrency_available({}):
                     features.append(_REPLAY_CONCURRENCY_CAPABILITY)
                     limits.update({f"max_{key}": cap for key, cap in service._replay_limits().items()})
-                harness = service._ensure_started({})
+                try:
+                    harness = service._ensure_started({})
+                except _InputCapacityUnavailable:
+                    self._reply(503, {"error": {"message": "no runtime slot available"}})
+                    return
+                if service._per_session:
+                    limits.update(max_runtimes=service._max_runtimes, max_sessions_per_runtime=1)
                 if _HISTORY_REUSE_CAPABILITY in getattr(harness, "capabilities", []):
                     features.append(_HISTORY_REUSE_CAPABILITY)
                 if _REPLAY_CONCURRENCY_CAPABILITY in features and service._supports_history_seed(harness):
@@ -3886,10 +4151,53 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
                 return
             self._reply(404, {"error": {"message": f"no route for {self.path}"}})
 
+        def _follow_web(self, client: Any, body: dict[str, Any]) -> None:
+            stream = client.request("web/follow", body, response_model=_JsonObjectResponse).model_dump()
+            self.close_connection = True
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while service._accepting_runs:
+                    frame = client.request("web/next", stream, response_model=_JsonObjectResponse).model_dump()
+                    data = b"" if frame.get("heartbeat") else json.dumps(frame).encode()
+                    self.wfile.write(data + b"\n")
+                    if frame.get("done"):
+                        return
+            except (OSError, RuntimeError, HarnessError):
+                # The HTTP response has started. EOF tells the caller to reconnect.
+                return
+            finally:
+                try:
+                    client.request("web/close", stream, response_model=_JsonObjectResponse)
+                except (OSError, RuntimeError, HarnessError):
+                    pass  # The worker exited; it owns stream teardown on shutdown.
+
         def do_POST(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
             if not self._authorized():
                 return
             try:
+                if self.path == "/internal/web" and service._web:
+                    body = self._body(self._body_length(service._max_run_request_bytes))
+                    with service.web_owner(body.get("sessionId")) as harness:
+                        if body.get("stream") is True:
+                            self._follow_web(harness.client, body)
+                            return
+                        result = harness.client.request("web/invoke", body, response_model=_JsonObjectResponse)
+                        response = result.model_dump()
+                        try:
+                            self._reply(200, response)
+                        finally:
+                            # A disconnected browser is not a cancellation. Keep
+                            # the process pinned until the accepted work settles.
+                            if body.get("endpoint") == "session/prompt" and response.get("ok"):
+                                self.close_connection = True
+                                while service._accepting_runs:
+                                    idle = harness.client.request("web/idle", {}, response_model=_JsonObjectResponse)
+                                    if idle.model_dump().get("idle"):
+                                        break
+                    return
                 if self.path == "/v1/runs":
                     task, run_id = self._start_run()
                     self._reply(
@@ -3921,6 +4229,9 @@ def _handler(service: HarnessService) -> type[BaseHTTPRequestHandler]:
                 self._reply(429, {"error": {
                     "message": str(error), "code": "run_input_capacity", "retryable": True,
                 }, "accepted": False})
+            except HarnessError:
+                self.close_connection = True
+                self._reply(503, {"error": {"message": "Session runtime unavailable"}})
             except TimeoutError:
                 self.close_connection = True
                 self._reply(408, {"error": {"message": "request body read timed out"}})
@@ -4060,18 +4371,42 @@ def http_sink(kind: str = "event") -> _HttpSink:
     return _HttpSink(kind)
 
 
-def serve(host: str, port: int) -> None:
+def private_server(path: Path, service: HarnessService) -> ThreadingHTTPServer:
+    """Bind only inside the Web host's private directory; never replace an existing socket."""
+    if not path.is_absolute() or path.parent.resolve() != path.parent:
+        raise ValueError("HTTP socket requires a private absolute directory")
+    parent = path.parent.stat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("HTTP socket requires a private directory owned by this user")
+    if not service._web_token or not service._api_token or service._web_token == service._api_token:
+        raise ValueError("Web and SDK need separate credentials")
+
+    class PrivateServer(ThreadingHTTPServer):
+        address_family = socket.AF_UNIX
+        request_queue_size = 512
+
+        def server_bind(self) -> None:
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = "localhost", 0
+            path.chmod(0o600)
+
+    return PrivateServer(str(path), _handler(service))
+
+
+def serve(host: str, port: int, *, unix_socket: str | None = None) -> None:
     """Run the harness service until the process is stopped."""
     _load_deployment_file()
     if not os.environ.get("DSH_SERVICE_TOKEN", "").strip():
         raise RuntimeError("dsh service requires DSH_SERVICE_TOKEN in the environment")
+    if (os.environ.get("DSH_WEB_WORKER") == "1") != bool(unix_socket):
+        raise ValueError("Web workers require a private HTTP socket")
     service = HarnessService(
         config_from_environment(),
         result_callback=http_sink("result"),
         event_callback=http_sink("event"),
     )
-    server = ThreadingHTTPServer((host, port), _handler(service))
-    print(f"dsh-service: listening on {host}:{port}", flush=True)
+    server = private_server(Path(unix_socket), service) if unix_socket else ThreadingHTTPServer((host, port), _handler(service))
+    print("dsh-service: listening on private socket" if unix_socket else f"dsh-service: listening on {host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -4087,8 +4422,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--unix-socket")
     args = parser.parse_args()
-    serve(args.host, args.port)
+    serve(args.host, args.port, unix_socket=args.unix_socket)
     return 0
 
 

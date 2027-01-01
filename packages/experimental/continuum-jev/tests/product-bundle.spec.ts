@@ -530,9 +530,7 @@ it.each([[undefined, 2], ['1', 1]] as const)('loads evaluation defaults through 
 })
 
 it('recalls a lexical hit through the product rank defaults without requesting tag routing', async () => {
-  // This profile patch replaces the memory entry's config wholesale, so it restates `admission` and the recent-history
-  // budget while the selector keeps its bundle defaults. Every other config field falls back to the provider defaults,
-  // which are `candidatePool: lexical` and `selection: rank`.
+  // An old profile can still load. Only the compacted source needs retrieval, not a copy already in view.
   const h = await fixture('full', 'user-message')
   writeFileSync(join(h.home, 'profiles', 'test', 'cordis.patch.yml'), '- id: continuum-memory\n  config:\n    enabled: true\n    mode: active\n    admission: user-message\n    executionAdmission: verified\n    scopes: [workspace]\n    historyRetainTokens: 1\n')
   const { ctx, adapter } = await h.open()
@@ -555,9 +553,15 @@ it('recalls a lexical hit through the product rank defaults without requesting t
   const agent = await ctx.agentLoop.create(SessionId('product-rank-recall'), { provider: 'recording', model: 'recording' })
   agent.followup(user('The deployment code is MERIDIAN-731.'))
   await agent.whenIdle()
+  const original = agent.session.snapshotEvents().find(e => e.type === 'user/message' && e.data.source.kind === 'user')!
+  agent.session.append('user/message', createUserMessage({ source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+    content: [{ type: 'text', text: 'Earlier notes.' }] }), {
+    surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq],
+  })
   agent.followup(user('What is the deployment code?'))
   await agent.whenIdle()
   const recalls = agent.session.snapshotEvents().filter(event => event.type === 'continuum/memory-recall-decision')
+  expect(recalls.at(-1)?.data.reason).toBe('injected')
   expect(recalls.at(-1)?.data).toMatchObject({ outcome: 'injected' })
   const recall = adapter.requests.flatMap(request => request.messages).findLast(message => message.source?.kind === 'continuum-memory')
   expect(recall?.content.some(block => block.type === 'text' && block.text.includes('MERIDIAN-731'))).toBe(true)

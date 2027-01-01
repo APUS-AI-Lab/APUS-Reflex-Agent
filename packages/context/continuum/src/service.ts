@@ -45,7 +45,7 @@ import type { VerifyFusion } from './work-integration.ts'
 import { historyDisabled } from './round-history.ts'
 import type { Assignment, Confirmation, WorkRelation } from './work-memory.ts'
 import { indexedBody } from './memory-index.ts'
-import { installLookupBudget } from './lookup-budget.ts'
+import { installLookupBudget, LookupProgress } from './lookup-budget.ts'
 import { isIndexableSourceEvent, memorySources, observeMemorySource } from './memory-sources.ts'
 import { appendReusedReplayEvidence as rebindReplayEvidence, type ReusedReplayEvidenceCounts } from './replay-reuse.ts'
 import { assistantQuestionSeq, canReadAssistantExcerpt, executionRecordContent, MAX_EXECUTION_RECORD_CHARS } from './source-excerpt.ts'
@@ -143,8 +143,8 @@ export interface ContinuumConfig extends ContinuumMemoryContextConfig {
   readonly maxPostingRows?: number
   readonly maxSourceSpansPerTerm?: number
   readonly protectLexicalRecall?: boolean
-  /** Maximum recent-history tokens retained by the active request-history view. */
-  readonly historyRetainTokens?: number
+  /** Legacy profile field. The route capacity and output reservation determine available history space. */
+  readonly historyRetainTokens?: number | undefined
   /** Maximum concurrent online or replay judgements per Agent; index commits remain ordered. */
   readonly historyReplayConcurrency?: number
   /** Byte allowance for overlapping online source text or encoded fresh replay turns. Zero disables overlap. */
@@ -382,7 +382,7 @@ export const ContinuumConfigFields = {
       max: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).required(),
     })]),
   })]),
-  historyRetainTokens: z.number().step(1).min(1).default(8192),
+  historyRetainTokens: z.union([z.const(undefined), z.number().step(1).min(1)]),
   /** Bounded parallelism for online and replay judgements; index commits stay in source order. */
   historyReplayConcurrency: z.number().step(1).min(1).default(4),
   historyReplayOverlapBytes: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(128 * 1024),
@@ -452,6 +452,10 @@ export interface WorkAuthority {
 
 /** Access the active Session's source-backed memory. */
 export interface ContinuumMemoryService {
+  /** Track new evidence in completed lookups without changing the replay budget.
+   * @returns A per-turn observer for tool names and already visible results. It retains only fingerprints.
+   */
+  createLookupObserver?(): (name: string, result: Pick<import('@deepseek-ai/dsh-llm').ToolResultMessage, 'content' | 'isError'>) => boolean
   /** @param authority - Exclusive trusted owner of task directives and verified outcomes.
    * @returns A disposer that revokes future updates.
    */
@@ -1712,6 +1716,17 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     return this.workChains.get(agent.session)?.snapshot()
   }
 
+  createLookupObserver(): ReturnType<NonNullable<ContinuumMemoryService['createLookupObserver']>> {
+    // Supervision sees live tool completions before tool/result commits. Never consume the budget window's first hit here.
+    const observed = new LookupProgress()
+    return (name, result) => {
+      if (!this.permitted('recall') || !this.permitted('readback')) return false
+      const state = this.state()
+      if (!state.enabled || state.mode !== 'active') return false
+      return observed.gained(name, result)
+    }
+  }
+
   state(): ReturnType<ContinuumMemoryController['state']> {
     return resolveContinuumMemorySwitch(this.switchConfig())
   }
@@ -1731,7 +1746,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       enabled, mode,
       admission: this.config.admission ?? 'explicit',
       executionAdmission: this.config.executionAdmission ?? 'off',
-      historyRetainTokens: this.config.historyRetainTokens ?? null,
+      historyRetainTokens: null,
     }
   }
 
@@ -2077,12 +2092,13 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
       await this.replayExecutionFacts(agent, sources, signal, sample, writes, scope)
       return
     }
-    const userSettled = Promise.withResolvers<void>()
-    void userAdmission.then(userSettled.resolve, userSettled.reject)
-    await Promise.all([
+    // A cancelled window still owns both judgements until they settle. Observe the original
+    // promise immediately, even while the execution judge is not yet ready to commit.
+    const results = await Promise.allSettled([
       userAdmission,
-      this.replayExecutionFacts(agent, sources, signal, sample, writes, scope, userSettled.promise, executionSlots),
+      this.replayExecutionFacts(agent, sources, signal, sample, writes, scope, userAdmission, executionSlots),
     ])
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
 
   /** Admit replayed users while independent execution judgements may overlap. */
@@ -2240,6 +2256,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     let windowNumber = 0
     let firstStepReadyAt = 0
     let pendingCommit = commitAfter
+    let commitFailure: { error: unknown } | undefined
     const settleWindow = async (): Promise<void> => {
       let judgementsStarted = 0
       let judgementsRejected = 0
@@ -2312,7 +2329,12 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
         }
       }
       if (pendingCommit === undefined) await commit()
-      else pendingCommit = pendingCommit.then(commit)
+      else {
+        // This window can fail while the next judgement is pending. Stop later writes
+        // at the first failure and return that failure to the replay caller.
+        pendingCommit = pendingCommit.then(() => commitFailure ? undefined : commit())
+          .catch((error: unknown) => { commitFailure = { error } })
+      }
     }
 
     let opened: OpenStep | undefined
@@ -2351,6 +2373,7 @@ export default class ContinuumMemory extends Service implements ContinuumMemoryS
     }
     if (steps.length > 0 && !signal.aborted) await settleWindow()
     if (pendingCommit !== undefined) await pendingCommit
+    if (commitFailure) throw commitFailure.error
     sample?.('execution_scan_end', scannedSteps, sources.length)
     sample?.('execution_candidates_end', candidatesPublished, scannedSteps)
     sample?.('execution_judges_end', judgedSteps, scannedSteps)

@@ -75,6 +75,9 @@ const workSchema = z.object({
   invalidated: z.array(z.object({ id: z.string(), reason: z.string(), seq: z.number() })).optional(),
   chain: z.array(taskEntry).optional(),
   advised: z.boolean().optional(),
+  pendingNotice: z.object({
+    id: z.string(), prefix: z.number().optional(), step: z.number().optional(), sent: z.boolean().optional(),
+  }).optional(),
   turn: z.number(),
 })
 type WorkState = z.infer<typeof workSchema>
@@ -114,6 +117,11 @@ function operation(call: { name: string; arguments: string }) {
 
 const useful = ['counter', 'condition', 'gap', 'requirement', 'result', 'finding']
 
+// Only preserve an existing operation and its receipt. A vote cannot establish success or revive a retired group.
+function preservesAttempt(role: string | undefined, tags: readonly string[]): boolean {
+  return (role === 'change' || role === 'check' || role === 'delivery') && tags.every(tag => tag === 'verified')
+}
+
 // Session events remain authoritative. Bound the live view by references, never by cutting a group in half.
 function boundedChain(entries: TaskEntry[], limit: number) {
   const keep: TaskEntry[] = []
@@ -131,14 +139,27 @@ function boundedChain(entries: TaskEntry[], limit: number) {
  */
 export function workProjection(settings: WorkSettings): ProjectionDefinition<'continuumWork'> {
   const enabled = settings.mode === 'active' && settings.longTaskEvidence
-  const projection: ProjectionDefinition<'continuumWork'> = { key: 'continuumWork', stateSchema: workSchema, stateVersion: enabled ? 3 : 1,
+  const projection: ProjectionDefinition<'continuumWork'> = { key: 'continuumWork', stateSchema: workSchema, stateVersion: enabled ? 4 : 1,
     init: () => ({ refs: [], turn: 0 }),
     apply(state, event) {
       if (event.type === 'turn/start') return { refs: state.refs, turn: event.data.turn }
       if (enabled && event.type === 'user/message' && event.data.source.kind === 'continuum-work'
-        && event.data.source.summary === 'Task progress check') return { ...state, advised: true }
+        && event.data.source.summary === 'Task progress check') return { ...state, pendingNotice: { id: event.data.id } }
+      const pending = state.pendingNotice
+      if (enabled && pending && Object.is(event.type, 'llm/dispatch')) {
+        const dispatch = event.data as { prefixEnd?: number; turn?: number; step?: number }
+        if (pending.prefix !== undefined && dispatch.prefixEnd === pending.prefix && dispatch.turn === state.turn
+          && dispatch.step === pending.step) return { ...state, pendingNotice: undefined, advised: pending.sent }
+      }
+      if (enabled && pending && event.type === 'assistant/message' && !event.data.interrupted) {
+        // Without a dispatch recorder the committed reply still identifies its request prefix.
+        const delivered = pending.prefix === undefined || (event.data.prefixEnd === pending.prefix && pending.sent)
+        state = { ...state, pendingNotice: undefined, advised: delivered }
+      }
       if (enabled && event.type === 'goal/change') return { refs: [], turn: state.turn }
       if (enabled && event.type === 'continuum/history-projection' && event.data.turn === state.turn) {
+        if (pending) state = { ...state, pendingNotice: { id: pending.id, prefix: event.seq,
+          step: event.data.step, sent: event.data.retainedMessageIds.includes(pending.id) } }
         const work = event.data.work
         if (work?.phase !== 'settled' || work.labels?.length !== work.groups.length) return state
         const chain = new Map((state.chain ?? []).map(entry => [entry.refs[0]?.id, entry]))
@@ -150,6 +171,7 @@ export function workProjection(settings: WorkSettings): ProjectionDefinition<'co
           if (!first?.step || group.length !== ids.length || group.some(ref => ref.turn !== state.turn || ref.step !== first.step)) continue
           const prior = chain.get(first.id)
           if (prior && (prior.refs.length !== ids.length || prior.refs.some((ref, j) => ref.id !== ids[j]))) continue
+          if (prior && ids.length > 1 && preservesAttempt(first.action, labels)) continue
           chain.delete(first.id)
           const role = useful.find(label => labels.includes(label))
           if (!role || labels.includes('needsUpdate') || labels.includes('risk')) continue
@@ -235,6 +257,8 @@ export interface WorkGroup {
   readonly readEvidence?: () => boolean
   readonly taskEvidence?: boolean
   readonly taskRole?: string
+  readonly sourceStep?: number
+  readonly coveredBy?: string
   readonly uncertain?: boolean
   readonly target?: string
   readonly retainEvidence?: boolean
@@ -411,6 +435,7 @@ export function prepareWork(state: WorkState, messages: readonly Message[], sett
     })
     if (receipt) latestReceipt = true
     groups.push({ ids, priority: receipt ? -1 : groups.length === 0 ? 0 : 2, related, resultCandidate,
+      ...(extend && ref.turn === position.turn ? { sourceStep: ref.step } : {}),
       ...(failed ? { failed: true } : {}), ...(uncertain ? { uncertain: true } : {}), ...(ref.target ? { target: ref.target } : {}) })
   }
   const progress = new LookupProgress()
@@ -516,9 +541,10 @@ export function workRows(plan: WorkPlan, messages: readonly Message[], maxBytes:
 
 /** Offer a check at an observed failure, a post-change inspection or a repeated observation without requiring a new vote.
  * @param plan - Current authorized task evidence in descending source order.
+ * @param pending - Newly admitted advice for this step, not the historical reminder tail.
  * @returns A notice that must fit with both the observation and the operation, or no intervention.
  */
-export function taskProgress(plan: WorkPlan): { plan: WorkPlan; notice: UserMessage } | undefined {
+export function taskProgress(plan: WorkPlan, pending: readonly UserMessage[] = []): { plan: WorkPlan; notice: UserMessage } | undefined {
   if (!plan.longTaskEvidence || plan.shadow || !plan.current()) return undefined
   const latest = plan.groups.find(group => !group.readEvidence)
   if (!latest?.ids[0] || (!latest.repeatedRead && !latest.currentAttempt)) return undefined
@@ -543,7 +569,9 @@ export function taskProgress(plan: WorkPlan): { plan: WorkPlan; notice: UserMess
   } else return undefined
   const notice = createUserMessage({ source: { kind: 'continuum-work', form: 'notice', summary: 'Task progress check' },
     content: [{ type: 'text', text: next }] })
-  const reminder = { ids: [notice.id], priority: 1, requires }
+  const duplicate = latest.currentAttempt && latest.failed && latest.ids.length === 2 && latest.sourceStep === plan.step - 1
+    ? pending.find(m => String(m.source.kind) === 'system3-supervision' && 'rule' in m.source && m.source.rule === 'repeated-error') : undefined
+  const reminder = { ids: [notice.id], priority: 1, requires, ...(duplicate ? { coveredBy: duplicate.id } : {}) }
   return { plan: { ...plan, notice: notice.id, groups: [...plan.groups, reminder] }, notice }
 }
 
@@ -601,11 +629,13 @@ export function applyWorkAnswers(plan: WorkPlan, evidence: WorkJudgement, advice
   const groups = plan.groups.map((group) => {
     const tags = byGroup.get(JSON.stringify(group.ids))
     if (!tags) return group
+    const at = group.sourceStep ? `At step ${group.sourceStep}${group.failed ? ' (failed attempt)' : ''}: ` : ''
     for (const label of tags) {
-      if (label === 'counter') gaps.add('Check the counterexample before relying on the earlier assumption.')
-      if (label === 'gap') gaps.add('The result is unverified. Check the missing evidence before claiming completion.')
-      if (label === 'repeat') gaps.add('Check the previous result before repeating the same operation.')
-      if (label === 'risk') gaps.add('Recheck the current target and authorization before acting.')
+      if (label === 'counter') gaps.add(at + 'Compare the returned evidence with the assumption it challenges.')
+      if (label === 'gap') gaps.add(at + (group.failed ? 'Identify the failure before retrying. Do not count this attempt as a pass.'
+        : 'Compare the result with the requested behavior. Verify what the result does not establish.'))
+      if (label === 'repeat') gaps.add(at + 'Use the previous result unless the input or target has changed.')
+      if (label === 'risk') gaps.add(at + 'Recheck the current target and authorization before acting.')
     }
     if (group.ids[0] && tags.some(t => ['gap', 'counter', 'repeat', 'risk'].includes(t))) sources.push(group.ids[0])
     const priority = tags.some(t => ['counter', 'condition', 'gap', 'risk', 'requirement'].includes(t)) ? 0
@@ -619,8 +649,10 @@ export function applyWorkAnswers(plan: WorkPlan, evidence: WorkJudgement, advice
     const rank = verified ? -1 : disputed && group.priority < 0 ? 0 : Math.min(priority, group.priority)
     const retainEvidence = tags.some(t => useful.includes(t))
     const ordinary = plan.longTaskEvidence && evidence.phase === 'settled' && group.ids.length > 1
+    const protectedAttempt = ordinary && !group.readEvidence && preservesAttempt(group.taskRole, tags)
     return { ...group, priority: rank, ...(group.readEvidence || ordinary ? { retainEvidence } : {}),
-      ...(group.taskEvidence && (!retainEvidence || correction || tags.includes('risk')) ? { taskEvidence: false } : {}),
+      ...(group.taskEvidence && !protectedAttempt && (!retainEvidence || correction || tags.includes('risk') || tags.includes('needsUpdate'))
+        ? { taskEvidence: false } : {}),
       ...(correction ? { requires: [...group.requires ?? [], correction] } : {}) }
   })
   if (!advice || !gaps.size) return { plan: { ...plan, groups, evidence } }

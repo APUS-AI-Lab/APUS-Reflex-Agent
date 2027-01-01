@@ -69,9 +69,17 @@ const decision = ctx.system3.route(candidates, 'local-9b')
 
 `delegationProgress: { intervalMs, monitor? }` 把 Agent 委派的每个子 agent 运行的 `system3/delegation-progress` 快照写入该 Agent 的 Session：开始时一次，有步骤时每个 `intervalMs` 最多一次，结束时带停止原因再写一次。快照包含 provider、开始时间、已用时长、各类别已完成步骤数、进行中的步骤、最近一次步骤的时间以及子 agent 最近的简短进度说明；不含命令、路径、工具输入或结果，也不对模型可见。配置 `monitor: { overtimeMs, stallMs, startupMs }` 后，运行在 `startupMs` 内没有第一个步骤、每次超过 `stallMs` 没有新步骤、以及每到 `overtimeMs` 的整数倍时，System3 还会写入 `system3/delegation-alert`。快照还记录该运行是否接受运行中输入（`steerable`）。运行时投影以 `subagentRun` 暴露最新一次运行及其说明、未解除的提醒、运行期间的 `steerable`，以及它接受的最近三条 `subagent/steer` 文本；客户端显示说明、带继续等待、补充说明和停止操作的提醒，以及通过 `subagents.steerByParent` 发送文本的补充说明表单。只有上报活动的 provider（Codex 与 Claude Code）会产生运行中快照。
 
-`processSupervision: { mode, repeatedError, failedAttempts, stalledSteps, delegateFailures, editTools, delegationTools, shellTools, progressTools, verifyPattern, failurePattern }` 对每个顶层 Agent 轮次应用确定性规则，规则触发时写入 `system3/process-notice`：同一工具失败达到 `repeatedError` 次（失败键由工具名、错误码或退出码，以及数字归一后的结果首行组成）；失败调用达到 `failedAttempts` 次；连续 `stalledSteps` 次调用没有成功的修改、委派、通过的验证，或 `progressTools`（例如联网搜索或文件读取）中工具的成功调用；轮次在修改或委派之后、没有通过的验证就要结束（`missing-evidence`）；单次委派运行中失败命令达到 `delegateFailures` 条。结果为错误或报告非零 `exitCode` 的 shell 调用通常算失败；但直接执行、位于分号命令末尾的 `grep`／`rg`，或只由 `grep`／`rg`／`sed` 组成且以搜索结束的 `&&` 链，退出码为 1 且输出不匹配 `failurePattern` 时，表示搜索完成但没有匹配，不计为失败。其他非零退出码及包含其他命令的条件链仍算失败。命令列表或管道（`;`、`&&`、`||`、`|`）只报告最后一条命令的退出码，因此退出码为 0 但输出匹配 `failurePattern` 时也算失败。`command` 匹配不区分大小写的 `verifyPattern` 且成功的 shell 调用算验证。每条规则在每个轮次、每个对象上最多触发一次，用户的新消息会重新计数。`observe` 只记录；`advise` 还会给主模型建议：工具结果类规则把建议作为附加上下文挂在触发它的结果上，`missing-evidence` 对该轮次 steer 一次，让模型再运行一步。委派运行中的失败只记录、不建议。监督从不阻止、改写或重试工具调用。运行时投影以 `notices` 暴露当前轮次最近五条发现，客户端在 dock 中列出。
+`processSupervision: { mode, repeatedError, failedAttempts, stalledSteps, delegateFailures, editTools, delegationTools, shellTools, progressTools, verifyPattern, failurePattern }` 对每个顶层 Agent 轮次应用确定性规则，规则触发时写入 `system3/process-notice`：同一工具失败达到 `repeatedError` 次（失败键由操作指纹、错误码或退出码以及数字归一后的结果首行组成；下一次模型请求未包含的工具提醒可以重新提出）；失败调用达到 `failedAttempts` 次；连续 `stalledSteps` 次调用没有成功的修改、委派、新的检查结果，或 `progressTools`（例如联网搜索或文件读取）中工具的成功调用；轮次即将结束但观察到的修改仍缺验证依据（`missing-evidence`）；单次委派运行中失败命令达到 `delegateFailures` 条。结果为错误或报告非零 `exitCode` 的 shell 调用通常算失败；但直接执行、位于分号命令末尾的 `grep`／`rg`，或只由 `grep`／`rg`／`sed` 组成且以搜索结束的 `&&` 链，退出码为 1 且输出不匹配 `failurePattern` 时，表示搜索完成但没有匹配，不计为失败。其他非零退出码及包含其他命令的条件链仍算失败。命令列表或管道（`;`、`&&`、`||`、`|`）只报告最后一条命令的退出码，因此退出码为 0 但输出匹配 `failurePattern` 时也算失败。编辑成功，或同一条 `git diff` 或 `git status --porcelain` 命令的完整结果发生变化后，需要重新验证。首次观察只建立基线；委派成功只代表任务有进展，不能证明文件已修改。监督器不为此额外执行 Git 命令。
 
-仅在评测明确设置 `processSupervision.longTask` 时，监督器才跨步骤比对重复查阅的参数和结果。查阅累计达到 `stalledSteps` 步，且在不同步骤中确实重复获得了同一结果时才提示，不要求同一条命令连续出现。比较命令时忽略展示用的说明文字，保留命令、工作目录和执行选项。编辑、委派或无法识别的命令会清除查阅记录。监督器从可信的本轮开始事件按 `budgetMs` 估算剩余时间，在进入 `reserveMs` 预留期和剩余最后三分之一预留期时各提醒至多一次。提示须等到模型进入下一步，不打断在途请求，不代替模型交付，也不改变官方时限。
+配置中的构建、类型检查或测试在前台返回新结果时，监督器重新计算普通停滞次数和长任务复查间隔，即使结果揭示了失败。同一检查反复返回相同结果，不能一直推迟提醒。监督器在本轮只保留有限的结果指纹，忽略常见测试摘要中耗时的变化，观察到修改后重新计数。检查前可以有简单的目录切换或环境变量赋值；测试输出经管道传给 `tail` 时，还须能识别出测试结果摘要。这些进展信号不消除失败告警，也不能代替行为验证。
+
+直接运行的测试须匹配不区分大小写的 `verifyPattern`，前台正常退出且退出码为零，输出中未发现失败或未收集到测试的信号，才算通过。构建、类型检查、管道和后台受理回执不算。另一项测试通过不能消除原有失败。这些信号只决定是否提醒，不代表任务整体验收通过。重复错误按失败键去重，不只看工具名。直接检查通过后，只重置最近一次在同一操作上发生的错误，其他操作成功不影响这些计数。除长任务进展复查外，其余规则在每轮对每个对象最多触发一次。用户的新消息会重新计数。`observe` 只记录；`advise` 还会给主模型建议：工具结果类规则把建议作为附加上下文挂在触发它的结果上，`missing-evidence` 对该轮次 steer 一次，让模型再运行一步。委派运行中的失败只记录、不建议。监督从不阻止、改写或重试工具调用。运行时投影以 `notices` 暴露当前轮次最近五条发现，客户端在 dock 中列出。
+
+若启用了 Continuum 主动记忆，监督器会采纳本轮新取得的历史片段或已分类记忆贡献，重新计算停滞步数。空页与重复片段不提供这一信号。未安装记忆插件时仍使用原有的 `progressTools` 配置。
+
+仅在评测明确设置 `processSupervision.longTask` 时，监督器才跨步骤比对重复查阅的参数和结果。查阅累计达到 `stalledSteps` 步，且在不同步骤中重复获得相同结果时会提示，不要求同一条命令连续出现。后续步骤对同一对象执行相同查阅、结果发生变化时，重新计算停滞步数，不延长交付时限。比较命令时忽略展示用的说明文字，保留命令、工作目录和执行选项。编辑、委派或无法识别的命令会清除查阅记录。监督器从可信的本轮开始事件按 `budgetMs` 估算剩余时间，在进入 `reserveMs` 预留期和剩余最后三分之一预留期时各提醒至多一次。提示须等到模型进入下一步，不打断在途请求，不代替模型交付，也不改变官方时限。
+
+长任务在上次提醒后至少再经过 `stalledSteps` 个推理步骤才会再次提示停滞。连续两倍步数没有观察到修改、委派、验证等进展时，即使查阅命令不同也会提醒核对下一步。`autoCommit: { intervalSteps, timeoutMs }` 默认关闭。开启后，插件按顶层 Agent 的推理步数而非作答小时数计数：距上次检查点满 `intervalSteps` 步时，通过模型所用的 shell 工具在工作目录执行 `git status --porcelain`，有变更时运行 `git add -A` 和 `git commit`；模型自己直接执行 `git commit` 成功会重置计数。`agent/turn-stopping` 时若仍有未提交变更，再兜底保存一次本地检查点。自动提交不推送远端、不带 `--no-verify`、不改写仓库或全局配置；Git 缺少作者身份时只用单次命令的 `-c user.name` 和 `-c user.email` 参数重试一次。非 Git 目录、超时或锁冲突只写监督事件，不阻塞模型轮次。自动提交成功后会向模型追加一条 `system3-supervision` 消息说明已产生本地检查点，避免重复提交。
 
 当宿主将当前执行标记为 `evaluation` 时，`failedAttempts` 只统计连续失败。调用成功后重新计数，但保留同一错误的重复次数。遇到失败或进展停滞时，监督提示要求模型核对已有结果，在现有权限和预算内换一种方法继续，不要求人工回复。需要额外授权的操作必须停止。其他执行方式，包括缺少运行身份时，仍按本轮累计失败次数，并保留交互式提示。
 
@@ -129,7 +137,7 @@ const decision = ctx.system3.route(candidates, 'local-9b')
 ##### 缺少验证的建议
 
 ```markdown
-[System3 过程监督] 本轮修改了文件或完成了委派，但还没有运行通过的测试或构建来验证。请先运行项目的验证命令，再向用户报告结果；如果无法验证，请明确说明原因。
+[System3 过程监督] 本轮观察到文件变化，但尚未确认相关行为已通过验证。请核对实际差异和测试结果；构建成功不能代替行为验证。若无法验证，请说明限制。
 ```
 
 ##### 交接包中的要求

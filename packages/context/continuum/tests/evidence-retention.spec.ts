@@ -1,3 +1,4 @@
+import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { workProjection } from '../src/work-context.ts'
 import { Context } from '@deepseek-ai/cordis'
@@ -62,6 +63,7 @@ function harness(overrides?: {
   const original = session.append('user/message', question(overrides?.source ?? 'I paid property taxes in March.'), { surfaceOp: 'append' })
   const other = overrides?.secondary && session.append('user/message', question(overrides.secondary), { surfaceOp: 'append' })
   const read = overrides?.readSource && session.append('user/message', question(overrides.readSource), { surfaceOp: 'append' })
+  session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: overrides?.sourceDay && !overrides.firstQuote ? 2048 : 1 })
   session.append('turn/start', { turn: 1 })
   session.append('user/message', input, { surfaceOp: 'append' })
   function add(id: string, content: string, seq?: SessionSeq) {
@@ -253,7 +255,7 @@ describe('authorized evidence across steps', () => {
           { target: 0, kind: 'counter', ids: [ids[0]!, 'absent'] }] } }
     }
     h.session.append('request/header', { reason: 'initial', header: { config: { provider: 'mock', model: 'mock', maxTokens: 128 } } })
-    h.session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 8192 })
+    h.session.append('request/context', { provider: 'mock', model: 'mock', contextWindow: 2048 })
     const selected = await h.step(1)
     const decisions = h.session.snapshotEvents().filter(e => e.type === 'continuum/memory-recall-decision')
     expect({ selections, reasons: decisions.map(e => e.data.reason), selected: selected.toSorted() })
@@ -289,7 +291,7 @@ describe('authorized evidence across steps', () => {
     } })
     const config = { provider: 'test', model: 'test', maxTokens: 128 }
     h.session.append('request/header', { reason: 'initial', header: { config } })
-    h.session.append('request/context', { ...config, contextWindow: 8192 })
+    h.session.append('request/context', { ...config, contextWindow: 2048 })
     expect(await h.step(1)).toEqual(ids)
     const note = h.session.deriveMessages().find(m => m.source.kind === 'continuum-work' && m.source.summary === 'Evidence references')
     expect(JSON.stringify(note?.content)).toContain('read together: 1.1 + 1.2')
@@ -313,7 +315,7 @@ describe('authorized evidence across steps', () => {
     }
     const config = { provider: 'mock', model: 'mock', maxTokens: 128 }
     h.session.append('request/header', { reason: 'initial', header: { config } })
-    h.session.append('request/context', { ...config, contextWindow: 16384 })
+    h.session.append('request/context', { ...config, contextWindow: 2048 })
     expect(await h.step(1)).toEqual(['rent'])
     const point = { turn: 1, step: 1 }
     const native = h.session.deriveMessages()
@@ -345,7 +347,7 @@ describe('authorized evidence across steps', () => {
     expect(h.projection.project(h.session, native, point, () => {})).toEqual(original)
     const tampered = native.map(m => m.id === note?.id ? { ...m, content: [] } : m)
     expect(h.projection.project(h.session, tampered, point)).toEqual(original)
-    h.session.append('request/context', { ...config, contextWindow: 128 })
+    h.session.append('request/context', { ...config, contextWindow: 128 + original.reduce((n, m) => n + estimateMessage(m), 0) })
     expect(h.projection.project(h.session, native, point)).toEqual(original)
     h.session.append('request/context', { ...config, contextWindow: 8192 })
     h.controller.invalidate()

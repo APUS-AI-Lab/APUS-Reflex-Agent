@@ -120,7 +120,7 @@ it('binds actual retained IDs and budget to the recent vote only after dispatch'
   if (projection?.type !== 'continuum/history-projection') throw new Error('Missing request projection')
   expect(h.captured[0]).toMatchObject({ kind: 'history_selection', data: {
     metadata: { dispatchSeq: call.seq, prefixEnd, turn: 1, step: 2, lane: 'recent', phase: 'dispatched' },
-    output: { retainedMessageIds: projection.data.retainedMessageIds, historyRetainTokens: 2048 },
+    output: { retainedMessageIds: projection.data.retainedMessageIds, historyRetainTokens: 0 },
   } })
 })
 

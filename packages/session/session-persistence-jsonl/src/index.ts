@@ -264,7 +264,7 @@ class JsonlSessionPersistence extends SessionPersistence {
   static Config: z<Config> = z.object({
     root: z.string().required(),
     compression: JsonlCompressionSchema,
-    maxReadbackBytes: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(128 * 1024 * 1024),
+    maxReadbackBytes: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(2 * 1024 * 1024 * 1024),
   })
 
   /** Backend label for diagnostics and effects; shadows `Service.name` without changing the service key. */
